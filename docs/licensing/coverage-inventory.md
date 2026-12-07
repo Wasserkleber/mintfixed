@@ -1,6 +1,6 @@
 # Licensing coverage inventory — preliminary
 
-**No material is approved for MLTL-1.0.** The approved-designations list below is empty. This is an audit starting point, not a declaration of new rights.
+**No material is currently designated under MLTL-1.0.** The prospective policy takes effect upon merge into beta. Baseline: ddeb7a2139cf4baaa3e39f244b4bee5d6c057064. Existing and previously published material retains its original grants, including intervening commits. This inventory records only expressly authorized new designations.
 
 | Component | Evidence checked | Current status |
 |---|---|---|
@@ -16,7 +16,7 @@
 
 ## Approved designations
 
-None. No file or release is covered by MLTL-1.0. Do not add a record without the completed adoption gates, verified authorization and exact scope.
+None at adoption. Add a record only after the contribution-specific rights, pre-publication agreement, prior-grant and exact-scope checks in the implementation checklist are satisfied.
 
 ## Per-contribution record (required before designation)
 
@@ -24,4 +24,4 @@ For each candidate record: path and exact portions; upstream source or original 
 
 ## Scope of current audit
 
-The original and current manifests, root MIT notices, bundled Bitfix and BP-Crash-Reporter notices, recent contributor names and release workflow were inspected. No complete source provenance audit, binary license scan, contributor agreement verification or legal determination has been performed. Do not activate the proposed license on the basis of this inventory alone.
+The original and current manifests, root MIT notices, bundled Bitfix and BP-Crash-Reporter notices, recent contributor names and release workflow were inspected. No complete source provenance audit, binary license scan, contributor agreement verification or legal determination has been performed. Do not infer authorization for any particular contribution from this preliminary inventory. Legal review remains recommended and outstanding.

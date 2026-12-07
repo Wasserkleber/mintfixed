@@ -12,4 +12,4 @@ Describe tests run and any remaining limitations.
 - [ ] I have identified any third-party or separately licensed material and retained its required notices.
 - [ ] I have not attempted to relicense previously permissively licensed material.
 
-If this is proposed MLTL-only material, provide the approved pre-publication agreement reference and exact scope. Do not publish such material until the project has completed its first-designation approval gates. See [LICENSING.md](https://github.com/Wasserkleber/mintfixed/blob/beta/LICENSING.md) and [CONTRIBUTING.md](https://github.com/Wasserkleber/mintfixed/blob/beta/CONTRIBUTING.md).
+If this is MLTL-only material, provide the approved pre-publication agreement reference, exact covered portions, and coverage inventory entry. Verify authority and any required consent before publication; do not designate already permissively licensed material as exclusively MLTL. See [LICENSING.md](https://github.com/Wasserkleber/mintfixed/blob/beta/LICENSING.md) and [CONTRIBUTING.md](https://github.com/Wasserkleber/mintfixed/blob/beta/CONTRIBUTING.md).
