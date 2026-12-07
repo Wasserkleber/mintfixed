@@ -19,8 +19,14 @@ This is a prospective, opt-in licensing policy, not a blanket relicensing. The r
 - [LICENSE](LICENSE): original MINT MIT license and copyright notice, retained without modification. Previously granted MIT permissions continue to apply.
 - The inherited Cargo workspace declaration is `MIT OR Apache-2.0`. It remains unchanged pending verification of its scope; any independently granted Apache-2.0 rights are preserved. This policy does not newly grant or revoke Apache-2.0 rights.
 - [LICENSE-MINTFIXED](LICENSE-MINTFIXED): MLTL-1.0 for explicitly designated material only, not an alternative license for the whole repository.
-- [Coverage inventory](docs/licensing/coverage-inventory.md): the authoritative list of approved designations. At adoption, it is empty; no existing source code is newly restricted.
+- [Coverage inventory](#mltl-coverage-inventory): the authoritative list of approved designations. At adoption, it is empty; no existing source code is newly restricted.
 - Bundled and third-party material retains its applicable licenses, including [Bitfix](assets/bitfix/LICENSE) and [BP-Crash-Reporter](assets/bpcrash/LICENSE.txt).
+
+## MLTL coverage inventory
+
+None at adoption. Only new original contributions expressly authorized and designated under [MLTL-1.0](LICENSE-MINTFIXED) are covered.
+
+For each future designation, record the path and exact covered portions, rights holder, license version, provenance, reference to the pre-publication agreement, introducing commit or PR, source notice, and first affected release. Do not designate material without verified authority and any required consent. Retain all prior and third-party grants.
 
 ## New contributions
 
