@@ -53,13 +53,10 @@ pub unsafe fn init_hooks() -> Result<()> {
 fn detour_get_server_name(a: *const c_void, b: *const c_void) -> *const ue::FString {
     unsafe {
         let name = GetServerName.call(a, b).cast_mut().as_mut().unwrap();
-        if !globals().meta.needs_modded_tag() {
+        let Some(new_name) = tagged_server_name(name.as_slice(), globals().meta.needs_modded_tag())
+        else {
             return name;
-        }
-
-        let mut new_name = widestring::U16String::new();
-        new_name.push_slice([0x5b, 0x4d, 0x4f, 0x44, 0x44, 0x45, 0x44, 0x5d, 0x20]);
-        new_name.push_slice(name.as_slice());
+        };
 
         name.clear();
         name.extend_from_slice(new_name.as_slice());
@@ -67,6 +64,18 @@ fn detour_get_server_name(a: *const c_void, b: *const c_void) -> *const ue::FStr
 
         name
     }
+}
+
+// Return None for sessions that must retain their original name. Preserve the
+// existing UTF-16 formatting and leave NUL termination to the FString caller.
+fn tagged_server_name(name: &[u16], needs_tag: bool) -> Option<widestring::U16String> {
+    if !needs_tag {
+        return None;
+    }
+    let mut new_name = widestring::U16String::new();
+    new_name.push_slice([0x5b, 0x4d, 0x4f, 0x44, 0x44, 0x45, 0x44, 0x5d, 0x20]);
+    new_name.push_slice(name);
+    Some(new_name)
 }
 
 fn detour_fill_session_setting(
@@ -249,6 +258,28 @@ struct FVariantDataValueBlob {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn required_tag_preserves_utf16_server_name() {
+        let name: Vec<u16> = "Lobby 🚀".encode_utf16().collect();
+        let expected: Vec<u16> = "[MODDED] Lobby 🚀".encode_utf16().collect();
+        let tagged = tagged_server_name(&name, true).unwrap();
+        assert_eq!(tagged.as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn untagged_session_keeps_original_name() {
+        let name: Vec<u16> = "Verified lobby".encode_utf16().collect();
+        assert!(tagged_server_name(&name, false).is_none());
+    }
+
+    #[test]
+    fn empty_name_still_gets_required_prefix() {
+        let expected: Vec<u16> = "[MODDED] ".encode_utf16().collect();
+        let tagged = tagged_server_name(&[], true).unwrap();
+        assert_eq!(tagged.as_slice(), expected.as_slice());
+    }
+
     const _: [u8; 0x20] = [0; std::mem::size_of::<FOnlineSessionSetting>()];
     const _: [u8; 0x18] = [0; std::mem::size_of::<FVariantData>()];
     const _: [u8; 0x10] = [0; std::mem::size_of::<FVariantDataValue>()];
