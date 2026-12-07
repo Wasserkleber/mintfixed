@@ -1,0 +1,28 @@
+# Contributing to Mintfixed
+
+Thank you for contributing. Please describe the change, how it was tested and any compatibility concerns in your pull request. Never publish credentials, mod.io tokens or private logs.
+
+## Licensing contributions
+
+Read [LICENSING.md](LICENSING.md) before publishing code.
+
+### Ordinary contributions
+
+Contribute only material you are authorized to submit under its applicable existing license. Identify copied or separately licensed material, its origin and notices. This does not change any previously granted rights.
+
+### Prospective MLTL contributions
+
+Do not publish MLTL-only code in an ordinary MIT-licensed fork or PR and attempt to change the license later. Contact the maintainers before publication to establish a separate written agreement, including the precise material, license version, copyright/patent authority, prior grants and any required consent. This is necessary because GitHub's contribution rules normally license submitted content under the repository's applicable terms unless a separate agreement applies.
+
+The MLTL route is not yet open for accepting covered code: first complete the legal and rights review in [the adoption plan](docs/licensing/adoption-plan.md), record explicit approval, establish the exact scope and update the [coverage inventory](docs/licensing/coverage-inventory.md). Do not merge an exclusively MLTL contribution without these records and accurate notices. Apply the same rules to maintainers. A PR checkbox alone is not a contributor license agreement.
+
+For ordinary changes, retain the applicable notices; for mixed contributions, identify the licensing of each portion. Do not remove upstream notices, change a package's license declaration without review, or claim exclusive rights over pre-existing permissively licensed code.
+
+## Testing
+
+Run the relevant tests and formatting/lint checks. For changes to lobby identification, run:
+
+    cargo test -p mint_lib modded_tag_tests --locked
+    cargo fmt --all -- --check
+
+For release packaging changes, verify the Windows ZIP, Linux ZIP/tar.gz and companion notices, including the correct version and unchanged executable names.

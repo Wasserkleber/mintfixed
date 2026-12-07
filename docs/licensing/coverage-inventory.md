@@ -1,6 +1,6 @@
 # Licensing coverage inventory — preliminary
 
-**No material is approved for the proposed exclusive license.** This is an audit starting point, not a declaration of new rights.
+**No material is approved for MLTL-1.0.** The approved-designations list below is empty. This is an audit starting point, not a declaration of new rights.
 
 | Component | Evidence checked | Current status |
 |---|---|---|
@@ -14,7 +14,11 @@
 | Previously published releases, tags and beta commits | 2.0 tag and asset names; recent beta history | Preserve all existing grants; full release/archive audit outstanding |
 | Newly created MLTL material | None designated | No operative coverage |
 
-## Per-contribution record (required before activation)
+## Approved designations
+
+None. No file or release is covered by MLTL-1.0. Do not add a record without the completed adoption gates, verified authorization and exact scope.
+
+## Per-contribution record (required before designation)
 
 For each candidate record: path and exact portions; upstream source or original work; introducing commit; rights holder(s); evidence of authority and consent; previous grants; applicable license/version; notice location; first release; compatibility review; reviewer and date. Keep records for excluded or unclear material as well. A Git username, merge record or file creation date alone is not proof of exclusive rights.
 

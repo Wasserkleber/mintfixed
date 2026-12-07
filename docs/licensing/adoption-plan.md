@@ -1,6 +1,6 @@
 # Prospective licensing adoption plan
 
-**DRAFT — NOT IN EFFECT.** The current repository licenses remain unchanged. No source file or release is covered by the proposed license yet. Merging proposal documentation alone does not adopt it.
+**First designation pending.** The prospective licensing policy and conditional license text are provided in [LICENSING.md](../../LICENSING.md) and [LICENSE-MINTFIXED](../../LICENSE-MINTFIXED). No source file or release is covered by MLTL yet. Existing licenses remain unchanged. Completing this checklist is required before accepting any exclusively covered contribution.
 
 ## Verified baseline and open questions
 
@@ -17,16 +17,16 @@
 - [ ] Audit complete history (all relevant refs and tags), contributor identities and co-authorship, upstream imports, generated code, vendored assets and dependencies. Authorship in Git does not by itself establish copyright ownership. Obtain explicit documented permission where necessary; if rights are uncertain keep the material under its existing grant or exclude it.
 - [ ] Resolve the inherited MIT/Apache metadata discrepancy without purporting to revoke either existing grant. Preserve upstream and dependency notices. Inventory each affected path, exact copyrightable addition or distinct module, provenance, rights holder, applicable license, written consent, first covered commit and release.
 - [ ] Choose a clean licensing boundary for genuinely new original contributions, preferably new separate modules. For mixed files use precise notices identifying new portions; never apply an exclusive license to an entire inherited file without documented authority. Review dependencies for license compatibility.
-- [ ] Before publishing covered code, adopt an operative LICENSE-MINTFIXED and a root licensing index explicitly delimiting the original LICENSE and each separate grant. Keep original notices and license texts intact. Add file-level SPDX identifiers where appropriate (e.g. LicenseRef-Mintfixed-Lobby-Transparency-1.0), with corresponding license text; mixed files must identify the scope, not imply exclusivity over inherited portions.
+- [ ] Before publishing covered code, review and expressly approve the conditional LICENSE-MINTFIXED and root LICENSING.md, confirm the scope of each grant, and record the first designation. Keep original notices and license texts intact. Add file-level SPDX identifiers where appropriate (e.g. LicenseRef-Mintfixed-Lobby-Transparency-1.0), with corresponding license text; mixed files must identify the scope, not imply exclusivity over inherited portions.
 - [ ] Update README, package metadata for each affected package (Cargo license-file pointing to an accurate package-specific license document for nonstandard/mixed terms, rather than a blanket workspace SPDX expression), installer metadata and distribution documentation at adoption. Test cargo metadata and package inclusion. Unaffected packages retain their verified licenses.
-- [ ] Require affirmative contributor consent before merging covered contributions, with exact license version and scope. Store consent records and a decision log; use a reviewed agreement if needed. Do not treat old PRs as consent.
+- [ ] Require a separate written agreement with the contributor before any public upload of proposed covered contributions, with exact license version and scope, and verify it again before merging. Store consent records and a decision log; use a reviewed agreement if needed. Do not treat old PRs as consent.
 - [ ] Verify server-list classification and formatting tests, including no mods, Verified-only, Approved, Sandbox, local/non-mod.io, unknown approval and Bitfix. Validate actual lobby visibility in the supported game versions on Steam, WinGDK and Proton; test resolution failures. A test or license cannot prevent intentional modification.
 - [ ] Generate full third-party notices and verify exact Windows/Linux archives and any standalone binaries, update downloads and manual release scripts. Include all applicable notices in each artifact or an accompanying distribution as legally required; do not overwrite past releases as a substitute for compliance. Check dependency licenses against Cargo.lock and bundled native assets.
 - [ ] Announce the first affected release and clearly state what is allowed, including independent forks of earlier code. Maintain the coverage inventory with each later release. Activate only after an explicit adoption decision and completed legal/rights review.
 
 ## Proposed future contribution process
 
-After explicit adoption, require this affirmation for each newly covered contribution before merge:
+After explicit adoption and before any public upload, require a separate written agreement for each newly covered contribution. The following affirmation is a starting point for legal review, not a substitute for the agreement:
 
 > I confirm that I have the authority to license the identified original portions of this contribution under the adopted Mintfixed Lobby Transparency License 1.0, and grant the rights stated in that license, including its applicable patent grant to the extent I have authority. I have identified any third-party or separately licensed material, its source and applicable notices. I understand this does not change rights previously granted under other licenses.
 

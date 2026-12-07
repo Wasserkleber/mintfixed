@@ -62,4 +62,4 @@ Special thanks to the original developers, contributors, testers, and modding co
 
 ## License
 
-See [LICENSE](LICENSE).
+Existing code retains its applicable licenses, including the original [MINT MIT license](LICENSE). See [LICENSING.md](LICENSING.md) for the licensing scope and prospective [Mintfixed Lobby Transparency License 1.0](LICENSE-MINTFIXED). No existing code is covered by MLTL; only separately authorized future contributions may be designated after review. See [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.
