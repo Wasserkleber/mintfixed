@@ -2,9 +2,9 @@
 
 ## Prospective licensing policy
 
-Effective when this policy is merged into the Mintfixed beta branch, the project adopts the [Mintfixed Lobby Transparency License 1.0](LICENSE-MINTFIXED) (MLTL-1.0) for eligible new original contributions whose copyright holders expressly authorize that license before publication.
+Mintfixed adopts the [Mintfixed Lobby Transparency License 1.0](LICENSE-MINTFIXED) (MLTL-1.0) for eligible new original contributions whose copyright holders expressly authorize that license before publication.
 
-This is a prospective, opt-in licensing policy, not a blanket relicensing. The reference baseline is commit ddeb7a2139cf4baaa3e39f244b4bee5d6c057064; all material already published under permissive or other terms before adoption, including intervening commits and this policy PR, retains those terms. Previously granted permissions remain unaffected regardless of branch, tag or release date.
+This is a prospective, opt-in licensing policy, not a blanket relicensing. The reference baseline is commit ddeb7a2139cf4baaa3e39f244b4bee5d6c057064; all material already published under permissive or other terms before adoption, including intervening commits and the licensing policy changes, retains those terms. Previously granted permissions remain unaffected regardless of branch, tag or release date.
 
 | Material | Applicable terms |
 |---|---|
@@ -40,7 +40,7 @@ Before distributing a release containing newly covered material, update the rele
 
 ## Forks and lobby transparency
 
-MLTL permits private modifications and redistribution subject to its lobby-transparency conditions for validly covered material. Existing permissive forks remain permitted under their licenses and GitHub's applicable service terms. Public forks of earlier MIT code are not prohibited. 
+MLTL permits private modifications and redistribution subject to its lobby-transparency conditions for validly covered material. Existing permissive forks remain permitted under their licenses and GitHub's applicable service terms. Public forks of earlier MIT code are not prohibited.
 
 ### Branding guidelines
 
