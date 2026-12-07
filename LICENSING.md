@@ -28,10 +28,14 @@ The prospective MLTL contribution route is open upon adoption of this policy. Be
 
 Prefer genuinely new, separately authored modules. For fully covered files use an explicit copyright notice and `SPDX-License-Identifier: LicenseRef-Mintfixed-Lobby-Transparency-1.0`; for mixed files identify the precise covered portions and retain all inherited notices. Record the designation and agreement reference in the coverage inventory. Do not designate material already independently available under a permissive grant as exclusively MLTL-licensed.
 
-Follow [CONTRIBUTING.md](CONTRIBUTING.md) and the [implementation checklist](docs/licensing/adoption-plan.md). Verify authority and compatibility for each contribution. Qualified legal review is recommended; the project does not represent that these terms have been legally reviewed or are enforceable in every jurisdiction. Where authority or required consent is uncertain, defer the designation.
+Follow [CONTRIBUTING.md](CONTRIBUTING.md). Verify authority and compatibility for each contribution. Qualified legal review is recommended; the project does not represent that these terms have been legally reviewed or are enforceable in every jurisdiction. Where authority or required consent is uncertain, defer the designation.
 
-Before distributing the first affected release, update the relevant package metadata, notices, and coverage inventory to reflect the actual verified coverage. Do not label unaffected packages as MLTL.
+Before distributing a release containing newly covered material, update the relevant Cargo package metadata, license notices and coverage inventory to reflect the actual verified coverage. For nonstandard or mixed licensing, use an accurate package-specific license document via Cargo's `license-file` field where appropriate. Preserve applicable upstream and third-party notices, verify dependency compatibility, and include the applicable license documents in distributed archives and accompanying standalone-binary notices. Do not label unaffected packages as MLTL. Announce the first covered release.
 
 ## Forks and lobby transparency
 
-MLTL permits private modifications and redistribution subject to its lobby-transparency conditions for validly covered material. Existing permissive forks remain permitted under their licenses and GitHub's applicable service terms. Public forks of earlier MIT code are not prohibited. See the [branding guidelines](docs/licensing/branding-policy.md) for expectations about non-misleading representation.
+MLTL permits private modifications and redistribution subject to its lobby-transparency conditions for validly covered material. Existing permissive forks remain permitted under their licenses and GitHub's applicable service terms. Public forks of earlier MIT code are not prohibited. 
+
+### Branding guidelines
+
+Unofficial forks and builds should clearly identify their independent maintainers and modified status, avoid implying official endorsement or support, and conspicuously disclose changes to lobby identification. Use distinct branding where necessary to avoid confusion. Truthful references to Mintfixed, source attribution, compatibility descriptions, required copyright notices and other lawful uses remain permitted. These are nonbinding guidelines, not a claim of trademark ownership or registration, and do not alter any software license.
