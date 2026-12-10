@@ -23,9 +23,16 @@
  * game's main thread before the engine starts. Touch UObjects only on the game thread: in a tick
  * callback, a task queued with run_on_game_thread, or a hooked UFunction.
  *
- * ABI: strings are UTF-8 and NUL-terminated; int32_t booleans are 0/1. The MintApi table is
- * append-only: a mod built against a newer header checks MINT_API_HAS before calling a function
- * that an older MINT may lack.
+ * Loading: MINT hashes the DLL and checks its exports before Windows maps it, but DllMain runs as
+ * soon as Windows maps it, before MINT can ask mint_mod_api_version; a mod refused for its version
+ * stays mapped. Its imports resolve from System32 and the game's own folder only, so link the CRT
+ * statically (/MT) and ship one self-contained DLL.
+ *
+ * ABI: strings are UTF-8 and NUL-terminated; int32_t booleans are 0/1. Paths MINT returns are UTF-8:
+ * convert them (MultiByteToWideChar(CP_UTF8, ...)) and use wide APIs such as _wfopen or CreateFileW,
+ * because narrow fopen/CreateFileA read the ANSI code page. Callback pointers must not be NULL: a
+ * function given one returns 0. The MintApi table is append-only: a mod built against a newer header
+ * checks MINT_API_HAS before calling a function that an older MINT may lack.
  */
 #ifndef MINT_NATIVE_MOD_H
 #define MINT_NATIVE_MOD_H
@@ -37,7 +44,8 @@
 extern "C" {
 #endif
 
-/* Major version. MINT refuses a mod whose mint_mod_api_version() differs. */
+/* Major version. MINT does not call mint_mod_load of a mod whose mint_mod_api_version() differs
+ * (its DllMain has already run by then). */
 #define MINT_NATIVE_API_VERSION 1u
 
 #define MINT_EXPORT __declspec(dllexport)
@@ -67,24 +75,30 @@ typedef struct MintApi {
 
     /* Log into mint_hook.log (next to the game exe), tagged with the mod's name. Any thread. */
     void (*log)(MintMod* mod, int32_t level, const char* message);
-    /* The DLL's file name without .dll. */
+    /* The mod's name: its DLL's file name without .dll (MINT installs it as mintmod_<name>.dll). */
     const char* (*mod_name)(MintMod* mod);
     /* This mod's own folder for config and data (Binaries/Win64/mint_native/<name>/), created on
      * first call and kept across reinstalls. */
     const char* (*data_dir)(MintMod* mod);
 
-    /* Call fn(user, delta) on the game thread after every engine tick. Returns 1 on success. */
+    /* Call fn(user, delta) on the game thread after every engine tick. Returns 1 on success, 0 if
+     * this game build's engine tick could not be hooked (then no callback will ever run). */
     int32_t (*add_tick)(MintMod* mod, MintTickFn fn, void* user);
-    /* Call fn(user) once on the game thread at the next tick. Any thread. Returns 1 on success. */
+    /* Call fn(user) once on the game thread at the next tick. Any thread. Returns 1 on success, 0 on
+     * the same failure as add_tick. */
     int32_t (*run_on_game_thread)(MintMod* mod, MintTaskFn fn, void* user);
 
     /* Replace the exec thunk of a native UFunction, e.g. "/Script/FSD.PlayerCharacter:Server_X".
-     * *original receives the game's thunk before the detour goes live. Applies now if the function
-     * is already bound, otherwise when the engine binds it. Blueprint functions are refused.
-     * Returns 1 when registered. */
+     * *original receives the previous thunk (the game's, or MINT's own hook of it) before the
+     * detour goes live. Applies now if the function is already loaded, otherwise when the engine
+     * binds it. Call it from mint_mod_load or on the game thread. Returns 0 if the path names a
+     * loaded object that is not a native UFunction (Blueprint functions are refused); 1 when
+     * applied or registered. A Blueprint function that loads later is refused with a log line. */
     int32_t (*hook_ufunction)(MintMod* mod, const char* path, MintExecFn detour, MintExecFn* original);
     /* Inside a detour that replaces the function: read the next parameter into `out` (sized for
-     * it). Returns the address of the parameter's storage (to write an out-parameter), or NULL. */
+     * it). Returns the address of the parameter's storage, or NULL. Out/ref parameters are only
+     * located, never copied into `out`: write or read them through the returned address. `out` may
+     * be NULL to just get the address. */
     void* (*frame_step)(void* stack, void* out);
     /* After reading every parameter: finish the call (UE's P_FINISH). */
     void (*frame_finish)(void* stack);
@@ -94,7 +108,8 @@ typedef struct MintApi {
     void* (*find_object)(const char* path);
     /* The object's UClass. */
     void* (*object_class)(void* object);
-    /* Write the object's full path into buf (always NUL-terminated). Returns the full length. */
+    /* Write the object's full path into buf (always NUL-terminated; cut on a UTF-8 character
+     * boundary when it does not fit). Returns the full length in bytes, or -1 (buf = "") for NULL. */
     int32_t (*object_path)(void* object, char* buf, uint32_t buf_len);
     /* Byte offset of a property of a UStruct/UClass (inherited ones included), or -1. */
     int32_t (*find_property)(void* ustruct, const char* name);

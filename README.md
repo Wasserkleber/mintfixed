@@ -42,7 +42,8 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 > DLL you built yourself or would run as a program. **You use native mods at your own risk.**
 
 - Off by default. A local `.dll` entry is only installed after you review it and trust it, per mod;
-  the trust is tied to the file's SHA-256, so a changed file must be reviewed again.
+  the trust is tied to the file's SHA-256, so a changed file must be reviewed again. Revoking
+  trust removes the DLL from the game at once.
 - MINT warns again before every install that runs native code, and the game log warns at load.
 - A DLL is only loaded if it implements MINT's versioned load API (`native/mint_native_mod.h`): MINT
   hands it logging, a game-thread tick, object and property lookup, UFunction hooks and a config
