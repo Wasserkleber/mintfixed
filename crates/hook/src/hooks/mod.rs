@@ -82,7 +82,6 @@ pub unsafe fn initialize() -> Result<()> {
                             .insert(ue::EFunctionFlags::FUNC_Native);
                         function.func = *hook;
                     }
-                    crate::native_mods::on_bind(function, &path);
                 }
             },
         )?;
