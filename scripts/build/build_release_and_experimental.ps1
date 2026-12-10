@@ -117,13 +117,25 @@ try {
         throw 'No mintfixed_X.Y[.Z] Git tag found. Fetch or create a release tag first.'
     }
     Write-Host "Latest release tag: $latestTag"
-    # The latest tag supplies a FILENAME only. Never check out that older
-    # tag or build a second executable from it.
+    # Both output names refer to the same executable. A release filename is
+    # only valid for a clean checkout of the exact release tag.
+    $tagCommit = @(& git rev-parse --verify "refs/tags/${latestTag}^{commit}" 2>$null)
+    Assert-Success 'Release tag lookup'
     $headCommit = @(& git rev-parse HEAD)
     Assert-Success 'Current commit lookup'
+    if ($tagCommit.Count -ne 1 -or $headCommit.Count -ne 1 -or
+        $tagCommit[0].Trim() -cne $headCommit[0].Trim()) {
+        throw "Release tag $latestTag does not point at HEAD. Update your checkout or check out the exact tag before building."
+    }
+    $changes = @(& git status --porcelain=v1 --untracked-files=all)
+    Assert-Success 'Release worktree status'
+    if ($changes.Count -gt 0) {
+        throw 'Release checkout has uncommitted or untracked files. Commit or stash them before building.'
+    }
     Write-Host "Building current checkout ($($headCommit[0].Substring(0, 7))) once..."
     $env:CARGO_TARGET_DIR = $normalTarget
-    Remove-Item Env:MINTFIXED_RELEASE_TAG -ErrorAction SilentlyContinue
+    # The Rust build script independently validates the exact, clean tag.
+    $env:MINTFIXED_RELEASE_TAG = $latestTag
     $compiledExe = Join-Path $normalTarget 'release\mint.exe'
     # Force Cargo to recreate the executable, while retaining cached dependencies.
     if (Test-Path -LiteralPath $compiledExe -PathType Leaf) {
@@ -133,6 +145,16 @@ try {
     Assert-Success 'Current checkout build'
     if (-not (Test-Path -LiteralPath $compiledExe -PathType Leaf)) {
         throw "Cargo did not create the expected executable: $compiledExe"
+    }
+
+    # Wait for the GUI-subsystem executable, and verify its embedded version
+    # before staging any release-named artifacts (including the experimental copy).
+    $versionLines = @(& $compiledExe --version | ForEach-Object { $_ })
+    Assert-Success 'Reading executable version'
+    $actualVersion = if ($versionLines.Count -eq 1) { ([string]$versionLines[0]).Trim() } else { '' }
+    $expectedVersion = 'mintfixed v' + $latestTag.Substring('mintfixed_'.Length)
+    if ($actualVersion -cne $expectedVersion) {
+        throw "Compiled version mismatch: expected '$expectedVersion', got '$actualVersion'."
     }
 
     # Stage all four outputs before replacing the previous dist directory.

@@ -20,6 +20,21 @@ if [[ ! -f "$repo/Cargo.toml" || ! -d "$stage" ]]; then
     exit 2
 fi
 
+# Independently validate the checkout on the Linux side, even when the helper
+# is invoked directly or the checkout changed since the Windows build.
+cd "$repo"
+tag_commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}")"
+head_commit="$(git rev-parse --verify HEAD)"
+if [[ "$tag_commit" != "$head_commit" ]]; then
+    echo "Release tag $tag does not point at HEAD. Update or check out the exact tag before building." >&2
+    exit 1
+fi
+changes="$(git status --porcelain=v1 --untracked-files=all)"
+if [[ -n "$changes" ]]; then
+    echo 'Release checkout has uncommitted or untracked files. Commit or stash them before building.' >&2
+    exit 1
+fi
+
 # rustup may not be on PATH when WSL launches a non-login shell.
 if [[ -f "$HOME/.cargo/env" ]]; then
     # shellcheck disable=SC1091
@@ -52,9 +67,9 @@ export CARGO_TARGET_DIR="$HOME/mintfixed-target"
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
-unset MINTFIXED_RELEASE_TAG || true
+# Reuse the Rust build script's strict release-tag validation.
+export MINTFIXED_RELEASE_TAG="$tag"
 
-cd "$repo"
 cargo build --release --locked --target x86_64-unknown-linux-gnu
 
 binary="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/mint"
@@ -64,6 +79,13 @@ if [[ ! -s "$binary" ]]; then
 fi
 if [[ "$(od -An -tx1 -N4 "$binary" | tr -d '[:space:]')" != '7f454c46' ]]; then
     echo "Build output is not an ELF binary: $binary" >&2
+    exit 1
+fi
+
+expected_version="mintfixed v${tag#mintfixed_}"
+actual_version="$("$binary" --version)"
+if [[ "$actual_version" != "$expected_version" ]]; then
+    echo "Compiled version mismatch: expected '$expected_version', got '$actual_version'." >&2
     exit 1
 fi
 
