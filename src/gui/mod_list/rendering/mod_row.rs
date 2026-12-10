@@ -269,6 +269,7 @@
                             }
                             "file" => {
                                 icon_buttons::folder_badge(ui, group_control_tint);
+                                crate::gui::native_mods::row_badge(ui, &self.state.config, &mc.spec);
                             }
                             _ => unimplemented!("unimplemented provider kind"),
                         }

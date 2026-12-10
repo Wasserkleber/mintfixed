@@ -8,6 +8,7 @@ use mod_list::mod_tags;
 mod bitfix;
 mod diagnostics;
 use bitfix::bitfix_menu;
+mod native_mods;
 mod profiles;
 mod settings;
 use crate::packages::profile as profile_package;
@@ -278,6 +279,7 @@ pub struct App {
     crash_history: crash_history::CrashHistory,
     installation_history: installation_history::HistoryWindow,
     bitfix_menu: bitfix_menu::BitfixMenu,
+    native_mods: native_mods::NativeModsUi,
     args: Option<Vec<String>>,
     tx: Sender<message::Message>,
     rx: Receiver<message::Message>,
@@ -459,6 +461,7 @@ impl App {
             crash_history: crash_history::CrashHistory::default(),
             installation_history: Default::default(),
             bitfix_menu: bitfix_menu::BitfixMenu::default(),
+            native_mods: Default::default(),
             args,
             tx,
             rx,

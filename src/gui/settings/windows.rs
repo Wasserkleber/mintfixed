@@ -412,6 +412,15 @@ impl App {
                         });
                         ui.end_row();
 
+                        ui.label("Native (DLL) mods:");
+                        if let Some(status) = ui
+                            .vertical(|ui| crate::gui::native_mods::settings(ui, &mut self.native_mods, &mut self.state.config))
+                            .inner
+                        {
+                            self.status_state.last_action = Some(status);
+                        }
+                        ui.end_row();
+
                         ui.label("Stop Update cache on mod errors:");
                         let config = &mut self.state.config;
                         if ui
