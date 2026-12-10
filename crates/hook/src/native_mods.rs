@@ -9,7 +9,9 @@
 //! DLL is the one the player trusted and implements the API; it cannot make it safe.
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    path::{Path, PathBuf},
+    io::Read,
+    os::windows::fs::OpenOptionsExt,
+    path::{Component, Path, PathBuf},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -20,7 +22,10 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use tracing::{debug, error, info, warn};
 use windows::{
-    Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW},
+    Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        LoadLibraryExW,
+    },
     core::{HSTRING, PCSTR},
 };
 
@@ -29,6 +34,9 @@ use crate::{globals, ue};
 pub const API_VERSION: u32 = 1;
 const DIR: &str = "mint_native";
 const MANIFEST: &str = "mint_installed.txt";
+/// Integration installs each DLL as `mintmod_<name>.dll` so it can never take the name of a
+/// system or engine module. Must match `PREFIX` in the integrator's `src/native_mods.rs`.
+const PREFIX: &str = "mintmod_";
 
 type TickFn = unsafe extern "C" fn(*mut c_void, f32);
 type TaskFn = unsafe extern "C" fn(*mut c_void);
@@ -42,10 +50,14 @@ pub struct MintApi {
     log: unsafe extern "C" fn(*const MintMod, i32, *const c_char),
     mod_name: unsafe extern "C" fn(*const MintMod) -> *const c_char,
     data_dir: unsafe extern "C" fn(*const MintMod) -> *const c_char,
-    add_tick: unsafe extern "C" fn(*const MintMod, TickFn, *mut c_void) -> i32,
-    run_on_game_thread: unsafe extern "C" fn(*const MintMod, TaskFn, *mut c_void) -> i32,
-    hook_ufunction:
-        unsafe extern "C" fn(*const MintMod, *const c_char, ExecFn, *mut Option<ExecFn>) -> i32,
+    add_tick: unsafe extern "C" fn(*const MintMod, Option<TickFn>, *mut c_void) -> i32,
+    run_on_game_thread: unsafe extern "C" fn(*const MintMod, Option<TaskFn>, *mut c_void) -> i32,
+    hook_ufunction: unsafe extern "C" fn(
+        *const MintMod,
+        *const c_char,
+        Option<ExecFn>,
+        *mut Option<ExecFn>,
+    ) -> i32,
     frame_step: unsafe extern "C" fn(*mut ue::kismet::FFrame, *mut c_void) -> *const c_void,
     frame_finish: unsafe extern "C" fn(*mut ue::kismet::FFrame),
     find_object: unsafe extern "C" fn(*const c_char) -> *mut ue::UObject,
@@ -96,6 +108,11 @@ static TASKS: Mutex<Vec<(ModRef, TaskFn, usize)>> = Mutex::new(Vec::new());
 static UFN_HOOKS: Mutex<Vec<UfnHook>> = Mutex::new(Vec::new());
 /// Set at the first engine tick: from then on objects can be looked up.
 static ENGINE_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Set once a UFunction has been bound: from then on a hook must be applied at registration,
+/// because the function it names may already be bound and will not bind again.
+static BIND_SEEN: AtomicBool = AtomicBool::new(false);
+/// The UGameEngine::Tick detour is installed, so tick callbacks and tasks will run.
+static TICK_LIVE: AtomicBool = AtomicBool::new(false);
 
 retour::static_detour! {
     static GameEngineTick: unsafe extern "system" fn(*mut c_void, f32, bool);
@@ -121,9 +138,13 @@ pub fn load_all() {
             return;
         }
     };
+    // `sha256 \t installed name \t source path`; the source is only for the integrator.
     let entries: Vec<_> = manifest
         .lines()
-        .filter_map(|line| line.split_once('\t'))
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            Some((fields.next()?, fields.next()?))
+        })
         .collect();
     if entries.is_empty() {
         return;
@@ -145,8 +166,11 @@ pub fn load_all() {
                 .initialize(std::mem::transmute(tick), tick_detour)
                 .and_then(|d| d.enable())
         };
-        if let Err(e) = hooked {
-            error!("native mods: cannot hook UGameEngine::Tick ({e}); tick callbacks will not run");
+        match hooked {
+            Ok(()) => TICK_LIVE.store(true, Ordering::SeqCst),
+            Err(e) => error!(
+                "native mods: cannot hook UGameEngine::Tick ({e}); add_tick and run_on_game_thread will refuse"
+            ),
         }
     } else {
         error!(
@@ -166,12 +190,31 @@ pub fn load_all() {
     }
 }
 
+/// One plain `*.dll` file name, so `dir.join(name)` stays inside `dir` (no separators, no
+/// drive prefix such as `C:evil.dll`, no `..`).
+fn is_safe_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(parts.next(), Some(Component::Normal(n)) if n == name)
+        && parts.next().is_none()
+        && !name.contains(':')
+        && name.to_ascii_lowercase().ends_with(".dll")
+}
+
 fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
-    if file.contains(['/', '\\']) || !file.to_ascii_lowercase().ends_with(".dll") {
+    if !is_safe_name(file) {
         bail!("bad manifest entry");
     }
     let path = dir.join(file);
-    let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    // Hold the file open, denying writers, from the hash check until Windows has mapped it, so the
+    // image that runs is the one that was hashed.
+    let mut held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    let mut bytes = Vec::new();
+    held.read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", path.display()))?;
     let actual = hex(&Sha256::digest(&bytes));
     if !actual.eq_ignore_ascii_case(sha) {
         bail!(
@@ -190,14 +233,17 @@ fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
     warn!(
         "native mod {file}: loading untrusted-by-MINT native code (sha256 {actual}) AT THE PLAYER'S OWN RISK"
     );
+    // Its imports resolve from System32 and the game's own folder only: never from mint_native/,
+    // the working directory or PATH, none of which MINT hashed.
     let module = unsafe {
         LoadLibraryExW(
             &HSTRING::from(path.as_os_str()),
             None,
-            LOAD_WITH_ALTERED_SEARCH_PATH,
+            LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
         )
     }
     .with_context(|| format!("LoadLibrary {}", path.display()))?;
+    drop(held);
     let proc = |name: &CStr| unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) };
     let version: unsafe extern "C" fn() -> u32 = unsafe {
         std::mem::transmute(proc(c"mint_mod_api_version").context("no mint_mod_api_version")?)
@@ -214,7 +260,8 @@ fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
         bail!("built for MINT native API v{wanted}, this MINT provides v{API_VERSION}");
     }
 
-    let name = file[..file.len() - 4].to_string();
+    let stem = &file[..file.len() - 4];
+    let name = stem.strip_prefix(PREFIX).unwrap_or(stem).to_string();
     let mint_mod: ModRef = Box::leak(Box::new(MintMod {
         name_c: CString::new(name.clone()).unwrap_or_default(),
         data_dir: dir.join(&name),
@@ -265,15 +312,18 @@ fn tick_detour(engine: *mut c_void, delta: f32, idle: bool) {
     }
 }
 
-/// Called from the UFunction-bind detour for every function the engine binds.
+/// Called from the UFunction-bind detour for every function the engine binds, after MINT's own
+/// hook (if any) is in place, so a mod hooking the same function chains to it.
 pub fn on_bind(function: &mut ue::UFunction, path: &str) {
+    BIND_SEEN.store(true, Ordering::Release);
     let hooks = UFN_HOOKS.lock().unwrap();
     for hook in hooks.iter().filter(|h| h.path == path) {
         apply(function, hook);
     }
 }
 
-fn apply(function: &mut ue::UFunction, hook: &UfnHook) {
+/// Points `function` at the hook's detour. False (and logged) for a Blueprint function.
+fn apply(function: &mut ue::UFunction, hook: &UfnHook) -> bool {
     if !function
         .function_flags
         .contains(ue::EFunctionFlags::FUNC_Native)
@@ -282,13 +332,36 @@ fn apply(function: &mut ue::UFunction, hook: &UfnHook) {
             "native mod {}: {} is a Blueprint function; only native UFunctions can be hooked",
             hook.owner.name, hook.path
         );
-        return;
+        return false;
+    }
+    // A function bound twice must not end up calling itself as its own original.
+    if function.func as usize == hook.detour as usize {
+        return true;
     }
     if hook.original != 0 {
         unsafe { *(hook.original as *mut Option<ExecFn>) = Some(function.func) };
     }
     function.func = hook.detour;
     info!("native mod {}: hooked {}", hook.owner.name, hook.path);
+    true
+}
+
+/// Is `obj` a UFunction (or a subclass such as UDelegateFunction)?
+fn is_function(obj: &ue::UObject) -> bool {
+    let mut class = obj.uobject_base_utility.uobject_base.class_private as *const ue::UStruct;
+    while let Some(c) = unsafe { class.as_ref() } {
+        let path = c
+            .ufield
+            .uobject
+            .uobject_base_utility
+            .uobject_base
+            .get_path_name(None);
+        if path == "/Script/CoreUObject.Function" {
+            return true;
+        }
+        class = c.super_struct;
+    }
+    false
 }
 
 unsafe fn cstr<'a>(s: *const c_char) -> Option<&'a str> {
@@ -340,18 +413,28 @@ unsafe extern "C" fn api_data_dir(m: *const MintMod) -> *const c_char {
         .as_ptr()
 }
 
-unsafe extern "C" fn api_add_tick(m: *const MintMod, f: TickFn, user: *mut c_void) -> i32 {
-    let Some(m) = usable(m) else { return 0 };
+unsafe extern "C" fn api_add_tick(m: *const MintMod, f: Option<TickFn>, user: *mut c_void) -> i32 {
+    let (Some(m), Some(f)) = (usable(m), f) else {
+        return 0;
+    };
+    if !TICK_LIVE.load(Ordering::SeqCst) {
+        return 0;
+    }
     TICKS.lock().unwrap().push((m, f, user as usize));
     1
 }
 
 unsafe extern "C" fn api_run_on_game_thread(
     m: *const MintMod,
-    f: TaskFn,
+    f: Option<TaskFn>,
     user: *mut c_void,
 ) -> i32 {
-    let Some(m) = usable(m) else { return 0 };
+    let (Some(m), Some(f)) = (usable(m), f) else {
+        return 0;
+    };
+    if !TICK_LIVE.load(Ordering::SeqCst) {
+        return 0;
+    }
     TASKS.lock().unwrap().push((m, f, user as usize));
     1
 }
@@ -359,10 +442,10 @@ unsafe extern "C" fn api_run_on_game_thread(
 unsafe extern "C" fn api_hook_ufunction(
     m: *const MintMod,
     path: *const c_char,
-    detour: ExecFn,
+    detour: Option<ExecFn>,
     original: *mut Option<ExecFn>,
 ) -> i32 {
-    let (Some(m), Some(path)) = (usable(m), unsafe { cstr(path) }) else {
+    let (Some(m), Some(path), Some(detour)) = (usable(m), unsafe { cstr(path) }, detour) else {
         return 0;
     };
     let hook = UfnHook {
@@ -371,11 +454,19 @@ unsafe extern "C" fn api_hook_ufunction(
         detour,
         original: original as usize,
     };
-    // Already bound (registered after engine start): apply now; otherwise the bind detour will.
-    if ENGINE_RUNNING.load(Ordering::Acquire)
-        && let Some(f) = unsafe { (find(path) as *mut ue::UFunction).as_mut() }
-    {
-        apply(f, &hook);
+    // Binding has begun, so the function may already be bound: apply now. Otherwise (or if it
+    // is not loaded yet) the bind detour applies it when it binds.
+    if ENGINE_RUNNING.load(Ordering::Acquire) || BIND_SEEN.load(Ordering::Acquire) {
+        let obj = find(path);
+        if let Some(o) = unsafe { obj.as_ref() } {
+            if !is_function(o) {
+                error!("native mod {}: {path} is not a UFunction", m.name);
+                return 0;
+            }
+            if !apply(unsafe { &mut *(obj as *mut ue::UFunction) }, &hook) {
+                return 0;
+            }
+        }
     }
     UFN_HOOKS.lock().unwrap().push(hook);
     1
@@ -397,6 +488,15 @@ unsafe extern "C" fn api_frame_step(
                 return std::ptr::null();
             }
             stack.property_chain_for_compiled_in = (*cur).next;
+            // StepExplicitProperty copies into `out` without checking it, except for out/ref
+            // parameters, which it only locates. With no `out`, locate a by-value one here.
+            let flags = *((cur as *const u8).add(FPROPERTY_FLAGS) as *const u64);
+            if out.is_null() && flags & CPF_OUT_PARM == 0 {
+                let offset = *((cur as *const u8).add(FPROPERTY_OFFSET) as *const i32);
+                stack.most_recent_property_address =
+                    stack.locals.cast::<u8>().add(offset as usize).cast();
+                return stack.most_recent_property_address;
+            }
             (globals().fframe_step_explicit_property())(stack, out, cur as *const ue::FProperty);
         } else {
             (globals().fframe_step())(stack, stack.object, out);
@@ -460,11 +560,18 @@ unsafe extern "C" fn api_object_class(obj: *const ue::UObject) -> *const ue::UCl
 
 unsafe extern "C" fn api_object_path(obj: *const ue::UObject, buf: *mut c_char, len: u32) -> i32 {
     let Some(obj) = (unsafe { obj.as_ref() }) else {
+        if !buf.is_null() && len > 0 {
+            unsafe { *buf = 0 };
+        }
         return -1;
     };
     let path = obj.uobject_base_utility.uobject_base.get_path_name(None);
     if !buf.is_null() && len > 0 {
-        let n = path.len().min(len as usize - 1);
+        // Cut on a character boundary so the buffer stays valid UTF-8.
+        let mut n = path.len().min(len as usize - 1);
+        while !path.is_char_boundary(n) {
+            n -= 1;
+        }
         unsafe {
             std::ptr::copy_nonoverlapping(path.as_ptr(), buf.cast(), n);
             *buf.add(n) = 0;
@@ -476,6 +583,9 @@ unsafe extern "C" fn api_object_path(obj: *const ue::UObject, buf: *mut c_char, 
 /// FProperty::Offset_Internal in UE4.27 (after FField's 0x38 bytes, ArrayDim, ElementSize,
 /// PropertyFlags, RepIndex, BlueprintReplicationCondition).
 const FPROPERTY_OFFSET: usize = 0x4C;
+/// FProperty::PropertyFlags (u64) and its CPF_OutParm bit.
+const FPROPERTY_FLAGS: usize = 0x40;
+const CPF_OUT_PARM: u64 = 0x100;
 
 unsafe extern "C" fn api_find_property(st: *const ue::UStruct, name: *const c_char) -> i32 {
     let Some(name) = (unsafe { cstr(name) }) else {
