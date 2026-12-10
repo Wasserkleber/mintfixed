@@ -418,6 +418,7 @@ impl App {
                             .inner
                         {
                             self.status_state.last_action = Some(status);
+                            self.install_state.installation_tracker.invalidate(&self.state);
                         }
                         ui.end_row();
 

@@ -228,14 +228,20 @@ impl App {
             } else {
                 config.native_mods_trusted.remove(&review.path);
             }
-            self.status_state.last_action = Some(match config.save() {
-                Ok(()) if trust => LastAction::warning(format!(
-                    "Trusted native DLL {}: it runs with your full rights, at your own risk",
-                    review.path
-                )),
-                Ok(()) => LastAction::success(format!("Trust revoked for {}", review.path)),
-                Err(e) => LastAction::failure(format!("Could not save native mod trust: {e}")),
+            self.status_state.last_action = Some(if trust {
+                save(
+                    config,
+                    &format!(
+                        "Trusted native DLL {}: it runs with your full rights, at your own risk",
+                        review.path
+                    ),
+                )
+            } else {
+                save(config, &format!("Trust revoked for {}", review.path))
             });
+            self.install_state
+                .installation_tracker
+                .invalidate(&self.state);
         } else if !close {
             self.native_mods.review = Some(review);
         }
@@ -290,10 +296,33 @@ impl App {
 
 type Config = crate::state::config::ConfigWrapper<crate::state::config::VersionAnnotatedConfig>;
 
+/// Save the trust settings, then drop any installed DLL they no longer trust from the game
+/// right away: a revoke must not wait for the next install to take effect.
 fn save(config: &Config, done: &str) -> LastAction {
-    match config.save() {
-        Ok(()) => LastAction::warning(done.into()),
-        Err(e) => LastAction::failure(format!("Could not save native mod settings: {e}")),
+    if let Err(e) = config.save() {
+        return LastAction::failure(format!("Could not save native mod settings: {e}"));
+    }
+    let Some(pak) = config.drg_pak_path.as_ref() else {
+        return LastAction::warning(done.into());
+    };
+    let pruned = mint_lib::DRGInstallation::from_pak_path(pak)
+        .map_err(|e| e.to_string())
+        .and_then(|installation| {
+            crate::native_mods::prune(
+                &installation,
+                &config.native_mods_trusted,
+                config.native_mods_expert,
+            )
+            .map_err(|e| e.to_string())
+        });
+    match pruned {
+        Ok(0) => LastAction::warning(done.into()),
+        Ok(n) => LastAction::warning(format!(
+            "{done}; {n} installed DLL(s) removed from the game"
+        )),
+        Err(e) => LastAction::failure(format!(
+            "{done}, but removing the installed DLL failed: {e}. Close DRG and run Install."
+        )),
     }
 }
 
