@@ -17,7 +17,8 @@ C header is [`native/mint_native_mod.h`](../native/mint_native_mod.h); a minimal
 
 MINT does not inject arbitrary DLLs. A native mod is a DLL that **exports a defined, versioned entry
 point**. The hook (`x3daudio1_7.dll`, which MINT already installs) loads it at one defined point in
-the game's start, checks the API version, and hands it a table of services. A DLL that does not
+the game's start, checks the API version, and hands it a small table: logging, its name and a data
+folder. A DLL that does not
 export the entry points is never loaded: that is checked from the file's bytes, before Windows maps
 it.
 
@@ -64,10 +65,9 @@ mod's `DllMain` does nothing and the defined entry point is where it starts work
      (`/MT`) and ship one DLL. `DllMain` runs here;
    - calls `mint_mod_api_version()` and, for a different major version, stops: `mint_mod_load` is
      not called, but the DLL stays mapped;
-   - calls `mint_mod_load(api, mod)`. A non-zero return marks it failed and drops what it registered.
-7. **Running.** Services in the table below. Tick callbacks and queued tasks run on the game thread
-   after each `UGameEngine::Tick`.
-8. **Exit.** When `WinMain` returns, the hook calls each loaded mod's optional `mint_mod_unload()`.
+   - calls `mint_mod_load(api, mod)`. A non-zero return is logged and the mod is not unloaded at
+   exit; the DLL stays mapped.
+7. **Exit.** When `WinMain` returns, the hook calls each loaded mod's optional `mint_mod_unload()`.
 
 ### The expert switch
 
@@ -81,8 +81,7 @@ for people who rebuild their own DLL many times a day.
 Plain C, `extern "C"`, x64, `__cdecl` (the only x64 convention). Strings are UTF-8 and
 NUL-terminated; open a path MINT returns with a wide API (`MultiByteToWideChar(CP_UTF8, …)`, then
 `_wfopen`/`CreateFileW`), because narrow `fopen` reads the ANSI code page. Booleans are `int32_t`
-(0/1). Callback pointers must not be NULL; a function given one returns 0. The table is **versioned
-and append-only**:
+(0/1). The table is **versioned and append-only, forever**:
 
 - `MINT_NATIVE_API_VERSION` is the major version. A breaking change bumps it; the hook does not call
   `mint_mod_load` of a mod built for another major (its `DllMain` has run by then).
@@ -100,48 +99,35 @@ Exports a mod provides:
 
 ## Services (API v1)
 
-Chosen from what drg-cpp-mods (ue-mods) offers that fits a mod loader and that the hook can do
-without a game SDK: it already resolves the engine's FName, path-name, FFrame and UFunction-bind
-functions with patternsleuth, so these cost two more resolvers (`UGameEngine::Tick`,
-`StaticFindObjectFast`).
+| Function | Notes |
+|---|---|
+| `log(mod, level, msg)` | into `mint_hook.log`, tagged with the mod's name; any thread |
+| `mod_name(mod)` | the DLL's own name, without the `mintmod_` prefix and `.dll` |
+| `data_dir(mod)` | per-mod config/data folder `mint_native/<name>/`, created on first call, kept across reinstalls |
 
-| Function | ue-mods equivalent | Notes |
-|---|---|---|
-| `log(mod, level, msg)` | `Log::info/warn/…` | into `mint_hook.log`, tagged with the mod's name |
-| `mod_name(mod)`, `data_dir(mod)` | `AppPaths::SettingsDir` | the DLL's own name (without the `mintmod_` prefix); per-mod config/data folder `mint_native/<name>/`, created on first call, kept across reinstalls |
-| `add_tick(mod, fn, user)` | `EnqueueEveryNTicks(1, …)` | game thread, after each engine tick; returns 0 if this build's engine tick could not be hooked |
-| `run_on_game_thread(mod, fn, user)` | `EnqueueOnce` | any thread; runs once on the next tick; 0 on the same failure |
-| `hook_ufunction(mod, path, detour, &original)` | `GameHooks`/`EasyHook` on a UFunction | swaps a **native** UFunction's exec thunk; applies now if it is already loaded, else when it binds; call it from `mint_mod_load` or the game thread; 0 if the path names something that is not a native UFunction |
-| `frame_step(stack, out)`, `frame_finish(stack)` | `P_GET_*` / `P_FINISH` | read a hooked function's parameters; `out` must not be NULL and must fit the parameter; read and write out/ref parameters through the returned address |
-| `find_object(path)` | `StaticFindObject` / `AssetLookup` | full path, `/Script/FSD.PlayerCharacter`, `/Game/X/Y.Y_C`, `Pkg.Outer:Sub` |
-| `object_class(obj)`, `object_path(obj, buf, len)` | `GetDisplayName`, `ClassPrivate` | `object_path` cuts on a UTF-8 character boundary and returns the full length, or -1 (and `""`) for NULL |
-| `find_property(ustruct, name)` | `GetPropertyPtr` | byte offset of a property (inherited ones included) or -1; read/write is `(char*)obj + offset` |
+That is the whole table. A mod that wants ticks, hooks or object lookup brings them itself.
 
-Everything that touches UObjects is **game thread only** (inside a tick, a task or a hooked
-function). `find_object` returns NULL before the engine has loaded the object; the first tick is the
-earliest safe point.
+## Why the table is small
 
-### Hooking a UFunction
+Only what the loader alone can provide is in it: who the mod is, where its files go, and a shared
+log. Everything that touches the engine belongs in the mod's own framework, linked statically into
+its DLL:
 
-The detour has UE's native thunk signature `void(UObject* context, FFrame* stack, void* result)`.
-Two patterns:
+- **Each mod carries its own copy.** A framework that changes (a new game build moves an offset, a
+  helper gets a better signature) changes only the mods rebuilt against it. A mod already built keeps
+  working with the copy it shipped, and MINT never has to keep an engine-facing API stable.
+- **The loader stays out of the fragile part.** Engine resolvers break with game updates; a loader
+  that depends on them would fail every native mod at once. This loader has none.
+- **The table is append-only forever.** Built mods read it by offset, so a field is never removed or
+  reordered, and a new one is only added when nothing but the loader can provide it. Each addition
+  is checked with `MINT_API_HAS`.
+- **Mods that hook the same function chain.** Several mods, each with its own framework, may detour
+  the same engine function or swap the same UFunction's exec thunk. Each must call the previous
+  detour or thunk it replaced (what it found there, which may be another mod's or MINT's own hook),
+  never overwrite it and never restore an older one on its own.
 
-- **Wrap**: do something, call `original(context, stack, result)`, do something after. Do not read
-  parameters: the original reads them.
-- **Replace**: read every parameter with `frame_step` (in declaration order, return value excluded),
-  write the return value through `result`, then `frame_finish(stack)`. Do not call `original`.
+## Not in v1
 
-Only functions that are native after binding (`FUNC_Native`) can be hooked: C++ functions of the
-game and engine. Blueprint functions are refused with a log line, because the Kismet VM calls them
-without going through the exec thunk. When MINT hooks the same function itself (for example
-`KismetSystemLibrary:PrintString`), the mod's detour wraps MINT's, and `original` is MINT's.
-
-## Not in v1 (proposed next)
-
-- Console commands (`IConsoleManager::RegisterConsoleCommand`; needs its vtable layout).
-- ProcessEvent hook (see every call, not only natives), and calling a UFunction by name.
-- Iterating GUObjectArray (`GObjectsOf<T>`) and checked casts / `IsA`.
-- Reading/writing properties by path (`ObjView::ReadPath`) rather than by offset.
 - Loading mods from mod.io or HTTP. v1 takes local files only, so the trusted hash is of a file the
   user holds.
 
@@ -152,5 +138,5 @@ without going through the exec thunk. When MINT hooks the same function itself (
 | `.dll` detection, trust check, sync into the game | `src/native_mods.rs` |
 | Trust records, expert switch | `src/state/config.rs` (`native_mods_trusted`, `native_mods_expert`) |
 | Review dialog, pre-install warning, red badge, settings switch | `src/gui/native_mods.rs` |
-| Loader and services | `hook/src/native_mods.rs` |
+| Loader and API table | `hook/src/native_mods.rs` |
 | Header, example | `native/` |
