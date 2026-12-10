@@ -34,6 +34,21 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 - Optional Elytras PAK fixes and Bitfix Lua script integration.
 - Experimental Proton crash attribution.
 
+### Native (DLL) mods — at your own risk
+
+> **⚠ A native mod is arbitrary code that runs with your full user rights. ⚠**
+> Nothing sandboxes it and nobody reviews it, not MINT and not mod.io. It can read, upload or delete
+> your files, steal saved logins, install software, crash the game or corrupt your saves. Only trust a
+> DLL you built yourself or would run as a program. **You use native mods at your own risk.**
+
+- Off by default. A local `.dll` entry is only installed after you review it and trust it, per mod;
+  the trust is tied to the file's SHA-256, so a changed file must be reviewed again.
+- MINT warns again before every install that runs native code, and the game log warns at load.
+- A DLL is only loaded if it implements MINT's versioned load API (`native/mint_native_mod.h`): MINT
+  hands it logging, a game-thread tick, object and property lookup, UFunction hooks and a config
+  folder. Design and author guide: [docs/native_mods.md](docs/native_mods.md); example:
+  [native/example](native/example).
+
 ### Performance & usability
 
 - Reduced idle CPU usage and faster mod integration.
