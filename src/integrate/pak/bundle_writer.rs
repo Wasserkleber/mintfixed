@@ -181,6 +181,7 @@ mod tests {
         let config = MetaConfig {
             bundled_crash_reporter: false,
             bitfix_enabled: bitfix,
+            ..Default::default()
         };
         postcard::from_bytes(&meta_bytes(config, bitfix, &mods)).unwrap()
     }

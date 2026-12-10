@@ -43,9 +43,9 @@ use crate::mod_lints::conflicting_mods::ConflictingModsLint;
 use crate::providers::{ModSpecification, ReadSeek};
 
 /// Whether a profile entry is eligible for archive and asset linting.
-/// Bitfix scripts must be excluded before resolving or fetching mods.
+/// Bitfix scripts and native DLLs must be excluded before resolving or fetching mods.
 pub fn is_lintable_spec(spec: &ModSpecification) -> bool {
-    !crate::bitfix::is_patch_spec(spec)
+    !crate::bitfix::is_patch_spec(spec) && !crate::native_mods::is_native_spec(spec)
 }
 
 #[derive(Debug, Snafu)]

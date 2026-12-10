@@ -64,6 +64,18 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let (bitfix_patches, mods): (Vec<_>, Vec<_>) = mods
         .into_iter()
         .partition(|(info, _)| crate::bitfix::is_patch(info));
+    // Native (DLL) mods never enter the pak: only trusted ones are copied beside the exe.
+    let (native, mods): (Vec<_>, Vec<_>) = mods
+        .into_iter()
+        .partition(|(info, _)| crate::native_mods::is_native(info));
+    let native_count = native.len();
+    let native = crate::native_mods::filter_trusted(
+        &config.native_mods_trusted,
+        config.native_mods_expert,
+        native,
+        &mut report.skipped,
+    );
+    report.installed -= native_count - native.len();
     let Ok(installation) = DRGInstallation::from_pak_path(&path_pak) else {
         return Err(IntegrationError::DrgInstallationNotFound {
             path: path_pak.as_ref().to_path_buf(),
@@ -152,6 +164,14 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     };
     report.bitfix_active = bitfix_active;
 
+    crate::native_mods::sync(
+        &installation,
+        &native
+            .iter()
+            .map(|m| (m.path.as_path(), m.sha256.as_str()))
+            .collect::<Vec<_>>(),
+    )?;
+
     #[cfg(feature = "hook")]
     {
         let path_hook_dll = installation
@@ -175,7 +195,13 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 
     // Keep the installed mods_P.pak when nothing that goes into it changed. Every mod file
     // is still hashed; a failure to hash only means the pak is rebuilt.
-    let meta = bundle_writer::meta_bytes(config, bitfix_active, &mods);
+    // Native mods are listed (as Sandbox) so the lobby shows them and is tagged [MODDED].
+    let meta_mods: Vec<_> = mods
+        .iter()
+        .cloned()
+        .chain(native.into_iter().map(|m| (m.info, m.path)))
+        .collect();
+    let meta = bundle_writer::meta_bytes(config, bitfix_active, &meta_mods);
     let cache_root = cache_dir.filter(|root| metadata_cache::enabled(root));
     let fingerprint_started = std::time::Instant::now();
     let fingerprint_result = match unchanged::key(
