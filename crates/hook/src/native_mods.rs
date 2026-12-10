@@ -498,6 +498,15 @@ unsafe extern "C" fn api_frame_step(
                 return stack.most_recent_property_address;
             }
             (globals().fframe_step_explicit_property())(stack, out, cur as *const ue::FProperty);
+        } else if out.is_null() {
+            // Bytecode: literal and expression arguments write through the result pointer without
+            // checking it. The header forbids a NULL `out`; a scratch slot keeps the VM in step
+            // instead of crashing. ponytail: 4 KiB covers any parameter type DRG passes by value.
+            error!(
+                "native mod: frame_step called with NULL out from Blueprint; pass storage for the parameter"
+            );
+            let mut scratch = [0u128; 256];
+            (globals().fframe_step())(stack, stack.object, scratch.as_mut_ptr().cast());
         } else {
             (globals().fframe_step())(stack, stack.object, out);
         }

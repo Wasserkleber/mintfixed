@@ -95,10 +95,11 @@ typedef struct MintApi {
      * loaded object that is not a native UFunction (Blueprint functions are refused); 1 when
      * applied or registered. A Blueprint function that loads later is refused with a log line. */
     int32_t (*hook_ufunction)(MintMod* mod, const char* path, MintExecFn detour, MintExecFn* original);
-    /* Inside a detour that replaces the function: read the next parameter into `out` (sized for
-     * it). Returns the address of the parameter's storage, or NULL. Out/ref parameters are only
-     * located, never copied into `out`: write or read them through the returned address. `out` may
-     * be NULL to just get the address. */
+    /* Inside a detour that replaces the function: read the next parameter into `out`, which must
+     * not be NULL and must be sized and aligned for the parameter. Returns the address of the
+     * parameter's storage, or NULL (always NULL for a literal or expression argument from a
+     * Blueprint). Out/ref parameters may or may not be copied into `out`: read and write them
+     * through the returned address. */
     void* (*frame_step)(void* stack, void* out);
     /* After reading every parameter: finish the call (UE's P_FINISH). */
     void (*frame_finish)(void* stack);

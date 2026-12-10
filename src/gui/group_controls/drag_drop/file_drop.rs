@@ -121,7 +121,7 @@ pub(in crate::gui) fn drop_files(
                 specs.push(local_mod_spec(path)?);
             }
             if specs.is_empty() {
-                return Err("No local .pak or .zip files in the drop".into());
+                return Err("No local .pak, .zip or .dll files in the drop".into());
             }
             identity_specs.extend(specs.iter().cloned());
             store.refresh_local_files(&identity_specs);

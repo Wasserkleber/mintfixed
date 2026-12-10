@@ -48,8 +48,9 @@ mod's `DllMain` does nothing and the defined entry point is where it starts work
    can see them. The installed DLL set and the trust records are part of the install fingerprint, so
    a change to either marks the install out of date.
 5. **Revoking.** *Don't trust it*, *Revoke all* and turning the expert switch off remove the
-   affected DLLs from the game at once (a DLL the running game holds is renamed `.revoked` and
-   deleted at the next install), and the install shows as out of date.
+   affected DLLs from the game folder at once, and the install shows as out of date. A running
+   game keeps running a DLL it has already loaded (its copy is renamed `.revoked` and deleted at the
+   next install) until DRG is restarted.
 6. **Game start.** In the `WinMain` detour, before the engine starts, the hook reads the manifest
    and for each line:
    - logs a warning that it is about to run native code;
@@ -111,7 +112,7 @@ functions with patternsleuth, so these cost two more resolvers (`UGameEngine::Ti
 | `add_tick(mod, fn, user)` | `EnqueueEveryNTicks(1, …)` | game thread, after each engine tick; returns 0 if this build's engine tick could not be hooked |
 | `run_on_game_thread(mod, fn, user)` | `EnqueueOnce` | any thread; runs once on the next tick; 0 on the same failure |
 | `hook_ufunction(mod, path, detour, &original)` | `GameHooks`/`EasyHook` on a UFunction | swaps a **native** UFunction's exec thunk; applies now if it is already loaded, else when it binds; call it from `mint_mod_load` or the game thread; 0 if the path names something that is not a native UFunction |
-| `frame_step(stack, out)`, `frame_finish(stack)` | `P_GET_*` / `P_FINISH` | read a hooked function's parameters; out/ref parameters are only located (use the returned address), and `out` may be NULL |
+| `frame_step(stack, out)`, `frame_finish(stack)` | `P_GET_*` / `P_FINISH` | read a hooked function's parameters; `out` must not be NULL and must fit the parameter; read and write out/ref parameters through the returned address |
 | `find_object(path)` | `StaticFindObject` / `AssetLookup` | full path, `/Script/FSD.PlayerCharacter`, `/Game/X/Y.Y_C`, `Pkg.Outer:Sub` |
 | `object_class(obj)`, `object_path(obj, buf, len)` | `GetDisplayName`, `ClassPrivate` | `object_path` cuts on a UTF-8 character boundary and returns the full length, or -1 (and `""`) for NULL |
 | `find_property(ustruct, name)` | `GetPropertyPtr` | byte offset of a property (inherited ones included) or -1; read/write is `(char*)obj + offset` |

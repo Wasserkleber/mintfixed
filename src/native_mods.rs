@@ -233,7 +233,9 @@ pub fn sync(installation: &DRGInstallation, mods: &[NativeFile]) -> Result<(), I
     }
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().ends_with(REVOKED) {
+            // Only MINT's own renamed copies: `mintmod_<name>.dll.revoked`.
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with(PREFIX) && name.ends_with(&format!(".dll{REVOKED}")) {
                 std::fs::remove_file(entry.path()).ok();
             }
         }
@@ -273,6 +275,8 @@ pub fn installed_files(bin: &Path) -> Vec<std::path::PathBuf> {
 
 /// Right after trust is revoked (or the expert switch turned off): drop every installed DLL
 /// that is no longer trusted, without waiting for an install. Returns how many were dropped.
+/// A DLL that cannot be removed stays in the manifest (so it stays MINT's to remove later) and
+/// the first such error is returned.
 pub fn prune(
     installation: &DRGInstallation,
     trusted: &BTreeMap<String, String>,
@@ -280,23 +284,32 @@ pub fn prune(
 ) -> Result<usize, IntegrationError> {
     let dir = installation.binaries_directory().join(DIR);
     let old = read_manifest(&dir.join(MANIFEST))?;
-    let (keep, drop): (Vec<_>, Vec<_>) = old
-        .into_iter()
-        .partition(|l| is_trusted(trusted, expert, &l.source, Some(&l.sha)));
-    if drop.is_empty() {
-        return Ok(0);
+    let (mut keep, mut dropped, mut failed) = (Vec::new(), 0, None);
+    for line in old {
+        // A line from before the source column cannot be judged here: the next install decides.
+        if line.source.is_empty() || is_trusted(trusted, expert, &line.source, Some(&line.sha)) {
+            keep.push(line);
+            continue;
+        }
+        match remove_copy(&dir.join(&line.name)) {
+            Ok(()) => dropped += 1,
+            Err(e) => {
+                failed.get_or_insert(e);
+                keep.push(line);
+            }
+        }
     }
-    // The manifest first: the hook loads only what it lists.
-    write_manifest(&dir, &keep)?;
-    for l in &drop {
-        remove_copy(&dir.join(&l.name))?;
+    if dropped > 0 {
+        write_manifest(&dir, &keep)?;
+        info!(
+            "native mods: {dropped} untrusted DLL(s) removed from {}",
+            dir.display()
+        );
     }
-    info!(
-        "native mods: {} untrusted DLL(s) removed from {}",
-        drop.len(),
-        dir.display()
-    );
-    Ok(drop.len())
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(dropped),
+    }
 }
 
 #[cfg(test)]
@@ -412,5 +425,24 @@ mod tests {
         assert_eq!(prune(&installation, &trusted, true).unwrap(), 0);
         assert_eq!(prune(&installation, &trusted, false).unwrap(), 1);
         assert!(!dir.join(MANIFEST).exists());
+
+        // A two-column line from before the source column is kept, not judged by an empty path.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mintmod_old.dll"), "old").unwrap();
+        fs::write(
+            dir.join(MANIFEST),
+            "abc	mintmod_old.dll
+",
+        )
+        .unwrap();
+        assert_eq!(prune(&installation, &BTreeMap::new(), false).unwrap(), 0);
+        assert!(dir.join("mintmod_old.dll").exists());
+
+        // Only MINT's own renamed copies are swept.
+        fs::write(dir.join("mintmod_x.dll.revoked"), "x").unwrap();
+        fs::write(dir.join("theirs.revoked"), "y").unwrap();
+        sync(&installation, &[]).unwrap();
+        assert!(!dir.join("mintmod_x.dll.revoked").exists());
+        assert!(dir.join("theirs.revoked").exists());
     }
 }

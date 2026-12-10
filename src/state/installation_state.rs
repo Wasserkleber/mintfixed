@@ -333,6 +333,11 @@ impl Record {
         {
             reasons.push("Bitfix changed".into());
         }
+        if before.native_mods_trusted != desired.native_mods_trusted
+            || before.native_mods_expert != desired.native_mods_expert
+        {
+            reasons.push("Native mod trust changed".into());
+        }
         if old_mods != new_mods {
             let mut old = old_mods
                 .iter()

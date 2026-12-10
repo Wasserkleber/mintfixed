@@ -318,7 +318,7 @@ fn save(config: &Config, done: &str) -> LastAction {
     match pruned {
         Ok(0) => LastAction::warning(done.into()),
         Ok(n) => LastAction::warning(format!(
-            "{done}; {n} installed DLL(s) removed from the game"
+            "{done}; {n} installed DLL(s) removed. A running DRG keeps running them until you restart it."
         )),
         Err(e) => LastAction::failure(format!(
             "{done}, but removing the installed DLL failed: {e}. Close DRG and run Install."
