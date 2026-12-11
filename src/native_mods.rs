@@ -42,12 +42,13 @@ pub fn is_native_spec(spec: &ModSpecification) -> bool {
 }
 
 /// A manifest file name that stays inside `mint_native/`: one plain component, no drive or
-/// stream (`:`), ending in `.dll`. The hook applies the same rule.
+/// stream (`:`), ending in `.dll`. The hook applies the same rule. `\` is refused by hand:
+/// the hook reads it as a separator on Windows, while `Path` on Linux takes it as a letter.
 pub fn is_safe_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!(parts.next(), Some(Component::Normal(n)) if n == name)
         && parts.next().is_none()
-        && !name.contains(':')
+        && !name.contains([':', '\\'])
         && name.to_ascii_lowercase().ends_with(".dll")
 }
 
