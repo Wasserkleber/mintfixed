@@ -31,7 +31,13 @@ impl App {
     }
 
     pub(in crate::gui) fn get_sorting_config(&self) -> Option<SortingConfig> {
-        self.state.config.sorting_config.clone()
+        self.state.config.sorting_config.clone().map(|mut config| {
+            // Old saved configurations may contain an oldest-first direction.
+            if config.sort_category == SortBy::LastChanged {
+                config.is_ascending = true;
+            }
+            config
+        })
     }
 
     pub(in crate::gui) fn update_sorting_config(
@@ -41,7 +47,7 @@ impl App {
     ) {
         self.state.config.sorting_config = sort_category.map(|sort_category| SortingConfig {
             sort_category,
-            is_ascending,
+            is_ascending: sort_category == SortBy::LastChanged || is_ascending,
         });
         self.state.config.save().unwrap();
     }

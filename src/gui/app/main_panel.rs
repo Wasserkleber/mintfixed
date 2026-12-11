@@ -148,8 +148,20 @@ impl App {
                     .map(|c| (Some(c.sort_category), c.is_ascending))
                     .unwrap_or_default();
 
+                let sort_tooltip = |category: Option<SortBy>| match category {
+                    None => "Show the saved mod order and groups. Drag mods to reorder or move them between groups.",
+                    Some(SortBy::Enabled) => "Sort by effective enabled state, including disabled parent groups. Click again to reverse the order.",
+                    Some(SortBy::Name) => "Sort alphabetically by mod name. Click again to reverse the order.",
+                    Some(SortBy::Priority) => "Sort by load priority. Higher priority wins asset conflicts. Click again to reverse the order.",
+                    Some(SortBy::Provider) => "Sort by mod source, such as mod.io, local files or HTTP links. Click again to reverse the order.",
+                    Some(SortBy::RequiredStatus) => "Sort by mod.io required status, such as Required or Optional. Click again to reverse the order.",
+                    Some(SortBy::ApprovalCategory) => "Sort by mod.io approval category: Verified, Approved or Sandbox. Click again to reverse the order.",
+                    Some(SortBy::LastChanged) => "Sort by the latest recorded installation change, newest first. Mods without recorded changes stay last.",
+                };
+
                 let selected_text = match sort_category {
                     None => "Manual".to_owned(),
+                    Some(SortBy::LastChanged) => SortBy::LastChanged.as_str().to_owned(),
                     Some(category) => format!(
                         "{} {}",
                         category.as_str(),
@@ -162,21 +174,21 @@ impl App {
                     .selected_text(format!("Sort by: {selected_text}"))
                     .width(180.0)
                     .show_ui(ui, |ui| {
-                        if ui.radio_value(&mut sort_category, None, "Manual").clicked() {
+                        if ui.radio_value(&mut sort_category, None, "Manual")
+                            .on_hover_text(sort_tooltip(None))
+                            .clicked() {
                             clicked = true;
                         }
                         for category in SortBy::iter() {
                             let mut radio_label = category.as_str().to_owned();
-                            if sort_category == Some(category) {
+                            if sort_category == Some(category) && category != SortBy::LastChanged {
                                 radio_label.push_str(if is_ascending { " ⏶" } else { " ⏷" });
                             }
                             let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
-                            let resp = if category == SortBy::LastChanged {
-                                resp.on_hover_text("Sort by the latest recorded installation change. Newest first by default; mods without recorded changes stay last. Does not change installation order.")
-                            } else { resp };
+                            let resp = resp.on_hover_text(sort_tooltip(Some(category)));
                             if resp.clicked() {
                                 clicked = true;
-                                if resp.changed() {
+                                if category == SortBy::LastChanged || resp.changed() {
                                     is_ascending = true;
                                 } else {
                                     // Clicking the active category reverses its direction.
@@ -184,7 +196,9 @@ impl App {
                                 }
                             }
                         }
-                    });
+                    })
+                    .response
+                    .on_hover_text(sort_tooltip(sort_category));
 
                 if clicked {
                     self.update_sorting_config(sort_category, is_ascending);

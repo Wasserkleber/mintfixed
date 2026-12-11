@@ -1,6 +1,89 @@
 // GUI profile rows and group rendering. Extracted without changing behavior.
 use crate::gui::{dialogs::group_removal::GroupRemovalMode, *};
 
+// Sorted rows keep the original profile/member coordinates. The cloned config
+// is only a comparison key; it is never written back to the profile.
+fn flat_sort_rows(
+    profile: &ModProfile,
+    groups: &BTreeMap<String, crate::state::ModGroup>,
+) -> Vec<(usize, Option<usize>, ModConfig)> {
+    let mut rows = Vec::new();
+    for (profile_index, item) in profile.mods.iter().enumerate() {
+        match item {
+            ModOrGroup::Individual(mc) => {
+                if !bitfix_menu::is_lua_spec(&mc.spec) {
+                    rows.push((profile_index, None, mc.clone()));
+                }
+            }
+            ModOrGroup::Group {
+                group_name,
+                enabled,
+                member_overrides,
+                ..
+            } => {
+                if let Some(group) = groups.get(group_name) {
+                    for (member_index, mc) in group.mods.iter().enumerate() {
+                        if !bitfix_menu::is_lua_spec(&mc.spec) {
+                            let mut key = mc.clone();
+                            key.enabled = *enabled && member_overrides.enabled(mc);
+                            rows.push((profile_index, Some(member_index), key));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+// Inline badge: the group's color belongs to the badge, not the mod controls.
+fn sorted_group_label(ui: &mut Ui, group: &str, enabled: bool, tint: Option<&str>) -> bool {
+    let text = if enabled {
+        group.to_owned()
+    } else {
+        format!("{group} (disabled)")
+    };
+    let dark = ui.visuals().dark_mode;
+    let accent = mod_list_style::swatch_color(tint, dark);
+    let base = ui.visuals().widgets.inactive.weak_bg_fill;
+    let fill = crate::gui::widget_style::blend(base, accent, if enabled { 22 } else { 12 });
+    let text_color = mod_list_style::group_header_text_color(ui, tint)
+        .unwrap_or_else(|| ui.visuals().text_color());
+    let font_size = (egui::TextStyle::Body.resolve(ui.style()).size - 1.0).max(11.0);
+    let response = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(5, 0))
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(180.0));
+            ui.add(egui::Label::new(egui::RichText::new(text).size(font_size).color(text_color))
+                .truncate()
+                .sense(egui::Sense::click()))
+        })
+        .inner
+        .on_hover_text(if enabled {
+            format!("Group: {group}\nRight-click to change this group's enabled state in the current profile.")
+        } else {
+            format!("Group: {group}\nDisabled in this profile. Member settings are preserved.\nRight-click to enable the group.")
+        });
+    let mut toggle = false;
+    response.context_menu(|ui| {
+        ui.strong(group);
+        if ui
+            .button(if enabled {
+                "Disable group in this profile"
+            } else {
+                "Enable group in this profile"
+            })
+            .clicked()
+        {
+            toggle = true;
+            ui.close_menu();
+        }
+    });
+    toggle
+}
+
 impl App {
     pub(in crate::gui) fn ui_profile(
         &mut self,
@@ -12,9 +95,19 @@ impl App {
         }
         let profile_name = profile;
         let mut sorting_config = self.get_sorting_config();
-        if sorting_config.is_some() && ui.button("Switch to Manual to move mods").clicked() {
-            self.update_sorting_config(None, false);
-            sorting_config = None;
+        if sorting_config.is_some() {
+            ui.horizontal(|ui| {
+                ui.weak("Sorted view")
+                    .on_hover_text("Display-only sorting. Manual order is unchanged.");
+                if ui
+                    .small_button("Switch to Manual")
+                    .on_hover_text("Restore group headers and drag-and-drop ordering")
+                    .clicked()
+                {
+                    self.update_sorting_config(None, false);
+                    sorting_config = None;
+                }
+            });
         }
 
         let newest_first = sorting_config
@@ -140,6 +233,7 @@ impl App {
 
         struct Ctx {
             needs_save: bool,
+            toggle_sorted_group: bool,
             show_target: Option<unavailable_mods::ResolvedTarget>,
             scroll_to_match: bool,
             btn_remove: Option<(Option<String>, usize, GroupRemovalMode)>,
@@ -149,6 +243,7 @@ impl App {
         }
         let mut ctx = Ctx {
             needs_save: false,
+            toggle_sorted_group: false,
             show_target: self
                 .status_state
                 .show_mod_target
@@ -167,13 +262,25 @@ impl App {
                 .map(|(name, group)| (name.clone(), group.tint_color.clone()))
                 .collect();
 
+            let move_destinations: Vec<_> = if sorting_config.is_some() {
+                profile
+                    .mods
+                    .iter()
+                    .filter_map(|item| match item {
+                        ModOrGroup::Group { group_name, .. } => groups
+                            .get(group_name)
+                            .map(|group| (group_name.clone(), group.mods.len())),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let profile_end = profile.mods.len();
             let mut ui_mod = include!("mod_row.rs");
-            let mut ui_item = include!("group_or_mod_row.rs");
             if sorting_config.is_some() {
-                let items = profile.mods.iter().map(|item| match item {
-                    ModOrGroup::Individual(mc) => Some(mc),
-                    ModOrGroup::Group { .. } => None,
-                });
+                let rows = flat_sort_rows(profile, groups);
+                let items = rows.iter().map(|(_, _, key)| Some(key));
                 let order = if let Some(recent) = &recent_changes {
                     sorted_recent_indices(items, newest_first, |mc| {
                         recent.rank(&mc.id, &mc.spec.url)
@@ -183,54 +290,109 @@ impl App {
                         self.state.store.get_mod_info(spec)
                     })
                 };
-                let mut previous_group_row_tint: Option<&str> = None;
-                let mut matching_color_run_offset: usize = 0;
-                for (visual_index, store_index) in order.into_iter().enumerate() {
-                    // Compare only consecutive visible rows, not unrelated groups.
-                    let current_group_row_tint = match &profile.mods[store_index] {
-                        ModOrGroup::Group { group_name, .. } => group_tint_snapshot
-                            .get(group_name)
-                            .and_then(|tint| tint.as_deref()),
-                        _ => None,
-                    };
-                    let same_color_as_previous = mod_list_style::same_selected_color(
-                        previous_group_row_tint,
-                        current_group_row_tint,
-                    );
-                    matching_color_run_offset = if same_color_as_previous {
-                        matching_color_run_offset + 1
-                    } else {
-                        0
-                    };
-                    let stripe_matching_color =
-                        current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
-                    previous_group_row_tint = current_group_row_tint;
-
-                    if matches!(&profile.mods[store_index], ModOrGroup::Individual(mc) if bitfix_menu::is_lua_spec(&mc.spec))
-                    {
-                        continue;
+                for (visual_index, flat_index) in order.into_iter().enumerate() {
+                    let (profile_index, member_index, _) = &rows[flat_index];
+                    let profile_index = *profile_index;
+                    let frame =
+                        mod_list_style::row_frame(ui, visual_index, false, None, false, false);
+                    match (&mut profile.mods[profile_index], *member_index) {
+                        (ModOrGroup::Individual(mc), None) => {
+                            let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
+                                frame.show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.scope(|ui| {
+                                            ui.visuals_mut().widgets.hovered.weak_bg_fill =
+                                                colors::DARK_RED;
+                                            ui.visuals_mut().widgets.active.weak_bg_fill =
+                                                colors::DARKER_RED;
+                                            if icon_buttons::delete_button(ui)
+                                                .on_hover_text_at_pointer("Delete mod")
+                                                .clicked()
+                                            {
+                                                ctx.btn_remove = Some((
+                                                    None,
+                                                    profile_index,
+                                                    GroupRemovalMode::Confirm,
+                                                ));
+                                            }
+                                        });
+                                        ui_mod(
+                                            &mut ctx,
+                                            ui,
+                                            None,
+                                            None,
+                                            true,
+                                            profile_index,
+                                            mc,
+                                            None,
+                                        );
+                                    });
+                                });
+                            });
+                            if ctx
+                                .show_target
+                                .as_ref()
+                                .is_some_and(|t| t.group_entry_id.is_none() && t.mod_id == mc.id)
+                            {
+                                row.response.scroll_to_me(Some(egui::Align::Center));
+                                ctx.show_target = None;
+                            }
+                        }
+                        (
+                            ModOrGroup::Group {
+                                id,
+                                group_name,
+                                enabled,
+                                member_overrides,
+                                ..
+                            },
+                            Some(index),
+                        ) => {
+                            let Some(group) = groups.get_mut(group_name) else {
+                                continue;
+                            };
+                            let Some(mc) = group.mods.get_mut(index) else {
+                                continue;
+                            };
+                            let row = ui.push_id(("sorted-member", id.clone(), mc.id.clone()), |ui| {
+                                frame.show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    // Bound the cross-axis to a single row, just like ui.horizontal().
+                                    // with_layout alone would inherit the remaining scroll viewport.
+                                    ui.horizontal(|ui| {
+                                        ui.scope(|ui| {
+                                            ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
+                                            ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
+                                            if icon_buttons::delete_button(ui)
+                                                .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.")
+                                                .clicked()
+                                            {
+                                                let mode = GroupRemovalMode::from_delete_button(ui.input(|input| input.modifiers));
+                                                ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
+                                            }
+                                        });
+                                        ui_mod(&mut ctx, ui, Some(group_name), Some(id.as_str()), *enabled, index, mc, Some(member_overrides));
+                                        if std::mem::take(&mut ctx.toggle_sorted_group) {
+                                            *enabled = !*enabled;
+                                            ctx.needs_save = true;
+                                            ui.ctx().request_repaint();
+                                        }
+                                    });
+                                });
+                            });
+                            if ctx.show_target.as_ref().is_some_and(|t| {
+                                t.group_entry_id.as_ref() == Some(&*id) && t.mod_id == mc.id
+                            }) {
+                                row.response.scroll_to_me(Some(egui::Align::Center));
+                                ctx.show_target = None;
+                            }
+                        }
+                        _ => {}
                     }
-                    let frame = match &profile.mods[store_index] {
-                        ModOrGroup::Group { group_name, .. } => mod_list_style::row_frame(
-                            ui,
-                            visual_index,
-                            true,
-                            group_tint_snapshot
-                                .get(group_name)
-                                .and_then(|tint| tint.as_deref()),
-                            false,
-                            stripe_matching_color,
-                        ),
-                        _ => mod_list_style::row_frame(ui, visual_index, false, None, false, false),
-                    };
-                    frame.show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui_item(&mut ctx, ui, &mut profile.mods[store_index], store_index);
-                        });
-                    });
                 }
             } else {
+                let mut ui_item = include!("group_or_mod_row.rs");
                 let mut previous_group_row_tint: Option<&str> = None;
                 let mut matching_color_run_offset: usize = 0;
                 for (index, item) in profile.mods.iter_mut().enumerate() {
@@ -352,7 +514,15 @@ impl App {
             }
         };
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // Keep the original manual scroll ID (including persisted collapse IDs).
+        // Sorted mode gets its own scroll state and cannot move the manual view.
+        let scroll = egui::ScrollArea::vertical();
+        let scroll = if sorting_config.is_some() {
+            scroll.id_salt(("flat-sorted-mod-list", profile_name))
+        } else {
+            scroll
+        };
+        scroll.show(ui, |ui| {
             group_controls::auto_scroll(ui, profile_name, sorting_config.is_none());
             if let Some(profile) = profiles.get_mut(profile) {
                 ui_profile(ui, profile);

@@ -11,6 +11,7 @@
                     }
                     let mut enabled = overrides.as_ref().map_or(mc.enabled, |o| o.enabled(mc));
                     let group_control_tint = group
+                        .filter(|_| sorting_config.is_none())
                         .and_then(|name| group_tint_snapshot.get(name))
                         .and_then(|color| color.as_deref())
                         .map(|color| {
@@ -24,7 +25,11 @@
 
                     if ui
                         .add(toggle_switch(&mut enabled))
-                        .on_hover_text_at_pointer("Enabled?")
+                        .on_hover_text_at_pointer(if parent_enabled {
+                            "Enabled?"
+                        } else {
+                            "Member enabled? The parent group is disabled in this profile."
+                        })
                         .changed()
                     {
                         if let Some(overrides) = overrides {
@@ -76,7 +81,7 @@
                         };
                         icon_buttons::mod_error_badge(ui).on_hover_text(message);
                     }
-                    if enabled && let Some(req) = &self.install_state.integrate_rid {
+                    if enabled && parent_enabled && let Some(req) = &self.install_state.integrate_rid {
                         let (accent, track) = if ui.visuals().dark_mode {
                             (egui::Color32::from_rgb(49, 126, 89), egui::Color32::from_rgb(65, 68, 72))
                         } else {
@@ -281,9 +286,34 @@
                         });
 
                         let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
+                        // Draw membership next to the name, before the trailing metadata tags.
+                        if sorting_config.is_some() && let Some(group) = group {
+                            let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());
+                            ctx.toggle_sorted_group |= sorted_group_label(ui, group, parent_enabled, tint);
+                        }
                         if search.is_match && ctx.scroll_to_match {
                             res.scroll_to_me(None);
                             ctx.scroll_to_match = false;
+                        }
+                        if sorting_config.is_some() {
+                            res.context_menu(|ui| {
+                                ui.weak("Move to group");
+                                ui.weak("Shared group changes affect every profile using the group.");
+                                if group.is_some() && ui.button("Profile (ungrouped)").on_hover_text("Moving out of a shared group affects every profile using it.").clicked() {
+                                    ctx.drag = Some((Drag::for_sorted_move(profile_name, group, row_index, &mc.id), Target { group: None, slot: profile_end }));
+                                    ui.close_menu();
+                                }
+                                for (destination, slot) in &move_destinations {
+                                    if group == Some(destination.as_str()) { continue; }
+                                    if ui.button(destination.as_str()).on_hover_text("Moves the actual mod entry; shared groups affect every profile using them.").clicked() {
+                                        ctx.drag = Some((Drag::for_sorted_move(profile_name, group, row_index, &mc.id), Target { group: Some(destination.clone()), slot: *slot }));
+                                        ui.close_menu();
+                                    }
+                                }
+                                if group.is_none() && move_destinations.is_empty() {
+                                    ui.weak("No groups in this profile");
+                                }
+                            });
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -329,9 +359,34 @@
                         });
 
                         let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
+                        // Draw membership next to the name, before the trailing metadata tags.
+                        if sorting_config.is_some() && let Some(group) = group {
+                            let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());
+                            ctx.toggle_sorted_group |= sorted_group_label(ui, group, parent_enabled, tint);
+                        }
                         if search.is_match && ctx.scroll_to_match {
                             res.scroll_to_me(None);
                             ctx.scroll_to_match = false;
+                        }
+                        if sorting_config.is_some() {
+                            res.context_menu(|ui| {
+                                ui.weak("Move to group");
+                                ui.weak("Shared group changes affect every profile using the group.");
+                                if group.is_some() && ui.button("Profile (ungrouped)").on_hover_text("Moving out of a shared group affects every profile using it.").clicked() {
+                                    ctx.drag = Some((Drag::for_sorted_move(profile_name, group, row_index, &mc.id), Target { group: None, slot: profile_end }));
+                                    ui.close_menu();
+                                }
+                                for (destination, slot) in &move_destinations {
+                                    if group == Some(destination.as_str()) { continue; }
+                                    if ui.button(destination.as_str()).on_hover_text("Moves the actual mod entry; shared groups affect every profile using them.").clicked() {
+                                        ctx.drag = Some((Drag::for_sorted_move(profile_name, group, row_index, &mc.id), Target { group: Some(destination.clone()), slot: *slot }));
+                                        ui.close_menu();
+                                    }
+                                }
+                                if group.is_none() && move_destinations.is_empty() {
+                                    ui.weak("No groups in this profile");
+                                }
+                            });
                         }
                         if let Some(description) = mc
                             .description

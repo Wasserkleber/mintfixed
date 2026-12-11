@@ -412,7 +412,12 @@ fn grouped_profile_renders_every_sort_mode_after_reload() {
             test.app.state = State::init(Dirs::from_path(test.directory.path()).unwrap()).unwrap();
             let output = test.frame(vec![]);
             assert!(text_rect(&output, "Group").is_positive());
-            assert!(text_rect(&output, "Empty").is_positive());
+            assert!(
+                !output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Empty"
+                )),
+                "Empty groups must not render in sorted mode"
+            );
             assert_eq!(
                 serde_json::to_value(&*test.app.state.mod_data).unwrap(),
                 original
@@ -464,7 +469,6 @@ fn sorted_group_toggle_preserves_identical_standalone_entry() {
         .profiles
         .insert("second".into(), second_profile);
     test.app.update_sorting_config(Some(SortBy::Name), false);
-    test.open_group("Group");
     let output = test.frame(vec![]);
     let alpha_rect = text_rect(&output, "alpha.pak");
     let zulu_rect = text_rect(&output, "zulu.pak");
@@ -515,6 +519,245 @@ fn sorted_group_toggle_preserves_identical_standalone_entry() {
             includes_zulu |= mc.spec.url.ends_with("zulu.pak");
         });
         assert_eq!(includes_zulu, expected, "profile {profile}");
+    }
+}
+
+#[test]
+fn flat_sort_crosses_group_boundaries_and_respects_effective_enablement() {
+    let mut test = TestApp::new();
+    let standalone = test.local_mod("m-middle.pak");
+    let alpha = test.local_mod("a-first.pak");
+    let mut zulu = test.local_mod("z-last.pak");
+    let disabled = test.local_mod("b-disabled.pak");
+    let mut overrides = MemberOverrides::default();
+    overrides.set(&mut zulu, false);
+    test.app
+        .state
+        .mod_data
+        .profiles
+        .get_mut("default")
+        .unwrap()
+        .mods = vec![
+        ModOrGroup::Group {
+            id: crate::state::new_id(),
+            group_name: "Tools".into(),
+            enabled: true,
+            member_overrides: overrides,
+        },
+        ModOrGroup::Individual(standalone),
+        ModOrGroup::Group {
+            id: crate::state::new_id(),
+            group_name: "Off".into(),
+            enabled: false,
+            member_overrides: Default::default(),
+        },
+    ];
+    test.app.state.mod_data.groups.insert(
+        "Tools".into(),
+        ModGroup {
+            mods: vec![zulu, alpha],
+            ..Default::default()
+        },
+    );
+    test.app.state.mod_data.groups.insert(
+        "Off".into(),
+        ModGroup {
+            mods: vec![disabled],
+            ..Default::default()
+        },
+    );
+    let before = serde_json::to_value(&*test.app.state.mod_data).unwrap();
+    test.app.update_sorting_config(Some(SortBy::Name), false);
+    let output = test.frame(vec![]);
+    let y = |name| text_rect(&output, name).top();
+    assert!(y("a-first.pak") < y("b-disabled.pak"));
+    assert!(y("b-disabled.pak") < y("m-middle.pak"));
+    assert!(y("m-middle.pak") < y("z-last.pak"));
+    assert!(text_rect(&output, "Off (disabled)").is_positive());
+    test.app.update_sorting_config(Some(SortBy::Enabled), true);
+    let output = test.frame(vec![]);
+    let y = |name| text_rect(&output, name).top();
+    assert!(y("a-first.pak") < y("b-disabled.pak"));
+    assert!(y("m-middle.pak") < y("z-last.pak"));
+    assert_eq!(
+        serde_json::to_value(&*test.app.state.mod_data).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn flat_sorted_group_badge_is_inline() {
+    let mut test = TestApp::new();
+    let member = test.local_mod("a-inline.pak");
+    let standalone = test.local_mod("z-standalone.pak");
+    test.app
+        .state
+        .mod_data
+        .profiles
+        .get_mut("default")
+        .unwrap()
+        .mods = vec![
+        ModOrGroup::Group {
+            id: crate::state::new_id(),
+            group_name: "Inline group".into(),
+            enabled: true,
+            member_overrides: Default::default(),
+        },
+        ModOrGroup::Individual(standalone),
+    ];
+    test.app.state.mod_data.groups.insert(
+        "Inline group".into(),
+        ModGroup {
+            mods: vec![member],
+            tint_color: Some("red".into()),
+            ..Default::default()
+        },
+    );
+    let before = serde_json::to_value(&*test.app.state.mod_data).unwrap();
+    test.app.update_sorting_config(Some(SortBy::Name), false);
+    let output = test.frame(vec![]);
+    let name = text_rect(&output, "a-inline.pak");
+    let badge = text_rect(&output, "Inline group");
+    assert!(
+        badge.left() >= name.right(),
+        "badge must follow the mod name"
+    );
+    assert!(
+        badge.left() - name.right() < 30.0,
+        "badge must not float to the right"
+    );
+    assert!(
+        (badge.center().y - name.center().y).abs() < 6.0,
+        "badge must be on the same row"
+    );
+    assert!(text_rect(&output, "z-standalone.pak").top() > name.top());
+    assert_eq!(
+        serde_json::to_value(&*test.app.state.mod_data).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn flat_sort_restores_collapsed_manual_groups() {
+    let mut test = TestApp::new();
+    let member = test.local_mod("hidden-member.pak");
+    test.app
+        .state
+        .mod_data
+        .profiles
+        .get_mut("default")
+        .unwrap()
+        .mods = vec![ModOrGroup::Group {
+        id: crate::state::new_id(),
+        group_name: "Collapsed".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    test.app.state.mod_data.groups.insert(
+        "Collapsed".into(),
+        ModGroup {
+            mods: vec![member],
+            ..Default::default()
+        },
+    );
+    let before = serde_json::to_value(&*test.app.state.mod_data).unwrap();
+    let has_member =
+        |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| matches!(
+        &shape.shape, egui::Shape::Text(text) if text.galley.text() == "hidden-member.pak"
+    ))
+        };
+    assert!(!has_member(&test.frame(vec![])));
+    test.app.update_sorting_config(Some(SortBy::Name), false);
+    assert!(has_member(&test.frame(vec![])));
+    test.app.update_sorting_config(None, false);
+    assert!(!has_member(&test.frame(vec![])));
+    assert_eq!(
+        serde_json::to_value(&*test.app.state.mod_data).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn flat_sort_move_preserves_effective_enabled_state() {
+    let mut test = TestApp::new();
+    let member = test.local_mod("move-member.pak");
+    let id = member.id.clone();
+    test.app
+        .state
+        .mod_data
+        .profiles
+        .get_mut("default")
+        .unwrap()
+        .mods = vec![ModOrGroup::Group {
+        id: crate::state::new_id(),
+        group_name: "Off".into(),
+        enabled: false,
+        member_overrides: Default::default(),
+    }];
+    test.app.state.mod_data.groups.insert(
+        "Off".into(),
+        ModGroup {
+            mods: vec![member],
+            ..Default::default()
+        },
+    );
+    let second = test.app.state.mod_data.profiles["default"].duplicate();
+    test.app
+        .state
+        .mod_data
+        .profiles
+        .insert("second".into(), second);
+    let drag = Drag::for_sorted_move("default", Some("Off"), 0, &id);
+    drag.apply(
+        &mut test.app.state.mod_data,
+        "default",
+        Target {
+            group: None,
+            slot: 1,
+        },
+        &test.app.state.store,
+    )
+    .unwrap();
+    assert!(test.app.state.mod_data.groups["Off"].mods.is_empty());
+    assert!(
+        matches!(&test.app.state.mod_data.profiles["default"].mods[1], ModOrGroup::Individual(mc) if mc.id == id && !mc.enabled)
+    );
+    assert_eq!(test.app.state.mod_data.profiles["second"].mods.len(), 1);
+}
+
+#[test]
+fn last_changed_direction_is_always_newest_first() {
+    let mut test = TestApp::new();
+    // Legacy configurations must also render newest first.
+    test.app.state.config.sorting_config = Some(sorting(SortBy::LastChanged, false));
+    let legacy = test.app.get_sorting_config().unwrap();
+    assert!(legacy.sort_category == SortBy::LastChanged);
+    assert!(legacy.is_ascending);
+
+    for direction in [false, true] {
+        test.app
+            .update_sorting_config(Some(SortBy::LastChanged), direction);
+        assert!(test.app.get_sorting_config().unwrap().is_ascending);
+        assert!(
+            test.app
+                .state
+                .config
+                .sorting_config
+                .as_ref()
+                .unwrap()
+                .is_ascending
+        );
+    }
+
+    // Other sorting modes keep their reversible direction.
+    for direction in [false, true] {
+        test.app
+            .update_sorting_config(Some(SortBy::Name), direction);
+        assert_eq!(
+            test.app.get_sorting_config().unwrap().is_ascending,
+            direction
+        );
     }
 }
 

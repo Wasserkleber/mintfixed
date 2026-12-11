@@ -31,3 +31,21 @@ pub(super) fn drag_paint_translation(
     // Pointer movement moves the preview; scrolling must not move it twice.
     (pointer - press_origin) + (initial_row - current_row)
 }
+
+impl Drag {
+    // Explicit context-menu moves use the same validated path as manual dragging.
+    pub(in crate::gui) fn for_sorted_move(
+        profile: &str,
+        group: Option<&str>,
+        index: usize,
+        key: &str,
+    ) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            group: group.map(str::to_owned),
+            index,
+            key: key.to_owned(),
+            is_group: false,
+        }
+    }
+}
