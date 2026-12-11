@@ -1,4 +1,4 @@
-//! Top-level navigation. Diagnostics, Bitfix and Crash Reporter are reserved for later migration.
+//! Top-level navigation. Diagnostics and Crash Reporter are reserved for later migration.
 use crate::gui::App;
 use eframe::egui;
 
@@ -303,10 +303,6 @@ impl App {
     }
 
     pub(in crate::gui) fn frame_diagnostics_placeholder(&self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |_ui| {});
-    }
-
-    pub(in crate::gui) fn frame_bitfix_placeholder(&self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |_ui| {});
     }
 

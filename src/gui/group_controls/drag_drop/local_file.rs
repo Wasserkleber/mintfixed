@@ -15,7 +15,9 @@ impl Drag {
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("pak") || ext.eq_ignore_ascii_case("zip")
+                    ext.eq_ignore_ascii_case("pak")
+                        || ext.eq_ignore_ascii_case("zip")
+                        || ext.eq_ignore_ascii_case("lua")
                 })
             || path.exists()
     }
@@ -25,6 +27,19 @@ fn absolute_path(spec: &str) -> PathBuf {
     std::path::absolute(spec).unwrap_or_else(|_| PathBuf::from(spec))
 }
 
+/// Strip Windows verbatim prefixes for display only; never change the stored path.
+fn display_local_path(source: &str) -> String {
+    if let Some(path) = source.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{path}")
+    } else if let Some(path) = source.strip_prefix(r"\\?\")
+        && path.as_bytes().get(1) == Some(&b':')
+    {
+        path.to_owned()
+    } else {
+        source.to_owned()
+    }
+}
+
 pub(super) fn decorate_name(
     response: egui::Response,
     spec: &str,
@@ -32,8 +47,12 @@ pub(super) fn decorate_name(
 ) -> egui::Response {
     let response = response.on_hover_ui(|ui| {
         let path = absolute_path(spec);
-        ui.weak("Local mod");
-        ui.label(path.to_string_lossy().into_owned());
+        ui.weak(if crate::bitfix::is_patch_url(spec) {
+            "Local Lua script"
+        } else {
+            "Local mod"
+        });
+        ui.label(display_local_path(&path.to_string_lossy()));
         if !path.is_file() {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
@@ -141,11 +160,32 @@ mod tests {
         assert!(Drag::is_local_mod_path("missing/mod.pak"));
         assert!(Drag::is_local_mod_path("missing/mod.ZIP"));
         assert!(Drag::is_local_mod_path(r"C:\Mods\Missing.PAK"));
+        assert!(Drag::is_local_mod_path("missing/fix.lua"));
+        assert!(Drag::is_local_mod_path(r"C:\Mods\Missing.LUA"));
+    }
+
+    #[test]
+    fn display_paths_remove_only_windows_verbatim_prefixes() {
+        for (source, expected) in [
+            (r"\\?\C:\mods\fix.lua", r"C:\mods\fix.lua"),
+            (r"\\?\UNC\server\share\fix.lua", r"\\server\share\fix.lua"),
+            (r"C:\mods\fix.lua", r"C:\mods\fix.lua"),
+            ("/home/user/fix.lua", "/home/user/fix.lua"),
+            (
+                "https://example.com/fix.lua?download=1",
+                "https://example.com/fix.lua?download=1",
+            ),
+        ] {
+            assert_eq!(display_local_path(source), expected);
+        }
     }
 
     #[test]
     fn remote_archives_are_not_local_paths() {
         assert!(!Drag::is_local_mod_path("https://example.com/mod.pak"));
+        assert!(!Drag::is_local_mod_path(
+            "https://example.com/fix.lua?download=1"
+        ));
         assert!(!Drag::is_local_mod_path("https://mod.io/g/drg/m/example"));
         assert!(!Drag::is_local_mod_path(""));
     }

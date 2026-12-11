@@ -12,12 +12,15 @@ impl eframe::App for App {
         self.refresh_unavailable_overview();
         self.frame_overlays(ctx);
         self.frame_navigation(ctx);
+        if self.main_tab != MainTab::Bitfix {
+            self.reset_bitfix_page();
+        }
         self.frame_toolbar(ctx);
         self.frame_status_details(ctx);
         match self.main_tab {
             MainTab::Mods => self.frame_main_panel(ctx),
             MainTab::Diagnostics => self.frame_diagnostics_placeholder(ctx),
-            MainTab::Bitfix => self.frame_bitfix_placeholder(ctx),
+            MainTab::Bitfix => self.frame_bitfix_page(ctx),
             MainTab::CrashReporter => self.frame_crash_reporter_placeholder(ctx),
         }
         super::help_window::show(ctx);

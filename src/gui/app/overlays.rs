@@ -68,7 +68,6 @@ impl App {
         self.installation_history
             .show(ctx, &mut self.state, history_busy);
         if self.consolidation.is_none() {
-            self.show_bitfix_menu(ctx);
             self.show_bitfix_conflict(ctx);
             self.show_replacement_prompt(ctx);
         }

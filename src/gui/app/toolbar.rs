@@ -14,6 +14,9 @@ impl App {
         let launch_dialog_id = egui::Id::new("mintfixed_pending_installation_launch");
         if !self.main_tab.shows_mods_toolbar() {
             ctx.data_mut(|data| data.remove::<bool>(launch_dialog_id));
+            if self.main_tab == MainTab::Bitfix {
+                self.frame_bitfix_toolbar(ctx, pending_installation);
+            }
             return;
         }
         let installation_tooltip = self.install_state.installation_tracker.tooltip();
@@ -56,9 +59,6 @@ impl App {
                 super::help_window::toolbar_button(ui);
                 if crash_history::toolbar_button(ui) {
                     self.crash_history.open(&self.state);
-                }
-                if bitfix_menu::toolbar_button(ui) {
-                    self.bitfix_menu.open = true;
                 }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(
@@ -141,38 +141,7 @@ impl App {
                                 );
                             }
                             if button.clicked() {
-                                if !self.preflight_bitfix_sources() {
-                                    return;
-                                }
-                                self.status_state.last_action = None;
-                                if let Some(pak_path) = &self.state.config.drg_pak_path {
-                                    let mut mods = HashSet::default();
-                                    let active_profile = self.state.mod_data.active_profile.clone();
-                                    self.state.mod_data.for_each_enabled_mod(
-                                        &active_profile,
-                                        |mc| {
-                                            if let Some(modio_id) = self
-                                                .state
-                                                .store
-                                                .get_mod_info(&mc.spec)
-                                                .and_then(|i| i.modio_id)
-                                            {
-                                                mods.insert(modio_id);
-                                            }
-                                        },
-                                    );
-
-                                    self.install_state.installation_tracker.invalidate(&self.state);
-                                    debug!("uninstalling mods: pak_path = {}", pak_path.display());
-                                    self.status_state.last_action = Some(match uninstall(pak_path, mods) {
-                                        Ok(()) => LastAction::success(
-                                            "Successfully uninstalled mods".to_string(),
-                                        ),
-                                        Err(e) => LastAction::failure(format!(
-                                            "Failed to uninstall mods: {e}"
-                                        )),
-                                    })
-                                }
+                                self.uninstall_active_mods();
                             }
                         });
 
@@ -211,40 +180,7 @@ impl App {
                     },
                 );
                 self.show_pak_fix_download_progress(ui);
-                if self.install_state.integrate_rid.is_some() {
-                    let cancellable = self.install_state.install_gate.cancellable();
-                    if ui.add_enabled(cancellable, crate::gui::mint_text_button("Cancel"))
-                        .on_disabled_hover_text("Installation is writing game files; wait for it to finish")
-                        .clicked()
-                        && self.install_state.install_gate.cancel()
-                    {
-                        self.install_state.integrate_rid.take().unwrap().handle.abort();
-                        self.install_state.install_phase = message::InstallPhase::Resolving;
-                        if self.install_state.cache_install_rid.take().is_some() {
-                            let notice = self.install_state.cache_install_notice.take()
-                                .unwrap_or_else(|| "Cache updated".to_string());
-                            let mut action = LastAction::info(format!(
-                                "{notice}; installation cancelled"
-                            ));
-                            action.details = self.install_state.cache_install_details.take()
-                                .map(|details| format!("{details}\n\nInstallation cancelled"));
-                            action.unavailable_locations = std::mem::take(&mut self.install_state.cache_install_locations);
-                            self.status_state.last_action = Some(action);
-                        } else {
-                            self.status_state.last_action = Some(LastAction::info("Installation cancelled".into()));
-                        }
-                    }
-                    ui.spinner();
-                }
-                if self.install_state.update_rid.is_some() {
-                    if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {
-                        self.install_state.update_rid.take().unwrap().handle.abort();
-                        self.install_state.cache_recovery_progress = None;
-                        self.install_state.cache_recovery_last_advance = None;
-                        self.status_state.last_action = Some(LastAction::info("Cache update cancelled".to_string()));
-                    }
-                    ui.spinner();
-                }
+                self.frame_install_cancel_controls(ui);
                 if ui
                     .add(crate::gui::mint_text_button("Lint mods"))
                     .on_hover_text("Lint mods in the current profile")
@@ -285,91 +221,7 @@ impl App {
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab(&available_update.html_url));
                 }
-                // Render fixed action buttons first (right-to-left), then confine
-                // status text to the actual remainder of the toolbar row.
-                let status_width = ui.available_width().max(0.0);
-                if status_width >= 24.0 {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(status_width, ui.spacing().interact_size.y),
-                        egui::Layout::left_to_right(Align::Center),
-                        |ui| {
-                            if self.install_state.update_rid.is_some() {
-                                let progress = if let Some((completed, total)) = self.install_state.cache_recovery_progress {
-                                    // Repaint when the inactivity threshold expires, even if
-                                    // mod.io hasn't sent another progress event.
-                                    let waiting = completed < total
-                                        && self.install_state.cache_recovery_last_advance.is_some_and(|last| {
-                                            let elapsed = last.elapsed();
-                                            let threshold = Duration::from_secs(10);
-                                            if elapsed < threshold {
-                                                ui.ctx().request_repaint_after(threshold - elapsed);
-                                                false
-                                            } else {
-                                                true
-                                            }
-                                        });
-                                    format!(
-                                        "Recovering mod.io metadata: ({completed}/{total}){}",
-                                        if waiting { " (waiting for mod.io)" } else { "" }
-                                    )
-                                } else {
-                                    "Updating provider caches...".to_owned()
-                                };
-                                if status_message(ui, &progress) {
-                                    self.status_state.status_details = Some(progress);
-                                    self.status_state.status_locations.clear();
-                                    self.status_state.live_unavailable_details = false;
-                                }
-                            } else if self.install_state.integrate_rid.is_some() {
-                                let progress = match self.install_state.install_phase {
-                                    message::InstallPhase::Resolving => "mod.io rate limits may slow version / dependency checks...",
-                                    message::InstallPhase::Downloading => "mod.io rate limits may slow downloads / cache checks...",
-                                    message::InstallPhase::Integrating => "Writing mods_P.pak...",
-                                };
-                                if status_message(ui, progress) {
-                                    self.status_state.status_details = Some(progress.to_owned());
-                                    self.status_state.status_locations.clear();
-                                    self.status_state.live_unavailable_details = false;
-                                }
-                            } else if self.resolve_state.resolve_mod_rid.is_some() || self.lint_state.lint_rid.is_some() {
-                                let progress = if self.resolve_state.resolve_mod_rid.is_some() {
-                                    "Resolving mods and dependencies..."
-                                } else {
-                                    "Running lint checks..."
-                                };
-                                if status_message(ui, progress) {
-                                    self.status_state.status_details = Some(progress.to_owned());
-                                    self.status_state.status_locations.clear();
-                                    self.status_state.live_unavailable_details = false;
-                                }
-                            } else if self.show_pak_fix_status(ui) {
-                                // Background PAK checking uses the existing status area.
-                            } else if let Some(last_action) = &self.status_state.last_action {
-                                // Hide the badge as well if no room remains for it.
-                                if ui.available_width() >= 64.0 {
-                                    let (color, message, outcome) = match &last_action.status {
-                                        LastActionStatus::Success(message) => (Color32::LIGHT_GREEN, message, "Success"),
-                                        LastActionStatus::Failure(message) => (Color32::LIGHT_RED, message, "Error"),
-                                        LastActionStatus::Info(message) => (Color32::LIGHT_BLUE, message, "Info"),
-                                        LastActionStatus::Warning(message) => (Color32::from_rgb(223, 186, 97), message, "Warning"),
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(outcome.to_ascii_uppercase())
-                                            .color(Color32::BLACK)
-                                            .background_color(color),
-                                    );
-                                    ui.ctx().request_repaint_after(Duration::from_secs(1));
-                                    let summary = format!("({}): {}", last_action.timeago(), message);
-                                    if status_message(ui, &summary) {
-                                        self.status_state.live_unavailable_details = false;
-                                        self.status_state.status_locations = last_action.unavailable_locations.clone();
-                                        self.status_state.status_details = Some(last_action.details.clone().unwrap_or_else(|| format!("{outcome} {summary}")));
-                                    }
-                                }
-                            }
-                        },
-                    );
-                }
+                self.frame_toolbar_status(ui, true);
             });
             });
         });
@@ -416,6 +268,201 @@ impl App {
         });
         if launch_requested {
             self.launch_drg();
+        }
+    }
+
+    pub(in crate::gui) fn frame_install_cancel_controls(&mut self, ui: &mut Ui) {
+        if self.install_state.integrate_rid.is_some() {
+            let cancellable = self.install_state.install_gate.cancellable();
+            if ui
+                .add_enabled(cancellable, crate::gui::mint_text_button("Cancel"))
+                .on_disabled_hover_text("Installation is writing game files; wait for it to finish")
+                .clicked()
+                && self.install_state.install_gate.cancel()
+            {
+                self.install_state
+                    .integrate_rid
+                    .take()
+                    .unwrap()
+                    .handle
+                    .abort();
+                self.install_state.history_capture = None;
+                self.install_state.install_phase = message::InstallPhase::Resolving;
+                if self.install_state.cache_install_rid.take().is_some() {
+                    let notice = self
+                        .install_state
+                        .cache_install_notice
+                        .take()
+                        .unwrap_or_else(|| "Cache updated".to_string());
+                    let mut action = LastAction::info(format!("{notice}; installation cancelled"));
+                    action.details = self
+                        .install_state
+                        .cache_install_details
+                        .take()
+                        .map(|details| format!("{details}\n\nInstallation cancelled"));
+                    action.unavailable_locations =
+                        std::mem::take(&mut self.install_state.cache_install_locations);
+                    self.status_state.last_action = Some(action);
+                } else {
+                    self.status_state.last_action =
+                        Some(LastAction::info("Installation cancelled".into()));
+                }
+            }
+            ui.spinner();
+        }
+        if self.install_state.update_rid.is_some() {
+            if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {
+                self.install_state.update_rid.take().unwrap().handle.abort();
+                self.install_state.cache_recovery_progress = None;
+                self.install_state.cache_recovery_last_advance = None;
+                self.status_state.last_action =
+                    Some(LastAction::info("Cache update cancelled".to_string()));
+            }
+            ui.spinner();
+        }
+    }
+
+    pub(in crate::gui) fn frame_toolbar_status(&mut self, ui: &mut Ui, show_pak_status: bool) {
+        // Render fixed action buttons first (right-to-left), then confine
+        // status text to the actual remainder of the toolbar row.
+        let status_width = ui.available_width().max(0.0);
+        if status_width >= 24.0 {
+            ui.allocate_ui_with_layout(
+                egui::vec2(status_width, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(Align::Center),
+                |ui| {
+                    if self.install_state.update_rid.is_some() {
+                        let progress = if let Some((completed, total)) =
+                            self.install_state.cache_recovery_progress
+                        {
+                            // Repaint when the inactivity threshold expires, even if
+                            // mod.io hasn't sent another progress event.
+                            let waiting = completed < total
+                                && self.install_state.cache_recovery_last_advance.is_some_and(
+                                    |last| {
+                                        let elapsed = last.elapsed();
+                                        let threshold = Duration::from_secs(10);
+                                        if elapsed < threshold {
+                                            ui.ctx().request_repaint_after(threshold - elapsed);
+                                            false
+                                        } else {
+                                            true
+                                        }
+                                    },
+                                );
+                            format!(
+                                "Recovering mod.io metadata: ({completed}/{total}){}",
+                                if waiting { " (waiting for mod.io)" } else { "" }
+                            )
+                        } else {
+                            "Updating provider caches...".to_owned()
+                        };
+                        if status_message(ui, &progress) {
+                            self.status_state.status_details = Some(progress);
+                            self.status_state.status_locations.clear();
+                            self.status_state.live_unavailable_details = false;
+                        }
+                    } else if self.install_state.integrate_rid.is_some() {
+                        let progress = match self.install_state.install_phase {
+                            message::InstallPhase::Resolving => {
+                                "mod.io rate limits may slow version / dependency checks..."
+                            }
+                            message::InstallPhase::Downloading => {
+                                "mod.io rate limits may slow downloads / cache checks..."
+                            }
+                            message::InstallPhase::Integrating => "Writing mods_P.pak...",
+                        };
+                        if status_message(ui, progress) {
+                            self.status_state.status_details = Some(progress.to_owned());
+                            self.status_state.status_locations.clear();
+                            self.status_state.live_unavailable_details = false;
+                        }
+                    } else if self.resolve_state.resolve_mod_rid.is_some()
+                        || self.lint_state.lint_rid.is_some()
+                    {
+                        let progress = if self.resolve_state.resolve_mod_rid.is_some() {
+                            "Resolving mods and dependencies..."
+                        } else {
+                            "Running lint checks..."
+                        };
+                        if status_message(ui, progress) {
+                            self.status_state.status_details = Some(progress.to_owned());
+                            self.status_state.status_locations.clear();
+                            self.status_state.live_unavailable_details = false;
+                        }
+                    } else if show_pak_status && self.show_pak_fix_status(ui) {
+                        // Background PAK checking uses the existing status area.
+                    } else if let Some(last_action) = &self.status_state.last_action {
+                        // Hide the badge as well if no room remains for it.
+                        if ui.available_width() >= 64.0 {
+                            let (color, message, outcome) = match &last_action.status {
+                                LastActionStatus::Success(message) => {
+                                    (Color32::LIGHT_GREEN, message, "Success")
+                                }
+                                LastActionStatus::Failure(message) => {
+                                    (Color32::LIGHT_RED, message, "Error")
+                                }
+                                LastActionStatus::Info(message) => {
+                                    (Color32::LIGHT_BLUE, message, "Info")
+                                }
+                                LastActionStatus::Warning(message) => {
+                                    (Color32::from_rgb(223, 186, 97), message, "Warning")
+                                }
+                            };
+                            ui.label(
+                                egui::RichText::new(outcome.to_ascii_uppercase())
+                                    .color(Color32::BLACK)
+                                    .background_color(color),
+                            );
+                            ui.ctx().request_repaint_after(Duration::from_secs(1));
+                            let summary = format!("({}): {}", last_action.timeago(), message);
+                            if status_message(ui, &summary) {
+                                self.status_state.live_unavailable_details = false;
+                                self.status_state.status_locations =
+                                    last_action.unavailable_locations.clone();
+                                self.status_state.status_details = Some(
+                                    last_action
+                                        .details
+                                        .clone()
+                                        .unwrap_or_else(|| format!("{outcome} {summary}")),
+                                );
+                            }
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    pub(in crate::gui) fn uninstall_active_mods(&mut self) {
+        if !self.preflight_bitfix_sources() {
+            return;
+        }
+        self.status_state.last_action = None;
+        if let Some(pak_path) = &self.state.config.drg_pak_path {
+            let mut mods = HashSet::default();
+            let active_profile = self.state.mod_data.active_profile.clone();
+            self.state
+                .mod_data
+                .for_each_enabled_mod(&active_profile, |mc| {
+                    if let Some(modio_id) = self
+                        .state
+                        .store
+                        .get_mod_info(&mc.spec)
+                        .and_then(|i| i.modio_id)
+                    {
+                        mods.insert(modio_id);
+                    }
+                });
+
+            self.install_state
+                .installation_tracker
+                .invalidate(&self.state);
+            debug!("uninstalling mods: pak_path = {}", pak_path.display());
+            self.status_state.last_action = Some(match uninstall(pak_path, mods) {
+                Ok(()) => LastAction::success("Successfully uninstalled mods".to_string()),
+                Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
+            });
         }
     }
 
