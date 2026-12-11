@@ -6,7 +6,10 @@
                     ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                     ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
                     if icon_buttons::delete_button(ui)
-                        .on_hover_text_at_pointer("Delete mod")
+                        .on_hover_text_at_pointer(match &*mc {
+                            ModOrGroup::Group { .. } => "Detach group from profile",
+                            ModOrGroup::Individual(_) => "Remove mod from profile",
+                        })
                         .clicked()
                     {
                         ctx.btn_remove = Some((None, row_index, GroupRemovalMode::Confirm));

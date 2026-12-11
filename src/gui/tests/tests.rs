@@ -774,26 +774,27 @@ fn sorted_individual_delete_targets_the_displayed_mod() {
         .unwrap()
         .mods = vec![ModOrGroup::Individual(zulu), ModOrGroup::Individual(alpha)];
     test.app.update_sorting_config(Some(SortBy::Name), false);
+    let delete_capture_id = egui::Id::new("mintfixed-test-delete-button-rects");
+    test.context.data_mut(|data| {
+        data.insert_temp(delete_capture_id, Vec::<egui::Rect>::new());
+    });
     let output = test.frame(vec![]);
     assert!(text_rect(&output, "alpha.pak").top() < text_rect(&output, "zulu.pak").top());
-    // The delete control is an SVG image button, not a rendered text glyph.
-    // Locate its red button background on the first displayed (alpha) row.
+    // Locate the actual delete hitbox on the first displayed (alpha) row,
+    // without depending on the icon tint or a painted button background.
     let alpha_row = text_rect(&output, "alpha.pak");
-    let delete_pos = output
-        .shapes
+    let delete_rects = test.context.data_mut(|data| {
+        let rects = data.get_temp::<Vec<egui::Rect>>(delete_capture_id);
+        data.remove::<Vec<egui::Rect>>(delete_capture_id);
+        rects.expect("delete buttons recorded during frame")
+    });
+    let delete_pos = delete_rects
         .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Rect(shape)
-                if (shape.fill == egui::Color32::from_rgb(58, 41, 44)
-                    || shape.fill == egui::Color32::from_rgb(247, 231, 233))
-                    && (shape.rect.center().y - alpha_row.center().y).abs() < 12.0
-                    && shape.rect.right() < alpha_row.left() =>
-            {
-                Some(shape.rect.center())
-            }
-            _ => None,
+        .find(|rect| {
+            (rect.center().y - alpha_row.center().y).abs() < 12.0 && rect.right() < alpha_row.left()
         })
-        .expect("SVG delete button visible on alpha row");
+        .expect("SVG delete button visible on alpha row")
+        .center();
     test.click(delete_pos);
     let mods = &test.app.state.mod_data.profiles["default"].mods;
     assert_eq!(mods.len(), 1);

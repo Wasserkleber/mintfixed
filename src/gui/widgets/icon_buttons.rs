@@ -1,59 +1,72 @@
 //! Compact SVG controls shared by the mod-list row renderers.
-//! Warning and destructive controls retain fixed colors.
+//! Warning controls retain fixed colors; delete controls use neutral idle styling.
 use eframe::egui::{self, Color32, Ui};
 
 use super::widget_style::blend;
 
 /// Returns the usual egui response so existing click/confirmation code stays unchanged.
-/// Always-red destructive control. Group colors intentionally do not apply.
+/// Neutral at rest; destructive feedback is reserved for hover, focus and press.
 pub(in crate::gui) fn delete_button(ui: &mut Ui) -> egui::Response {
-    let dark = ui.visuals().dark_mode;
-    let (background, hovered_background, active_background, icon_color, hovered_icon) = if dark {
-        (
-            Color32::from_rgb(58, 41, 44),
-            Color32::from_rgb(84, 44, 49),
-            Color32::from_rgb(103, 48, 54),
-            Color32::from_rgb(217, 107, 112),
-            Color32::from_rgb(240, 90, 96),
-        )
-    } else {
-        (
-            Color32::from_rgb(247, 231, 233),
-            Color32::from_rgb(243, 206, 210),
-            Color32::from_rgb(237, 189, 194),
-            Color32::from_rgb(184, 65, 73),
-            Color32::from_rgb(215, 51, 63),
-        )
-    };
-
-    ui.scope(|ui| {
-        // Unlike Button::fill(), scoped widget visuals preserve hover styling.
-        let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.weak_bg_fill = background;
-        widgets.hovered.weak_bg_fill = hovered_background;
-        widgets.active.weak_bg_fill = active_background;
-        widgets.inactive.bg_stroke = egui::Stroke::NONE;
-        widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        widgets.active.bg_stroke = egui::Stroke::NONE;
-
-        // The icon responds to hover as well as the button surface. A button
-        // is at least 20x18 px; the icon is centered in its row as before.
-        let likely_button_rect =
-            egui::Rect::from_min_size(ui.next_widget_position(), egui::vec2(20.0, 18.0));
-        let icon_tint = if ui
-            .ctx()
-            .pointer_hover_pos()
-            .is_some_and(|position| likely_button_rect.contains(position))
-        {
-            hovered_icon
+    let (icon_color, hovered_icon, hovered_background, active_background) =
+        if ui.visuals().dark_mode {
+            (
+                Color32::from_rgb(156, 156, 156),
+                Color32::from_rgb(240, 100, 106),
+                Color32::from_rgba_unmultiplied(220, 48, 58, 30),
+                Color32::from_rgba_unmultiplied(220, 48, 58, 65),
+            )
         } else {
-            icon_color
+            (
+                Color32::from_rgb(101, 101, 101),
+                Color32::from_rgb(190, 43, 55),
+                Color32::from_rgba_unmultiplied(210, 42, 54, 25),
+                Color32::from_rgba_unmultiplied(210, 42, 54, 54),
+            )
         };
 
-        let image = egui::Image::new(egui::include_image!("../../../assets/icons/delete.svg"))
-            .fit_to_exact_size(egui::vec2(14.0, 14.0))
-            .tint(icon_tint);
-        ui.add(egui::Button::image(image).min_size(egui::vec2(20.0, 18.0)))
+    ui.scope(|ui| {
+        // Preserve the native button's sizing, focus and click handling. The
+        // translucent fills composite over the actual row/group background.
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        widgets.hovered.weak_bg_fill = hovered_background;
+        widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        widgets.active.weak_bg_fill = active_background;
+        widgets.active.bg_stroke = egui::Stroke::NONE;
+
+        let image = || {
+            egui::Image::new(egui::include_image!("../../../assets/icons/delete.svg"))
+                .fit_to_exact_size(egui::vec2(14.0, 14.0))
+        };
+        let response = ui.add(
+            egui::Button::image(image().tint(Color32::TRANSPARENT))
+                .min_size(egui::vec2(20.0, 18.0)),
+        );
+        // Use the actual widget response, not an estimated pointer rectangle.
+        // Painting in place keeps the original layout and interaction target.
+        let highlighted = ui.is_enabled()
+            && (response.hovered() || response.is_pointer_button_down_on() || response.has_focus());
+        image()
+            .tint(if highlighted {
+                hovered_icon
+            } else {
+                icon_color
+            })
+            .paint_at(
+                ui,
+                egui::Rect::from_center_size(response.rect.center(), egui::vec2(14.0, 14.0)),
+            );
+        // Opt-in UI-test capture of the real hitbox, independent of styling.
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            let id = egui::Id::new("mintfixed-test-delete-button-rects");
+            if let Some(mut rects) = data.get_temp::<Vec<egui::Rect>>(id) {
+                rects.push(response.rect);
+                data.insert_temp(id, rects);
+            }
+        });
+        response
     })
     .inner
 }
@@ -117,7 +130,7 @@ pub(in crate::gui) fn warning_button(ui: &mut Ui) -> egui::Response {
 /// Non-clickable error marker for unavailable or otherwise problematic mods.
 /// Styled like other 20x18 mod-row SVG controls, without a click action.
 fn mod_error_indicator(ui: &mut Ui, sense: egui::Sense) -> egui::Response {
-    // Shared passive/clickable red error indicator. Match the delete icon's
+    // Shared passive/clickable red error indicator with a persistent red
     // background and hover palette in dark and light modes.
     let (background, hovered_background, glyph, hovered_glyph) = if ui.visuals().dark_mode {
         (
