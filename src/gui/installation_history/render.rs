@@ -129,7 +129,7 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
         "Removed" | "Deleted" | "Unselected" | "Disabled" | "Bitfix disabled" => {
             ui.visuals().warn_fg_color
         }
-        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" => {
+        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Profile switched" => {
             if dark {
                 egui::Color32::from_rgb(130, 178, 232)
             } else {
@@ -151,5 +151,126 @@ pub(super) fn age_label(unix_seconds: u64) -> String {
         60..=3599 => format!("{} min ago", age / 60),
         3600..=86399 => format!("{} h ago", age / 3600),
         _ => format!("{} d ago", age / 86400),
+    }
+}
+
+// Derive a readable label from a stored mod.io slug; never require a network
+// lookup or substitute a guessed current mod name for the historical source.
+fn modio_display_parts(source: &str) -> Option<(String, Option<String>)> {
+    if !source.starts_with("https://mod.io/")
+        && !source.starts_with("https://www.mod.io/")
+        && !source.starts_with("http://mod.io/")
+        && !source.starts_with("http://www.mod.io/")
+    {
+        return None;
+    }
+    let url = url::Url::parse(source).ok()?;
+    let mut path = url.path_segments()?;
+    if path.next()? != "g" || path.next()? != "drg" || path.next()? != "m" {
+        return None;
+    }
+    let slug = path.next()?;
+    if slug.is_empty()
+        || path.any(|part| !part.is_empty())
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let words = slug
+        .split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            if matches!(word, "ui" | "hud" | "drg" | "pak" | "sfx" | "vfx" | "fps") {
+                return word.to_ascii_uppercase();
+            }
+            let mut chars = word.chars();
+            let Some(first) = chars.next() else {
+                return String::new();
+            };
+            format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.is_empty() {
+        return None;
+    }
+    let file = url.fragment().and_then(|fragment| {
+        let (mod_id, file_id) = fragment.split_once('/')?;
+        mod_id.parse::<u32>().ok()?;
+        file_id.parse::<u32>().ok()?;
+        Some(file_id.to_owned())
+    });
+    Some((words, file))
+}
+
+pub(super) fn compact_history_detail(detail: &str) -> String {
+    // Do not display two identical names for a version-pin transition.
+    if let Some((before, after)) = detail.split_once(" to ")
+        && let (Some((old_name, Some(old_file))), Some((new_name, Some(new_file)))) =
+            (modio_display_parts(before), modio_display_parts(after))
+        && old_name == new_name
+        && old_file != new_file
+        && before.rsplit_once('/').map(|(prefix, _)| prefix)
+            == after.rsplit_once('/').map(|(prefix, _)| prefix)
+    {
+        return format!("{new_name} (file {old_file} to {new_file})");
+    }
+    // Retain suffixes (disabled, relative order), Lua/group prefixes and spacing.
+    let mut result = String::new();
+    for chunk in detail.split_inclusive(char::is_whitespace) {
+        let token = chunk.trim_end_matches(char::is_whitespace);
+        if let Some((name, _)) = modio_display_parts(token) {
+            result.push_str(&name);
+            result.push_str(&chunk[token.len()..]);
+        } else {
+            result.push_str(chunk);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod compact_history_detail_tests {
+    use super::*;
+
+    #[test]
+    fn history_compact_label_preserves_local_names_and_group_details() {
+        assert_eq!(compact_history_detail("DRGLibFix_P.pak"), "DRGLibFix_P.pak");
+        assert_eq!(
+            compact_history_detail("Group: important mods"),
+            "Group: important mods"
+        );
+        assert_eq!(
+            compact_history_detail("https://mod.io/g/drg/m/unified-ui#3813360/5688789"),
+            "Unified UI"
+        );
+        assert_eq!(
+            compact_history_detail(
+                "Added: https://mod.io/g/drg/m/shout-framework#2751974/7545490 (disabled)"
+            ),
+            "Added: Shout Framework (disabled)"
+        );
+        assert_eq!(
+            compact_history_detail("https://example.com/g/drg/m/unified-ui"),
+            "https://example.com/g/drg/m/unified-ui"
+        );
+    }
+
+    #[test]
+    fn history_compact_label_keeps_file_transition_and_order() {
+        assert_eq!(
+            compact_history_detail(
+                "https://mod.io/g/drg/m/unified-ui#1/20 to https://mod.io/g/drg/m/unified-ui#1/30"
+            ),
+            "Unified UI (file 20 to 30)"
+        );
+        assert_eq!(
+            compact_history_detail(
+                "https://mod.io/g/drg/m/unified-ui#1/20 (2 to 3, relative to retained mods)"
+            ),
+            "Unified UI (2 to 3, relative to retained mods)"
+        );
     }
 }

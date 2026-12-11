@@ -16,6 +16,8 @@ impl App {
             ctx.data_mut(|data| data.remove::<bool>(launch_dialog_id));
             if self.main_tab == MainTab::Bitfix {
                 self.frame_bitfix_toolbar(ctx, pending_installation);
+            } else if self.main_tab == MainTab::History {
+                self.frame_history_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::Diagnostics {
                 self.frame_diagnostics_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::CrashReporter {

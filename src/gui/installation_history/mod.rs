@@ -1,4 +1,4 @@
-//! Installation history window with checked, individual reversions.
+//! Installation History page with checked, individual reversions.
 use std::{path::Path, time::SystemTime};
 
 use eframe::egui;
@@ -9,7 +9,9 @@ use crate::state::{
 };
 
 mod filter;
+mod page;
 mod render;
+mod toolbar;
 mod window;
 
 use filter::*;

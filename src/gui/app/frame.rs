@@ -13,6 +13,9 @@ impl eframe::App for App {
         self.frame_overlays(ctx);
         self.route_logs_diagnostics(ctx);
         self.frame_navigation(ctx);
+        if self.main_tab != MainTab::History {
+            self.installation_history.close_page();
+        }
         if self.main_tab != MainTab::Bitfix {
             self.reset_bitfix_page();
         }
@@ -20,6 +23,7 @@ impl eframe::App for App {
         self.frame_status_details(ctx);
         match self.main_tab {
             MainTab::Mods => self.frame_main_panel(ctx),
+            MainTab::History => self.frame_history_page(ctx),
             MainTab::Diagnostics => self.frame_diagnostics_page(ctx),
             MainTab::Bitfix => self.frame_bitfix_page(ctx),
             MainTab::CrashReporter => self.frame_crash_reporter_page(ctx),

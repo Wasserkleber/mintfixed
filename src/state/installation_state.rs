@@ -429,6 +429,7 @@ impl HistoryCapture {
             specifications,
             bitfix_enabled,
             context: Context::new(Some(profile_id), configured, bitfix_enabled)
+                .with_profile_name(profile)
                 .with_reversal(state),
         })
     }

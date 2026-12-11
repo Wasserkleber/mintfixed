@@ -84,6 +84,9 @@ impl ConfiguredMod {
 pub(in crate::state) struct Context {
     // Stable profile ID, hashed for privacy. None means membership was not verified.
     pub(super) profile: Option<String>,
+    // Historical profile names are display metadata, not reversal identities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) profile_name: Option<String>,
     pub(super) configured: Vec<ConfiguredMod>,
     pub(super) bitfix_enabled: bool,
     #[serde(default)]
@@ -99,10 +102,26 @@ impl Context {
         configured.sort();
         Self {
             profile: profile.map(|id| hex::encode(Sha256::digest(id.as_bytes()))),
+            profile_name: None,
             configured,
             bitfix_enabled,
             reversal: None,
         }
+    }
+
+    pub(in crate::state) fn with_profile_name(mut self, name: &str) -> Self {
+        if self.profile.is_some() && !name.trim().is_empty() {
+            self.profile_name = Some(name.to_owned());
+        }
+        self
+    }
+
+    pub(super) fn profile_transition(&self, next: &Self) -> Option<(String, String)> {
+        // Never infer names from the current profile catalog or an unverified baseline.
+        if self.profile.as_ref()? == next.profile.as_ref()? {
+            return None;
+        }
+        Some((self.profile_name.clone()?, next.profile_name.clone()?))
     }
 
     pub(in crate::state) fn with_reversal(mut self, state: &crate::state::State) -> Self {
@@ -172,6 +191,9 @@ pub(crate) struct Entry {
     pub(crate) unix_seconds: u64,
     pub(crate) mintfixed_version: String,
     pub(crate) changes: Vec<Change>,
+    // Names from the two verified installations, if both were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile_transition: Option<(String, String)>,
     // Hashed source identities for recency sorting, including read-only changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) changed_keys: Vec<String>,

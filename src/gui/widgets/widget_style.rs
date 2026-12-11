@@ -36,6 +36,37 @@ pub(in crate::gui) fn selection_button(
     }
 }
 
+// Shared History and Crash Reporter row styling.
+// Call from a row-local layout so selection colors do not leak to other widgets.
+pub(in crate::gui) fn history_list_row(
+    ui: &mut Ui,
+    visual_index: usize,
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    // Use precisely the standalone Mods/Bitfix row palette, including light mode.
+    let stripe =
+        crate::gui::mod_list_style::row_frame(ui, visual_index, false, None, false, false).fill;
+    let fill = selection_button_fill(ui.visuals());
+    let foreground = ui.visuals().text_color();
+    ui.visuals_mut().selection.bg_fill = fill;
+    ui.visuals_mut().selection.stroke.color = foreground;
+
+    // Reserve a paint slot behind the native selectable label. Use its actual
+    // response rectangle so striping never adds padding or changes row height.
+    // Hover, focus, selection, text, and click handling remain native egui.
+    let background =
+        (!selected && stripe != Color32::TRANSPARENT).then(|| ui.painter().add(egui::Shape::Noop));
+    let response = ui.selectable_label(selected, label);
+    if let Some(background) = background {
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(response.rect, 0.0, stripe),
+        );
+    }
+    response
+}
+
 // Derive the neutral text hierarchy from the active theme's normal and strong
 // foreground colors. Use the base widget palette, not a local text override,
 // so nested report sections do not repeatedly brighten their text.
@@ -141,6 +172,31 @@ impl<'a> PixelIcon<'a> {
             self.stroke.width * 0.75,
             self.stroke.color,
         );
+    }
+}
+
+/// Shared small History glyph, drawn directly rather than resampling an SVG.
+pub(in crate::gui) fn paint_history_mark(ui: &Ui, rect: egui::Rect, color: Color32) {
+    if ui.is_rect_visible(rect) {
+        let glyph = PixelIcon::new(ui, rect, color);
+        // Clock face with a counterclockwise return arrow. Use the same
+        // physical-pixel stroke snapping as the Help mark.
+        glyph.line(&[
+            (2.5, 6.0),
+            (3.5, 3.8),
+            (5.7, 2.2),
+            (8.5, 1.8),
+            (11.2, 2.6),
+            (13.2, 4.7),
+            (14.0, 7.5),
+            (13.5, 10.4),
+            (11.6, 12.7),
+            (8.8, 14.0),
+            (5.8, 13.6),
+            (3.5, 12.0),
+        ]);
+        glyph.line(&[(2.0, 2.5), (2.0, 6.5), (6.0, 6.5)]);
+        glyph.line(&[(8.0, 4.5), (8.0, 8.0), (10.5, 9.5)]);
     }
 }
 

@@ -230,3 +230,71 @@ fn labels_do_not_record_local_directories_or_url_credentials() {
         "https://mod.io/g/drg/m/example#123/456"
     );
 }
+
+#[test]
+fn history_profile_names_are_captured_at_verified_installations() {
+    let dir = tempfile::tempdir().unwrap();
+    let install = |id: &str, name: Option<&str>| {
+        let mut context = Context::new(Some(id), Vec::new(), false);
+        if let Some(name) = name {
+            context = context.with_profile_name(name);
+        }
+        record_with_context(dir.path(), Some(("test", Vec::new())), Some(context)).unwrap();
+    };
+    // Existing unnamed baseline: never guess the historical source name.
+    install("old", None);
+    install("new", Some("Modded"));
+    let entries = load(dir.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].profile_transition, None);
+    assert!(matches!(
+        entries[0].changes.as_slice(),
+        [Change::ProfileSwitched]
+    ));
+
+    install("old", Some("Default"));
+    let entries = load(dir.path()).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[1].profile_transition.as_ref(),
+        Some(&("Modded".to_owned(), "Default".to_owned()))
+    );
+
+    // Renaming the current profile updates the baseline, not the historical record.
+    install("old", Some("Renamed"));
+    assert_eq!(load(dir.path()).unwrap().len(), 2);
+    install("new", Some("Modded"));
+    let entries = load(dir.path()).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries[1].profile_transition.as_ref(),
+        Some(&("Modded".to_owned(), "Default".to_owned()))
+    );
+    assert_eq!(
+        entries[2].profile_transition.as_ref(),
+        Some(&("Renamed".to_owned(), "Modded".to_owned()))
+    );
+}
+
+#[test]
+fn history_profile_names_are_optional_and_do_not_infer_unverified_switches() {
+    let old = Context::new(Some("a"), Vec::new(), false).with_profile_name("A");
+    let renamed = Context::new(Some("a"), Vec::new(), false).with_profile_name("Renamed");
+    let unknown = Context::new(None, Vec::new(), false).with_profile_name("Unknown");
+    assert_eq!(old.profile_transition(&renamed), None);
+    assert_eq!(old.profile_transition(&unknown), None);
+    assert_eq!(unknown.profile_name, None);
+    let entry: Entry = serde_json::from_value(serde_json::json!({
+        "unix_seconds": 1,
+        "mintfixed_version": "test",
+        "changes": ["ProfileSwitched"]
+    }))
+    .unwrap();
+    assert_eq!(entry.profile_transition, None);
+    assert!(
+        serde_json::to_value(entry)
+            .unwrap()
+            .get("profile_transition")
+            .is_none()
+    );
+}

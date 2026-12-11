@@ -41,6 +41,7 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
                         unix_seconds: entry.unix_seconds,
                         mintfixed_version: entry.mintfixed_version,
                         changes,
+                        profile_transition: None,
                         changed_keys: Vec::new(),
                     });
                 }
@@ -106,6 +107,11 @@ pub(in crate::state) fn record_with_context(
                     context.as_ref(),
                 );
                 if !changes.is_empty() {
+                    let profile_transition = history
+                        .context
+                        .as_ref()
+                        .zip(context.as_ref())
+                        .and_then(|(old, new)| old.profile_transition(new));
                     history.entries.push(Entry {
                         unix_seconds: SystemTime::now()
                             .duration_since(SystemTime::UNIX_EPOCH)
@@ -113,6 +119,7 @@ pub(in crate::state) fn record_with_context(
                             .as_secs(),
                         mintfixed_version: version.to_owned(),
                         changes,
+                        profile_transition,
                         changed_keys,
                     });
                 }

@@ -184,12 +184,13 @@ impl CrashHistory {
                     {
                         continue;
                     }
+                    let visual_index = count;
                     count += 1;
                     let selected = self.selected.as_ref() == Some(&report.path);
                     ui.push_id(&report.path, |ui| {
                         let visuals = ui.visuals();
                         let date_color = if selected {
-                            visuals.selection.stroke.color
+                            visuals.text_color()
                         } else {
                             visuals.widgets.inactive.text_color()
                         };
@@ -197,7 +198,7 @@ impl CrashHistory {
                             || crate::gui::widget_style::body_text_color(visuals),
                             |summary| summary.color(visuals),
                         );
-                        // Preserve legibility on the blue selection background.
+                        // Preserve legibility on the muted green selection background.
                         if selected {
                             summary_color =
                                 crate::gui::widget_style::blend(summary_color, date_color, 65);
@@ -233,7 +234,15 @@ impl CrashHistory {
                                 egui::Layout::top_down(egui::Align::Min)
                                     .with_main_justify(false)
                                     .with_cross_justify(true),
-                                |ui| ui.selectable_label(selected, label).on_hover_text(tooltip),
+                                |ui| {
+                                    crate::gui::widget_style::history_list_row(
+                                        ui,
+                                        visual_index,
+                                        selected,
+                                        label,
+                                    )
+                                    .on_hover_text(tooltip)
+                                },
                             )
                             .inner
                             .clicked()
