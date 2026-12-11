@@ -950,7 +950,7 @@ pub(in crate::gui) fn history_details(ui: &mut egui::Ui, crash: &RecentCrash) {
         crash_notice_section(
             ui,
             CrashSectionTone::Suspected,
-            egui::RichText::new("Possible culprit PAK mods"),
+            egui::RichText::new("Possible culprit mods"),
             |ui| match &crash.attribution {
                 ModAttribution::Candidates(_) => {
                     ui.label(format!("{} candidate(s)", other_candidates.len()));
@@ -969,10 +969,10 @@ pub(in crate::gui) fn history_details(ui: &mut egui::Ui, crash: &RecentCrash) {
                     ui.label("Attribution not available yet (analysis runs after game exit).");
                 }
                 ModAttribution::Unavailable => {
-                    ui.label("PAK mod attribution unavailable for this report.");
+                    ui.label("Mod attribution unavailable for this report.");
                 }
                 ModAttribution::NoMatch => {
-                    ui.label("No matching PAK mod reported so far.");
+                    ui.label("No matching mod reported so far.");
                 }
             },
         );
