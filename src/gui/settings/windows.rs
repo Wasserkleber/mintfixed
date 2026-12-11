@@ -559,129 +559,7 @@ impl App {
     }
 }
 
-pub(in crate::gui) fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
-    let config_dir = &state.dirs.config_dir;
-    let cache_dir = &state.dirs.cache_dir;
-    let data_dir = &state.dirs.data_dir;
-    let installation = state
-        .config
-        .drg_pak_path
-        .as_deref()
-        .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
-    egui::Grid::new("diagnostics_log_shortcuts_grid")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            path_menu_entry(ui, "mint.log", &data_dir.join("mint.log"), false);
-            path_menu_entry(
-                ui,
-                "installation_state.json",
-                &data_dir.join("installation_state.json"),
-                false,
-            );
-            path_menu_entry(
-                ui,
-                crate::integrate::conflict_report::FILE_NAME,
-                &data_dir.join(crate::integrate::conflict_report::FILE_NAME),
-                false,
-            );
-            path_menu_entry(
-                ui,
-                "installation_history.json",
-                &data_dir.join("installation_history.json"),
-                false,
-            );
-            if let Some(installation) = &installation {
-                let bin = installation.binaries_directory();
-                let logs = installation.root.join("Saved").join("Logs");
-                let reporter = bin.join("mintfixed-bpcrash");
-                path_menu_entry(ui, "FSD.log", &logs.join("FSD.log"), false);
-                path_menu_entry(ui, "mint_hook.log", &bin.join("mint_hook.log"), false);
-                path_menu_entry(ui, "bitfix.txt", &bin.join("bitfix.txt"), false);
-                path_menu_entry(
-                    ui,
-                    "bpcrash-loader.log",
-                    &reporter.join("bpcrash-loader.log"),
-                    false,
-                );
-                path_menu_entry(
-                    ui,
-                    "bpcrash_status.txt",
-                    &reporter.join("bpcrash_status.txt"),
-                    false,
-                );
-                let latest = diagnostics_latest_reports(ui.ctx(), &reporter);
-                let unavailable = match &latest {
-                    None => "Looking for reports…",
-                    Some(Err(error)) => error.as_str(),
-                    Some(Ok(_)) => "No matching report found",
-                };
-                let reports = latest.as_ref().and_then(|result| result.as_ref().ok());
-                report_menu_entry(
-                    ui,
-                    "bpcrash_*.txt (crash log)",
-                    reports.and_then(|reports| reports.crash.as_deref()),
-                    unavailable,
-                );
-                report_menu_entry(
-                    ui,
-                    "bpcrash_*.txt (self-test)",
-                    reports.and_then(|reports| reports.self_test.as_deref()),
-                    unavailable,
-                );
-                path_menu_entry(
-                    ui,
-                    "crash_context.json",
-                    &reporter.join("crash_context.json"),
-                    false,
-                );
-                path_menu_entry(
-                    ui,
-                    "package_ownership.json",
-                    &reporter.join("package_ownership.json"),
-                    false,
-                );
-            }
-            path_menu_entry(
-                ui,
-                "mintfixed-mod_data.json",
-                &crate::state::compatibility::native_mod_data_path(config_dir),
-                false,
-            );
-            path_menu_entry(
-                ui,
-                "mintfixed-cache.json",
-                &crate::providers::native_cache_path(cache_dir),
-                false,
-            );
-            path_menu_entry(
-                ui,
-                "cache.json (shared)",
-                &cache_dir.join("cache.json"),
-                false,
-            );
-            path_menu_entry(
-                ui,
-                "deprecated_mods.json",
-                &cache_dir.join("deprecated_mods.json"),
-                false,
-            );
-            // settings_lint_exports_v8: most recent completed lint run across profiles.
-            if let Some(report) = latest_lint_report(&data_dir.join("lint-reports")) {
-                path_menu_entry(ui, "lint_*.txt", &report, false);
-            } else {
-                ui.add_enabled(false, crate::gui::mint_text_button("lint_*.txt"))
-                    .on_disabled_hover_text("No saved lint reports yet");
-                ui.end_row();
-            }
-            if installation.is_none() {
-                ui.label("Configure a DRG pak to show game files");
-                ui.end_row();
-            }
-        });
-}
-
-type LatestDiagnosticsResult = Result<crash_history::LatestReports, String>;
+pub(in crate::gui) type LatestDiagnosticsResult = Result<crash_history::LatestReports, String>;
 
 #[derive(Clone)]
 struct DiagnosticsReportLookup {
@@ -693,7 +571,7 @@ struct DiagnosticsReportLookup {
 
 // Both diagnostics entry points share this cache. Never scan report headers on
 // the GUI thread or start another worker while the current lookup is pending.
-fn diagnostics_latest_reports(
+pub(in crate::gui) fn diagnostics_latest_reports(
     ctx: &egui::Context,
     directory: &std::path::Path,
 ) -> Option<LatestDiagnosticsResult> {
@@ -738,23 +616,6 @@ fn diagnostics_latest_reports(
     lookup.result.get().cloned().or(lookup.previous)
 }
 
-fn report_menu_entry(
-    ui: &mut egui::Ui,
-    label: &str,
-    path: Option<&std::path::Path>,
-    unavailable: &str,
-) {
-    if let Some(path) = path {
-        path_menu_entry(ui, label, path, false);
-    } else {
-        ui.add_enabled(false, egui::Button::new(label))
-            .on_disabled_hover_text(unavailable);
-        ui.add_enabled(false, crate::gui::mint_text_button("Copy path"))
-            .on_disabled_hover_text(unavailable);
-        ui.end_row();
-    }
-}
-
 // Open only existing log files. Paths can be copied even for absent files.
 fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, directory: bool) {
     let available = if directory {
@@ -788,7 +649,9 @@ fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, direc
 
 // Find the most recently *created* lint report, regardless of profile name.
 // Filenames are lint_<profile>_<unix_milliseconds>_<counter>.txt.
-fn latest_lint_report(directory: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(in crate::gui) fn latest_lint_report(
+    directory: &std::path::Path,
+) -> Option<std::path::PathBuf> {
     std::fs::read_dir(directory)
         .ok()?
         .filter_map(|entry| {

@@ -23,7 +23,6 @@ impl App {
     pub(in crate::gui) fn render_diagnostics_lint_report(&mut self, ui: &mut egui::Ui) {
         if let Some(path) = self.lint_state.lint_report_path.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("TXT saved: {}", path.display()));
                 if ui.button("Open TXT").clicked()
                     && let Err(error) = opener::open(&path)
                 {

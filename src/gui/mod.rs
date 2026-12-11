@@ -66,7 +66,7 @@ use std::{
     path::PathBuf,
 };
 
-use eframe::egui::{Button, CollapsingHeader, RichText};
+use eframe::egui::{Button, RichText};
 use eframe::epaint::{Pos2, Vec2};
 use eframe::{
     egui::{FontSelection, Layout, TextFormat, Ui},

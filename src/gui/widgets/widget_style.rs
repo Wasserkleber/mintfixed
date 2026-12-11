@@ -12,6 +12,30 @@ pub(in crate::gui) fn blend(base: Color32, tint: Color32, percent: u16) -> Color
     )
 }
 
+// Match the Diagnostics section selector, without changing global text selection.
+fn selection_button_fill(visuals: &egui::Visuals) -> Color32 {
+    let accent = if visuals.dark_mode {
+        Color32::from_rgb(49, 126, 89)
+    } else {
+        Color32::from_rgb(45, 119, 82)
+    };
+    blend(visuals.widgets.inactive.weak_bg_fill, accent, 32)
+}
+
+/// Compact mutually exclusive choices with the Mintfixed green selection accent.
+pub(in crate::gui) fn selection_button(
+    ui: &Ui,
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+) -> egui::Button<'static> {
+    let button = crate::gui::mint_text_button(label);
+    if selected {
+        button.fill(selection_button_fill(ui.visuals()))
+    } else {
+        button
+    }
+}
+
 // Derive the neutral text hierarchy from the active theme's normal and strong
 // foreground colors. Use the base widget palette, not a local text override,
 // so nested report sections do not repeatedly brighten their text.
@@ -117,6 +141,20 @@ mod tests {
         assert_eq!(section_heading_color(&dark), Color32::from_gray(177));
         assert_eq!(subheading_color(&dark), Color32::from_gray(165));
         assert_eq!(body_text_color(&dark), Color32::from_gray(153));
+    }
+
+    #[test]
+    fn selection_buttons_match_diagnostics_accent_in_both_themes() {
+        for (visuals, accent) in [
+            (egui::Visuals::dark(), Color32::from_rgb(49, 126, 89)),
+            (egui::Visuals::light(), Color32::from_rgb(45, 119, 82)),
+        ] {
+            let base = visuals.widgets.inactive.weak_bg_fill;
+            let fill = selection_button_fill(&visuals);
+            assert_eq!(fill, blend(base, accent, 32));
+            assert_ne!(fill, base);
+            assert_ne!(fill, visuals.selection.bg_fill);
+        }
     }
 
     #[test]

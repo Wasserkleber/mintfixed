@@ -9,9 +9,6 @@ impl App {
             if self.consolidation.is_some() { ui.disable(); }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.add(mint_text_button("Open logs folder")).clicked() {
-                    super::logs::open_path(ctx, &self.state.dirs.data_dir, "Mintfixed logs folder");
-                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let install_button = if pending {
                         mint_text_button(RichText::new("Install mods").color(ui.visuals().warn_fg_color))
@@ -48,12 +45,12 @@ impl App {
                                     |spec| store.has_cached_modio_download(spec));
                                 ctx.request_repaint();
                             }
-                            if ui.add(mint_text_button("Lint mods")).clicked() {
-                                self.diagnostics.section = Section::Lint;
-                            }
                         }
                         Section::Lint => {
-                            if ui.add_enabled(self.lint_state.lint_report_path.is_some(), mint_text_button("Open TXT")).clicked()
+                            if ui.add_enabled(self.lint_state.lint_report_path.is_some(), mint_text_button("Open TXT"))
+                                .on_hover_text("Open the generated lint report as a text file.")
+                                .on_disabled_hover_text("Generate a lint report first.")
+                                .clicked()
                                 && let Some(path) = self.lint_state.lint_report_path.as_ref()
                             {
                                 super::logs::open_path(ctx, path, "lint report");

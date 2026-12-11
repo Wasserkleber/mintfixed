@@ -12,13 +12,423 @@ pub(super) fn open_path(ctx: &egui::Context, path: &std::path::Path, label: &str
     }
 }
 
+// Expansion is temporary, not stored in egui's persistent memory.
+fn group_id(title: &str) -> egui::Id {
+    egui::Id::new(("diagnostics-file-group-v1", title))
+}
+
+fn group_is_open(ctx: &egui::Context, title: &str) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(group_id(title)))
+        .unwrap_or(false)
+}
+
+fn set_group_open(ctx: &egui::Context, title: &str, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(group_id(title), open));
+}
+
+fn file_group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
+    let id = group_id(title);
+    let mut open = group_is_open(ui.ctx(), title);
+    let height = ui.spacing().interact_size.y.max(25.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), height));
+    let response = ui
+        .interact(rect, id.with("header"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), title)
+    });
+    if response.clicked() {
+        open = !open;
+        set_group_open(ui.ctx(), title, open);
+    }
+    let visuals = ui.visuals();
+    let color = widget_style::section_heading_color(visuals);
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(
+        rect,
+        4_u8,
+        widget_style::blend(
+            visuals.panel_fill,
+            visuals.text_color(),
+            if response.hovered() { 17 } else { 10 },
+        ),
+    );
+    let x = rect.left() + 10.0;
+    let y = rect.center().y;
+    let points = if open {
+        [
+            egui::pos2(x - 3.0, y - 2.0),
+            egui::pos2(x, y + 1.0),
+            egui::pos2(x + 3.0, y - 2.0),
+        ]
+    } else {
+        [
+            egui::pos2(x - 2.0, y - 3.0),
+            egui::pos2(x + 1.0, y),
+            egui::pos2(x - 2.0, y + 3.0),
+        ]
+    };
+    painter.add(egui::Shape::line(
+        points.to_vec(),
+        egui::Stroke::new(1.2, color),
+    ));
+    painter.text(
+        egui::pos2(rect.left() + 22.0, y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::TextStyle::Body.resolve(ui.style()),
+        color,
+    );
+    if open {
+        ui.push_id(id, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 12,
+                    right: 3,
+                    top: 1,
+                    bottom: 1,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    body(ui);
+                });
+        });
+    }
+}
+
+// Fixed-height rows avoid nested right-to-left layouts consuming scroll height.
+// A known but absent file can still have its path copied, just as before.
+fn file_row(
+    ui: &mut Ui,
+    index: usize,
+    label: &str,
+    path: Option<&std::path::Path>,
+    unavailable: &str,
+) {
+    let id = ui.make_persistent_id(("diagnostic-file", label));
+    let available = path.is_some_and(std::path::Path::is_file);
+    let width = ui.available_width().max(0.0);
+    let height = ui.spacing().interact_size.y.max(22.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+    let copy_left = (rect.right() - 26.0).max(rect.left());
+    let name_rect = egui::Rect::from_min_max(rect.min, egui::pos2(copy_left, rect.bottom()));
+    let copy_rect = egui::Rect::from_min_max(egui::pos2(copy_left, rect.top()), rect.max);
+    let name_response = ui.interact(
+        name_rect,
+        id.with("open"),
+        if available {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let name_response = if available {
+        name_response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        name_response
+    };
+    let copy_response = ui.interact(
+        copy_rect,
+        id.with("copy"),
+        if path.is_some() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    name_response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            available && ui.is_enabled(),
+            label,
+        )
+    });
+    copy_response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            path.is_some() && ui.is_enabled(),
+            format!("Copy {label} path"),
+        )
+    });
+    let visuals = ui.visuals();
+    let painter = ui.painter().with_clip_rect(rect);
+    let fill = widget_style::blend(
+        visuals.panel_fill,
+        visuals.text_color(),
+        if name_response.hovered() && available {
+            13
+        } else if (index & 1) == 0 {
+            5
+        } else {
+            8
+        },
+    );
+    painter.rect_filled(rect, 3_u8, fill);
+    let normal = widget_style::body_text_color(visuals);
+    let color = if available {
+        normal
+    } else {
+        widget_style::blend(normal, visuals.panel_fill, 48)
+    };
+    // Small outline document glyph; use restrained, theme-aware text colors.
+    let p = |x: f32, y: f32| egui::pos2(rect.left() + 7.0 + x, rect.center().y - 6.0 + y);
+    let stroke = egui::Stroke::new(1.0, color);
+    let outline = [
+        p(0.0, 0.0),
+        p(6.0, 0.0),
+        p(10.0, 4.0),
+        p(10.0, 12.0),
+        p(0.0, 12.0),
+        p(0.0, 0.0),
+    ];
+    painter.add(egui::Shape::line(outline.to_vec(), stroke));
+    painter.add(egui::Shape::line(
+        vec![p(6.0, 0.0), p(6.0, 4.0), p(10.0, 4.0)],
+        stroke,
+    ));
+    let label_left = (rect.left() + 23.0).min(copy_left);
+    let label_right = (copy_left - 4.0).max(label_left);
+    let label_clip = egui::Rect::from_min_max(
+        egui::pos2(label_left, rect.top()),
+        egui::pos2(label_right, rect.bottom()),
+    );
+    painter.with_clip_rect(label_clip).text(
+        egui::pos2(label_left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::TextStyle::Body.resolve(ui.style()),
+        color,
+    );
+    if copy_rect.width() >= 16.0 {
+        // Match the Mods copy button's persistent background and glyph size.
+        // Keep the existing independent hit target and fixed-height row.
+        let enabled = path.is_some() && ui.is_enabled();
+        let base = if visuals.dark_mode {
+            Color32::from_rgb(46, 47, 50)
+        } else {
+            Color32::from_rgb(231, 233, 237)
+        };
+        let button_fill = if !enabled {
+            widget_style::blend(base, fill, 60)
+        } else if copy_response.is_pointer_button_down_on() {
+            widget_style::blend(base, visuals.text_color(), 22)
+        } else if copy_response.hovered() {
+            widget_style::blend(base, visuals.text_color(), 12)
+        } else {
+            base
+        };
+        let glyph = if enabled {
+            visuals.text_color()
+        } else {
+            widget_style::blend(normal, visuals.panel_fill, 48)
+        };
+        let button_rect = egui::Rect::from_center_size(
+            copy_rect.center(),
+            egui::vec2(
+                20.0_f32.min(copy_rect.width()),
+                18.0_f32.min(copy_rect.height()),
+            ),
+        );
+        painter.rect_filled(button_rect, 3_u8, button_fill);
+        egui::Image::new(egui::include_image!("../../../assets/icons/copy_url.svg"))
+            .tint(glyph)
+            .paint_at(
+                ui,
+                egui::Rect::from_center_size(copy_rect.center(), egui::vec2(14.0, 14.0)),
+            );
+    }
+    let name_response = if let Some(path) = path {
+        name_response.on_hover_text(if available {
+            path.display().to_string()
+        } else {
+            format!("Not available: {}", path.display())
+        })
+    } else {
+        name_response.on_hover_text(unavailable)
+    };
+    if let Some(path) = path {
+        if available && name_response.clicked() {
+            open_path(ui.ctx(), path, label);
+        }
+        if copy_response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Copy path")
+            .clicked()
+        {
+            ui.ctx().copy_text(path.display().to_string());
+            LastAction::queue_success(ui.ctx(), format!("Copied {label} path to clipboard"));
+        }
+    }
+}
+
+fn latest_report_label(path: Option<&std::path::Path>, fallback: &str, role: &str) -> String {
+    let name = path
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or(fallback);
+    format!("{name} ({role})")
+}
+
 pub(super) fn show(ui: &mut Ui, state: &State) {
+    let config_dir = &state.dirs.config_dir;
+    let cache_dir = &state.dirs.cache_dir;
+    let data_dir = &state.dirs.data_dir;
+    let installation = state
+        .config
+        .drg_pak_path
+        .as_deref()
+        .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
     egui::ScrollArea::vertical()
         .id_salt("diagnostics-files")
         .show(ui, |ui| {
-            ui.weak(
-                "Open files or copy their paths. Review logs and configuration before sharing.",
-            );
-            crate::gui::settings::windows::logs_diagnostics_grid(ui, state);
+            if ui.add(mint_text_button("Open logs folder")).clicked() {
+                open_path(ui.ctx(), data_dir, "Mintfixed logs folder");
+            }
+            file_group(ui, "Installation & diagnostics", |ui| {
+                let files = [
+                    "mint.log",
+                    "installation_state.json",
+                    crate::integrate::conflict_report::FILE_NAME,
+                    "installation_history.json",
+                ];
+                for (index, name) in files.into_iter().enumerate() {
+                    file_row(ui, index, name, Some(&data_dir.join(name)), "");
+                }
+                let lint = crate::gui::settings::windows::latest_lint_report(
+                    &data_dir.join("lint-reports"),
+                );
+                let label =
+                    latest_report_label(lint.as_deref(), "lint_*.txt", "latest lint report");
+                file_row(
+                    ui,
+                    files.len(),
+                    &label,
+                    lint.as_deref(),
+                    "No saved lint reports yet",
+                );
+            });
+            file_group(ui, "Game & integration", |ui| {
+                if let Some(installation) = &installation {
+                    let bin = installation.binaries_directory();
+                    let logs = installation.root.join("Saved").join("Logs");
+                    for (index, (name, path)) in [
+                        ("FSD.log", logs.join("FSD.log")),
+                        ("mint_hook.log", bin.join("mint_hook.log")),
+                        ("bitfix.txt", bin.join("bitfix.txt")),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        file_row(ui, index, name, Some(&path), "");
+                    }
+                } else {
+                    ui.weak("Configure the DRG path to show game files.");
+                }
+            });
+            file_group(ui, "Crash Reporter", |ui| {
+                if let Some(installation) = &installation {
+                    let reporter = installation.binaries_directory().join("mintfixed-bpcrash");
+                    for (index, name) in [
+                        "bpcrash-loader.log",
+                        "bpcrash_status.txt",
+                        "crash_context.json",
+                        "package_ownership.json",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        file_row(ui, index, name, Some(&reporter.join(name)), "");
+                    }
+                    let latest = crate::gui::settings::windows::diagnostics_latest_reports(
+                        ui.ctx(),
+                        &reporter,
+                    );
+                    let unavailable = match &latest {
+                        None => "Looking for reports…",
+                        Some(Err(error)) => error.as_str(),
+                        Some(Ok(_)) => "No matching report found",
+                    };
+                    let reports = latest.as_ref().and_then(|result| result.as_ref().ok());
+                    for (index, (path, role)) in [
+                        (
+                            reports.and_then(|reports| reports.crash.as_deref()),
+                            "latest crash",
+                        ),
+                        (
+                            reports.and_then(|reports| reports.self_test.as_deref()),
+                            "latest self-test",
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let label = latest_report_label(path, "bpcrash_*.txt", role);
+                        file_row(ui, index + 4, &label, path, unavailable);
+                    }
+                } else {
+                    ui.weak("Configure the DRG path to show crash files.");
+                }
+            });
+            file_group(ui, "Configuration & cache", |ui| {
+                for (index, (name, path)) in [
+                    (
+                        "mintfixed-mod_data.json",
+                        crate::state::compatibility::native_mod_data_path(config_dir),
+                    ),
+                    (
+                        "mintfixed-cache.json",
+                        crate::providers::native_cache_path(cache_dir),
+                    ),
+                    ("cache.json (shared)", cache_dir.join("cache.json")),
+                    (
+                        "deprecated_mods.json",
+                        cache_dir.join("deprecated_mods.json"),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    file_row(ui, index, name, Some(&path), "");
+                }
+            });
         });
+}
+
+#[cfg(test)]
+mod file_list_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_file_groups_start_collapsed_each_session() {
+        let ctx = egui::Context::default();
+        let titles = [
+            "Installation & diagnostics",
+            "Game & integration",
+            "Crash Reporter",
+            "Configuration & cache",
+        ];
+        for title in titles {
+            assert!(!group_is_open(&ctx, title));
+            set_group_open(&ctx, title, true);
+            assert!(group_is_open(&ctx, title));
+        }
+        let fresh = egui::Context::default();
+        for title in titles {
+            assert!(!group_is_open(&fresh, title));
+        }
+    }
+
+    #[test]
+    fn diagnostics_file_labels_distinguish_latest_reports() {
+        let path = std::path::Path::new("reports/bpcrash_test.txt");
+        assert_eq!(
+            latest_report_label(Some(path), "bpcrash_*.txt", "latest crash"),
+            "bpcrash_test.txt (latest crash)"
+        );
+        assert_eq!(
+            latest_report_label(None, "bpcrash_*.txt", "latest self-test"),
+            "bpcrash_*.txt (latest self-test)"
+        );
+    }
 }

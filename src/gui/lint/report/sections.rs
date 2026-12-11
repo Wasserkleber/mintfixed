@@ -7,13 +7,14 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(conflicting_mods) = &report.conflicting_mods
         && !conflicting_mods.is_empty()
     {
-        CollapsingHeader::new(
+        super::session_header(
+            ui,
             RichText::new("⚠ Mods(s) with conflicting asset modifications detected").color(AMBER),
         )
-        .default_open(true)
         .show(ui, |ui| {
             conflicting_mods.iter().for_each(|(path, mods)| {
-                CollapsingHeader::new(
+                super::session_header(
+                    ui,
                     RichText::new(format!("⚠ Conflicting modification of asset `{path}`"))
                         .color(AMBER),
                 )
@@ -29,14 +30,15 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(asset_register_bin_mods) = &report.asset_register_bin_mods
         && !asset_register_bin_mods.is_empty()
     {
-        CollapsingHeader::new(
+        super::session_header(
+            ui,
             RichText::new("ℹ Mod(s) with `AssetRegistry.bin` included detected")
                 .color(Color32::LIGHT_BLUE),
         )
-        .default_open(true)
         .show(ui, |ui| {
             asset_register_bin_mods.iter().for_each(|(r#mod, paths)| {
-                CollapsingHeader::new(
+                super::session_header(
+                    ui,
                     RichText::new(format!(
                         "ℹ {} includes one or more `AssetRegistry.bin`",
                         r#mod.url
@@ -55,13 +57,14 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(shader_file_mods) = &report.shader_file_mods
         && !shader_file_mods.is_empty()
     {
-        CollapsingHeader::new(
+        super::session_header(
+            ui,
             RichText::new("⚠ Mods(s) with shader files included detected").color(AMBER),
         )
-        .default_open(true)
         .show(ui, |ui| {
             shader_file_mods.iter().for_each(|(r#mod, shader_files)| {
-                CollapsingHeader::new(
+                super::session_header(
+                    ui,
                     RichText::new(format!("⚠ {} includes one or more shader files", r#mod.url))
                         .color(AMBER),
                 )
@@ -77,10 +80,10 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(outdated_pak_version_mods) = &report.outdated_pak_version_mods
         && !outdated_pak_version_mods.is_empty()
     {
-        CollapsingHeader::new(
+        super::session_header(
+            ui,
             RichText::new("⚠ Mod(s) with outdated pak version detected").color(AMBER),
         )
-        .default_open(true)
         .show(ui, |ui| {
             outdated_pak_version_mods
                 .iter()
@@ -99,28 +102,28 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(empty_archive_mods) = &report.empty_archive_mods
         && !empty_archive_mods.is_empty()
     {
-        CollapsingHeader::new(RichText::new("⚠ Mod(s) with empty archives detected").color(AMBER))
-            .default_open(true)
-            .show(ui, |ui| {
-                empty_archive_mods.iter().for_each(|r#mod| {
-                    ui.label(
-                        RichText::new(format!("⚠ {} contains an empty archive", r#mod.url))
-                            .color(AMBER),
-                    );
-                });
+        super::session_header(
+            ui,
+            RichText::new("⚠ Mod(s) with empty archives detected").color(AMBER),
+        )
+        .show(ui, |ui| {
+            empty_archive_mods.iter().for_each(|r#mod| {
+                ui.label(
+                    RichText::new(format!("⚠ {} contains an empty archive", r#mod.url))
+                        .color(AMBER),
+                );
             });
+        });
     }
 
     if let Some(archive_with_only_non_pak_files_mods) = &report.archive_with_only_non_pak_files_mods
         && !archive_with_only_non_pak_files_mods.is_empty()
     {
-        CollapsingHeader::new(
-                RichText::new(
+        super::session_header(ui, RichText::new(
                     "⚠ Mod(s) with only non-`.pak` files detected",
                 )
                 .color(AMBER),
             )
-            .default_open(true)
             .show(ui, |ui| {
                 archive_with_only_non_pak_files_mods.iter().for_each(|r#mod| {
                     ui.label(
@@ -137,13 +140,11 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(archive_with_multiple_paks_mods) = &report.archive_with_multiple_paks_mods
         && !archive_with_multiple_paks_mods.is_empty()
     {
-        CollapsingHeader::new(
-                RichText::new(
+        super::session_header(ui, RichText::new(
                     "⚠ Mod(s) with multiple `.pak`s detected",
                 )
                 .color(AMBER),
             )
-            .default_open(true)
             .show(ui, |ui| {
                 archive_with_multiple_paks_mods.iter().for_each(|r#mod| {
                     ui.label(RichText::new(format!(
@@ -158,33 +159,36 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(non_asset_file_mods) = &report.non_asset_file_mods
         && !non_asset_file_mods.is_empty()
     {
-        CollapsingHeader::new(RichText::new("⚠ Mod(s) with non-asset files detected").color(AMBER))
-            .default_open(true)
-            .show(ui, |ui| {
-                non_asset_file_mods.iter().for_each(|(r#mod, files)| {
-                    CollapsingHeader::new(
-                        RichText::new(format!("⚠ {} includes non-asset files", r#mod.url))
-                            .color(AMBER),
-                    )
-                    .show(ui, |ui| {
-                        files.iter().for_each(|file| {
-                            ui.label(file);
-                        });
+        super::session_header(
+            ui,
+            RichText::new("⚠ Mod(s) with non-asset files detected").color(AMBER),
+        )
+        .show(ui, |ui| {
+            non_asset_file_mods.iter().for_each(|(r#mod, files)| {
+                super::session_header(
+                    ui,
+                    RichText::new(format!("⚠ {} includes non-asset files", r#mod.url)).color(AMBER),
+                )
+                .show(ui, |ui| {
+                    files.iter().for_each(|file| {
+                        ui.label(file);
                     });
                 });
             });
+        });
     }
 
     if let Some(split_asset_pairs_mods) = &report.split_asset_pairs_mods
         && !split_asset_pairs_mods.is_empty()
     {
-        CollapsingHeader::new(
+        super::session_header(
+            ui,
             RichText::new("⚠ Mod(s) with split {uexp, uasset} pairs detected").color(AMBER),
         )
-        .default_open(true)
         .show(ui, |ui| {
             split_asset_pairs_mods.iter().for_each(|(r#mod, files)| {
-                CollapsingHeader::new(
+                super::session_header(
+                    ui,
                     RichText::new(format!(
                         "⚠ {} includes split {{uexp, uasset}} pairs",
                         r#mod.url
@@ -208,15 +212,16 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     if let Some(unmodified_game_assets_mods) = &report.unmodified_game_assets_mods
         && !unmodified_game_assets_mods.is_empty()
     {
-        CollapsingHeader::new(
+        super::session_header(
+            ui,
             RichText::new("⚠ Mod(s) with unmodified game assets detected").color(AMBER),
         )
-        .default_open(true)
         .show(ui, |ui| {
             unmodified_game_assets_mods
                 .iter()
                 .for_each(|(r#mod, files)| {
-                    CollapsingHeader::new(
+                    super::session_header(
+                        ui,
                         RichText::new(format!("⚠ {} includes unmodified game assets", r#mod.url))
                             .color(AMBER),
                     )

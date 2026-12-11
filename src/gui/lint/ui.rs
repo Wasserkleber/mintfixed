@@ -62,7 +62,7 @@ impl App {
                         ui.set_min_width(ui.available_width());
                         ui.add_enabled_ui(!busy, |ui| {
                             self.show_lint_scope(ui, &available_mods);
-                            egui::CollapsingHeader::new("Configure lint checks")
+                            super::session_header(ui, "Configure lint checks")
                                 .id_salt("diagnostics-lint-checks")
                                 .show(ui, |ui| {
                                     self.show_lint_checks(ui);
@@ -70,15 +70,6 @@ impl App {
                         });
                         self.show_lint_actions(ui, &ctx, &available_mods, true);
                     });
-                if let Some(run) = &self.lint_state.lint_run {
-                    ui.weak(format!(
-                        "Last requested scan: {} · {} · {} mods",
-                        run.profile,
-                        run.scope.label(),
-                        run.mods.len()
-                    ));
-                    ui.weak("Results are a snapshot of that scan, not live findings.");
-                }
                 self.render_diagnostics_lint_report(ui);
             });
     }

@@ -65,19 +65,11 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         for section in Section::ALL {
                             let selected = self.diagnostics.section == section;
-                            let mut button = mint_text_button(section.label());
-                            if selected {
-                                let accent = if ui.visuals().dark_mode {
-                                    Color32::from_rgb(49, 126, 89)
-                                } else {
-                                    Color32::from_rgb(45, 119, 82)
-                                };
-                                button = button.fill(crate::gui::widget_style::blend(
-                                    ui.visuals().widgets.inactive.weak_bg_fill,
-                                    accent,
-                                    32,
-                                ));
-                            }
+                            let button = crate::gui::widget_style::selection_button(
+                                ui,
+                                selected,
+                                section.label(),
+                            );
                             if ui.add(button).clicked() {
                                 self.diagnostics.section = section;
                             }

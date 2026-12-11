@@ -120,16 +120,42 @@ fn inline_fix_labels(item: &Recommendation, local: bool) -> (&'static str, &'sta
 
 // Limit the horizontal layout to one control-height row. A plain with_layout
 // inherits the remaining height of the Diagnostics scroll area.
-fn inline_fix_header(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+fn inline_fix_header(
+    ui: &mut Ui,
+    add_actions: impl FnOnce(&mut Ui),
+    add_heading: impl FnOnce(&mut Ui),
+) {
+    // Allocate the row in the parent exactly once. Child widgets must not
+    // negotiate the height of the surrounding scroll area.
     let height = ui.spacing().interact_size.y.max(20.0);
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), height),
-        egui::Layout::right_to_left(egui::Align::Center),
-        add_contents,
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(0.0), height),
+        egui::Sense::hover(),
     );
+    let mut actions = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("fix-actions")
+            .max_rect(rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    actions.set_clip_rect(actions.clip_rect().intersect(rect));
+    add_actions(&mut actions);
+    let right = actions
+        .available_rect_before_wrap()
+        .right()
+        .clamp(rect.left(), rect.right());
+    let heading_rect = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.bottom()));
+    let mut heading = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("fix-heading")
+            .max_rect(heading_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    heading.set_clip_rect(heading.clip_rect().intersect(heading_rect));
+    add_heading(&mut heading);
 }
 
-fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, kind: &str) {
+fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, kind: &str, single_line: bool) {
     let tint = if ui.visuals().dark_mode {
         egui::Color32::from_rgb(140, 172, 205)
     } else {
@@ -142,8 +168,19 @@ fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, kind: &str) {
         .fit_to_exact_size(egui::vec2(14.0, 14.0))
         .tint(tint),
     );
-    ui.add(egui::Label::new(egui::RichText::new(&item.rule.original_name).strong()).wrap());
-    ui.label(egui::RichText::new(kind).small().weak());
+    let name_color = crate::gui::widget_style::subheading_color(ui.visuals());
+    let name = egui::Label::new(egui::RichText::new(&item.rule.original_name).color(name_color));
+    ui.add(if single_line {
+        name.truncate()
+    } else {
+        name.wrap()
+    });
+    let kind = egui::Label::new(egui::RichText::new(kind).small().weak());
+    ui.add(if single_line {
+        kind.truncate()
+    } else {
+        kind.wrap()
+    });
 }
 
 #[derive(Clone)]
@@ -1180,30 +1217,31 @@ impl App {
                             // Use the ordinary wrapping layout at narrow widths
                             // so actions and names remain reachable.
                             if ui.available_width() >= 420.0 {
-                                inline_fix_header(ui, |ui| {
-                                    if ui.add_enabled(can_add, mint_text_button(action)).clicked() {
-                                        selected = Some(index);
-                                    }
-                                    if ui
-                                        .add_enabled_ui(verified, |ui| {
-                                            icon_buttons::copy_url_button(ui, None).clicked()
-                                        })
-                                        .inner
-                                    {
-                                        ui.ctx().copy_text(rule.replacement.clone());
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                inline_fix_heading(ui, item, kind);
-                                            });
-                                        },
-                                    );
-                                });
+                                inline_fix_header(
+                                    ui,
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(can_add, mint_text_button(action))
+                                            .clicked()
+                                        {
+                                            selected = Some(index);
+                                        }
+                                        if ui
+                                            .add_enabled_ui(verified, |ui| {
+                                                icon_buttons::copy_url_button(ui, None).clicked()
+                                            })
+                                            .inner
+                                        {
+                                            ui.ctx().copy_text(rule.replacement.clone());
+                                        }
+                                    },
+                                    |ui| {
+                                        inline_fix_heading(ui, item, kind, true);
+                                    },
+                                );
                             } else {
                                 ui.horizontal_wrapped(|ui| {
-                                    inline_fix_heading(ui, item, kind);
+                                    inline_fix_heading(ui, item, kind, false);
                                     if ui
                                         .add_enabled_ui(verified, |ui| {
                                             icon_buttons::copy_url_button(ui, None).clicked()
@@ -1394,18 +1432,26 @@ mod tests {
                         for _ in 0..2 {
                             let top = ui.next_widget_position().y;
                             let height = ui.spacing().interact_size.y.max(20.0);
-                            inline_fix_header(ui, |ui| {
-                                ui.add(mint_text_button("Add fix PAK"));
-                                icon_buttons::copy_url_button(ui, None);
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            inline_fix_heading(ui, &item, "Add-on patch");
-                                        });
-                                    },
-                                );
-                            });
+                            inline_fix_header(
+                                ui,
+                                |ui| {
+                                    ui.add(mint_text_button("Add fix PAK"));
+                                    ui.add_enabled_ui(true, |ui| {
+                                        icon_buttons::copy_url_button(ui, None);
+                                    });
+                                    assert!(
+                                        ui.min_rect().height() <= height + 4.0,
+                                        "Action widgets exceed header height"
+                                    );
+                                },
+                                |ui| {
+                                    inline_fix_heading(ui, &item, "Add-on patch", true);
+                                    assert!(
+                                        ui.min_rect().height() <= height + 4.0,
+                                        "Heading widgets exceed header height"
+                                    );
+                                },
+                            );
                             let used = ui.next_widget_position().y - top;
                             assert!(
                                 used <= height + ui.spacing().item_spacing.y + 4.0,

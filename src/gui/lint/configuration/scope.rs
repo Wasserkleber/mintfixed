@@ -9,21 +9,17 @@ impl App {
     ) {
         ui.label("What should be scanned?");
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(
-                &mut self.lint_state.lint_scope,
-                super::LintScope::All,
-                "All enabled",
-            );
-            ui.selectable_value(
-                &mut self.lint_state.lint_scope,
-                super::LintScope::Selected,
-                "Selected mods",
-            );
-            ui.selectable_value(
-                &mut self.lint_state.lint_scope,
-                super::LintScope::Focus,
-                "Compare one mod",
-            );
+            for (scope, label) in [
+                (super::LintScope::All, "All enabled"),
+                (super::LintScope::Selected, "Selected mods"),
+                (super::LintScope::Focus, "Compare one mod"),
+            ] {
+                let selected = self.lint_state.lint_scope == scope;
+                let button = crate::gui::widget_style::selection_button(ui, selected, label);
+                if ui.add(button).clicked() {
+                    self.lint_state.lint_scope = scope;
+                }
+            }
         });
         match self.lint_state.lint_scope {
             super::LintScope::Selected => {
