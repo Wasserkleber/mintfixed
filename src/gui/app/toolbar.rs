@@ -11,8 +11,12 @@ impl App {
                 .install_state
                 .installation_tracker
                 .refresh(&self.state, ctx);
-        let installation_tooltip = self.install_state.installation_tracker.tooltip();
         let launch_dialog_id = egui::Id::new("mintfixed_pending_installation_launch");
+        if !self.main_tab.shows_mods_toolbar() {
+            ctx.data_mut(|data| data.remove::<bool>(launch_dialog_id));
+            return;
+        }
+        let installation_tooltip = self.install_state.installation_tracker.tooltip();
         let mut confirm_launch = ctx
             .data(|data| data.get_temp::<bool>(launch_dialog_id))
             .unwrap_or(false);

@@ -171,7 +171,8 @@ impl App {
                 .sync(&self.state.mod_data, self.state.mod_data.revision());
         }
         // Preserve native text-edit undo while the user is typing.
-        if self.consolidation.is_none()
+        if self.main_tab == MainTab::Mods
+            && self.consolidation.is_none()
             && !ctx.wants_keyboard_input()
             && !self.pak_fix_downloading()
             && self.install_state.integrate_rid.is_none()

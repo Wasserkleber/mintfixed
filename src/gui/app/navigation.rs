@@ -1,0 +1,506 @@
+//! Top-level navigation. Diagnostics, Bitfix and Crash Reporter are reserved for later migration.
+use crate::gui::App;
+use eframe::egui;
+
+const MIN_TAB_HEIGHT: f32 = 30.0;
+const HEADER_MARGIN_X: i8 = 5;
+const HEADER_MARGIN_TOP: i8 = 3;
+const TAB_TOP_ACCENT_HEIGHT: f32 = 2.0;
+const TAB_ICON_SIZE: f32 = 14.0;
+const TAB_ICON_GAP: f32 = 5.0;
+const TAB_HORIZONTAL_PADDING: f32 = 11.0;
+const TAB_HOVER_SECONDS: f32 = 0.1;
+
+// Reserve the same accent band for every tab, so selecting one never moves its contents.
+fn tab_content_rects(rect: egui::Rect, text_size: egui::Vec2) -> (egui::Rect, egui::Pos2) {
+    let content_width = TAB_ICON_SIZE + TAB_ICON_GAP + text_size.x;
+    let x = rect.center().x - content_width * 0.5;
+    let y = rect.center().y + TAB_TOP_ACCENT_HEIGHT * 0.5;
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(x, y - TAB_ICON_SIZE * 0.5),
+        egui::Vec2::splat(TAB_ICON_SIZE),
+    );
+    let text_pos = egui::pos2(icon_rect.right() + TAB_ICON_GAP, y - text_size.y * 0.5);
+    (icon_rect, text_pos)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::gui) enum MainTab {
+    #[default]
+    Mods,
+    Diagnostics,
+    Bitfix,
+    CrashReporter,
+}
+
+impl MainTab {
+    pub(in crate::gui) fn shows_mods_toolbar(self) -> bool {
+        matches!(self, Self::Mods)
+    }
+}
+
+// Match Mintfixed's existing toggle-switch palette.
+fn navigation_accent(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgb(49, 126, 89)
+    } else {
+        egui::Color32::from_rgb(45, 119, 82)
+    }
+}
+
+fn navigation_strip_fill(visuals: &egui::Visuals) -> egui::Color32 {
+    crate::gui::widget_style::blend(visuals.panel_fill, visuals.text_color(), 8)
+}
+
+// Match enabled toolbar controls, without making inactive tabs look disabled.
+fn navigation_foreground(visuals: &egui::Visuals, selected: bool, enabled: bool) -> egui::Color32 {
+    let contrast = if visuals.dark_mode {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    };
+    if enabled {
+        crate::gui::widget_style::blend(
+            visuals.text_color(),
+            contrast,
+            if selected { 55 } else { 30 },
+        )
+    } else {
+        crate::gui::widget_style::blend(visuals.text_color(), navigation_strip_fill(visuals), 55)
+    }
+}
+
+fn navigation_background(visuals: &egui::Visuals, selected: bool, hover: f32) -> egui::Color32 {
+    let strip = navigation_strip_fill(visuals);
+    let contrast = if visuals.dark_mode {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    };
+    let (base, strength) = if selected {
+        (
+            crate::gui::widget_style::blend(strip, navigation_accent(visuals.dark_mode), 16),
+            5,
+        )
+    } else {
+        (crate::gui::widget_style::blend(strip, contrast, 4), 12)
+    };
+    crate::gui::widget_style::blend(
+        base,
+        contrast,
+        (hover.clamp(0.0, 1.0) * strength as f32).round() as u16,
+    )
+}
+
+fn navigation_tab(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    icon: egui::Image<'_>,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let foreground = navigation_foreground(ui.visuals(), selected, enabled);
+    let accent = navigation_accent(ui.visuals().dark_mode);
+    let icon_color = if selected && enabled {
+        crate::gui::widget_style::blend(foreground, accent, 55)
+    } else {
+        foreground
+    };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        foreground,
+    );
+    let text_size = galley.size();
+    let width = TAB_ICON_SIZE + TAB_ICON_GAP + text_size.x + 2.0 * TAB_HORIZONTAL_PADDING;
+    let height = ui.spacing().interact_size.y.max(MIN_TAB_HEIGHT);
+    // Use one clickable, focusable tab rectangle and paint its contents separately.
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label,
+        )
+    });
+    let hover = ui.ctx().animate_bool_with_time(
+        response.id.with("navigation-hover"),
+        enabled && response.hovered(),
+        TAB_HOVER_SECONDS.min(ui.style().animation_time),
+    );
+    let rounding = egui::CornerRadius {
+        nw: 4,
+        ne: 4,
+        sw: 0,
+        se: 0,
+    };
+    let fill = navigation_background(ui.visuals(), selected, if enabled { hover } else { 0.0 });
+    ui.painter().rect_filled(rect, rounding, fill);
+    if selected {
+        // A subtle theme-relative fill and green accent identify the selected tab.
+        // Do not outline its sides: the selection should merge into the panel.
+        let accent_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top()),
+            egui::pos2(rect.right(), rect.top() + TAB_TOP_ACCENT_HEIGHT),
+        );
+        // Match the tab edges, with a lightly rounded top accent.
+        ui.painter().rect_filled(
+            accent_rect,
+            egui::CornerRadius {
+                nw: 2,
+                ne: 2,
+                sw: 0,
+                se: 0,
+            },
+            accent,
+        );
+    }
+    // Center the icon and text as one unit, below the reserved accent band.
+    // Paint after the tab background; neither selection nor hover affects geometry.
+    let (icon_rect, text_pos) = tab_content_rects(rect, text_size);
+    if ui.is_rect_visible(rect) {
+        icon.tint(icon_color).paint_at(ui, icon_rect);
+        ui.painter().galley(text_pos, galley, foreground);
+    }
+    if response.has_focus() && ui.is_enabled() && !selected {
+        ui.painter().rect_stroke(
+            rect.shrink(2.0),
+            3.0,
+            egui::Stroke::new(1.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+// A divider belongs to the gap between two inactive tabs, never a tab edge.
+fn show_tab_separator(left_index: usize, selected_index: usize) -> bool {
+    left_index != selected_index && left_index + 1 != selected_index
+}
+
+fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -> [egui::Rect; 4] {
+    let style = ctx.style();
+    let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
+    let header_height = tab_height + f32::from(HEADER_MARGIN_TOP);
+    let strip = navigation_strip_fill(&style.visuals);
+    egui::TopBottomPanel::top("mintfixed_navigation_header")
+        .resizable(false)
+        .exact_height(header_height)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(strip).inner_margin(egui::Margin {
+            left: HEADER_MARGIN_X,
+            right: HEADER_MARGIN_X,
+            top: HEADER_MARGIN_TOP,
+            bottom: 0,
+        }))
+        .show(ctx, |ui| {
+            if !enabled {
+                ui.disable();
+            }
+            let bounds = ui.max_rect();
+            let divider =
+                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+            let previous = *active;
+            let mut next = previous;
+            let rects = ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Keep selection visuals consistent during the entire row draw.
+                    let mut draw_tab =
+                        |ui: &mut egui::Ui, tab: MainTab, label: &str, icon: egui::Image<'_>| {
+                            let response = navigation_tab(ui, previous == tab, label, icon);
+                            if response.clicked() {
+                                next = tab;
+                                ui.ctx().request_repaint();
+                            }
+                            response.rect
+                        };
+                    let mods = draw_tab(
+                        ui,
+                        MainTab::Mods,
+                        "Mods",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/navigation_mods.svg"
+                        )),
+                    );
+                    let diagnostics = draw_tab(
+                        ui,
+                        MainTab::Diagnostics,
+                        "Diagnostics",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/navigation_diagnostics.svg"
+                        )),
+                    );
+                    let bitfix = draw_tab(
+                        ui,
+                        MainTab::Bitfix,
+                        "Bitfix",
+                        egui::Image::new(egui::include_image!("../../../assets/icons/bitfix.svg")),
+                    );
+                    let crash_reporter = draw_tab(
+                        ui,
+                        MainTab::CrashReporter,
+                        "Crash Reporter",
+                        egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
+                    );
+                    [mods, diagnostics, bitfix, crash_reporter]
+                })
+                .inner;
+            let selected_index = match previous {
+                MainTab::Mods => 0,
+                MainTab::Diagnostics => 1,
+                MainTab::Bitfix => 2,
+                MainTab::CrashReporter => 3,
+            };
+            // Paint exactly one inset divider between each pair of inactive
+            // tabs. Neither side of the selected tab gets a vertical line.
+            for (index, pair) in rects.windows(2).enumerate() {
+                if show_tab_separator(index, selected_index) {
+                    let x = (pair[0].right() + pair[1].left()) * 0.5;
+                    let top = pair[0].top().max(pair[1].top()) + 6.0;
+                    let bottom = pair[0].bottom().min(pair[1].bottom()) - 6.0;
+                    if bottom > top {
+                        ui.painter()
+                            .line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], divider);
+                    }
+                }
+            }
+            let selected = rects[selected_index];
+            let y = selected.bottom() - 0.5;
+            // Paint after the tab fills, so inactive backgrounds cannot obscure the divider.
+            ui.painter().line_segment(
+                [
+                    egui::pos2(bounds.left() - f32::from(HEADER_MARGIN_X), y),
+                    egui::pos2(selected.left(), y),
+                ],
+                divider,
+            );
+            ui.painter().line_segment(
+                [
+                    egui::pos2(selected.right(), y),
+                    egui::pos2(
+                        (bounds.right() + f32::from(HEADER_MARGIN_X)).max(selected.right()),
+                        y,
+                    ),
+                ],
+                divider,
+            );
+            *active = next;
+            rects
+        })
+        .inner
+}
+
+impl App {
+    pub(in crate::gui) fn frame_navigation(&mut self, ctx: &egui::Context) {
+        let _ = navigation_header(ctx, &mut self.main_tab, self.consolidation.is_none());
+    }
+
+    pub(in crate::gui) fn frame_diagnostics_placeholder(&self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |_ui| {});
+    }
+
+    pub(in crate::gui) fn frame_bitfix_placeholder(&self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |_ui| {});
+    }
+
+    pub(in crate::gui) fn frame_crash_reporter_placeholder(&self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |_ui| {});
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        ctx
+    }
+
+    fn draw(
+        ctx: &egui::Context,
+        active: &mut MainTab,
+        enabled: bool,
+        events: Vec<egui::Event>,
+    ) -> [egui::Rect; 4] {
+        let mut rects = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                rects = Some(navigation_header(ctx, active, enabled));
+            },
+        );
+        rects.unwrap()
+    }
+
+    fn click(ctx: &egui::Context, active: &mut MainTab, enabled: bool, pos: egui::Pos2) {
+        for pressed in [true, false] {
+            draw(
+                ctx,
+                active,
+                enabled,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_enabled_tabs_have_clearer_contrast_and_hover_feedback() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let strip = navigation_strip_fill(&visuals);
+            let distance = |color: egui::Color32| {
+                u16::from(color.r().abs_diff(strip.r()))
+                    + u16::from(color.g().abs_diff(strip.g()))
+                    + u16::from(color.b().abs_diff(strip.b()))
+            };
+            assert!(
+                distance(navigation_foreground(&visuals, false, true))
+                    > distance(navigation_foreground(&visuals, false, false))
+            );
+            assert!(
+                distance(navigation_foreground(&visuals, true, true))
+                    >= distance(navigation_foreground(&visuals, false, true))
+            );
+            assert_ne!(navigation_background(&visuals, false, 0.0), strip);
+            assert_ne!(
+                navigation_background(&visuals, false, 0.0),
+                navigation_background(&visuals, false, 1.0)
+            );
+            assert_ne!(
+                navigation_background(&visuals, true, 0.0),
+                navigation_background(&visuals, false, 0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_content_is_centered_in_the_area_below_the_accent() {
+        for text_width in [25.0, 70.0, 110.0] {
+            let text_size = egui::vec2(text_width, 13.0);
+            let width = TAB_ICON_SIZE + TAB_ICON_GAP + text_width + 2.0 * TAB_HORIZONTAL_PADDING;
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(20.0, 3.0), egui::vec2(width, MIN_TAB_HEIGHT));
+            let (icon, text) = tab_content_rects(rect, text_size);
+            let y = rect.center().y + TAB_TOP_ACCENT_HEIGHT * 0.5;
+            assert_eq!(icon.left() - rect.left(), TAB_HORIZONTAL_PADDING);
+            assert_eq!(rect.right() - (text.x + text_width), TAB_HORIZONTAL_PADDING);
+            assert_eq!(text.x - icon.right(), TAB_ICON_GAP);
+            assert_eq!(icon.center().y, y);
+            assert_eq!(text.y + text_size.y * 0.5, y);
+        }
+    }
+
+    #[test]
+    fn navigation_uses_connected_content_sized_tabs() {
+        let ctx = test_context();
+        let mut active = MainTab::Mods;
+        let rects = draw(&ctx, &mut active, true, vec![]);
+        assert!(rects.iter().all(|rect| rect.height() >= MIN_TAB_HEIGHT));
+        assert!(rects[0].width() < rects[1].width());
+        assert!(rects[2].width() < rects[3].width());
+        assert!((rects[0].right() - rects[1].left()).abs() <= 1.0);
+        assert!((rects[1].right() - rects[2].left()).abs() <= 1.0);
+        assert!((rects[2].right() - rects[3].left()).abs() <= 1.0);
+    }
+
+    #[test]
+    fn navigation_separators_only_between_inactive_tabs() {
+        let expected = [
+            [false, true, true],
+            [false, false, true],
+            [true, false, false],
+            [true, true, false],
+        ];
+        for (selected, expected) in expected.into_iter().enumerate() {
+            assert_eq!(
+                std::array::from_fn::<_, 3, _>(|left| show_tab_separator(left, selected)),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_toolbar_is_visible_only_on_mods() {
+        assert!(MainTab::Mods.shows_mods_toolbar());
+        for tab in [
+            MainTab::Diagnostics,
+            MainTab::Bitfix,
+            MainTab::CrashReporter,
+        ] {
+            assert!(!tab.shows_mods_toolbar());
+        }
+    }
+
+    #[test]
+    fn navigation_defaults_to_mods_and_switches_all_tabs() {
+        let ctx = test_context();
+        let mut active = MainTab::default();
+        assert_eq!(active, MainTab::Mods);
+        let [mods, diagnostics, bitfix, crash_reporter] = draw(&ctx, &mut active, true, vec![]);
+        click(&ctx, &mut active, true, diagnostics.center());
+        assert_eq!(active, MainTab::Diagnostics);
+        click(&ctx, &mut active, true, bitfix.center());
+        assert_eq!(active, MainTab::Bitfix);
+        click(&ctx, &mut active, true, crash_reporter.center());
+        assert_eq!(active, MainTab::CrashReporter);
+        click(&ctx, &mut active, true, mods.center());
+        assert_eq!(active, MainTab::Mods);
+    }
+
+    #[test]
+    fn navigation_is_disabled_during_consolidation() {
+        let ctx = test_context();
+        let mut active = MainTab::Mods;
+        let [_, diagnostics, bitfix, crash_reporter] = draw(&ctx, &mut active, false, vec![]);
+        click(&ctx, &mut active, false, diagnostics.center());
+        assert_eq!(active, MainTab::Mods);
+        click(&ctx, &mut active, false, bitfix.center());
+        assert_eq!(active, MainTab::Mods);
+        click(&ctx, &mut active, false, crash_reporter.center());
+        assert_eq!(active, MainTab::Mods);
+    }
+
+    #[test]
+    fn navigation_tab_geometry_is_stable_across_selection_and_themes() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let ctx = test_context();
+            ctx.set_visuals(visuals);
+            let mut active = MainTab::Mods;
+            let before = draw(&ctx, &mut active, true, vec![]);
+            assert!(before.iter().all(|rect| rect.height() >= MIN_TAB_HEIGHT));
+            for tab in [
+                MainTab::Diagnostics,
+                MainTab::Bitfix,
+                MainTab::CrashReporter,
+                MainTab::Mods,
+            ] {
+                active = tab;
+                let after = draw(&ctx, &mut active, true, vec![]);
+                assert_eq!(before, after);
+            }
+        }
+    }
+}

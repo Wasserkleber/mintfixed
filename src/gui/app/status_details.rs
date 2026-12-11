@@ -195,6 +195,8 @@ impl App {
                 self.groups_to_open
                     .insert((target.profile.clone(), group.clone()));
             }
+            // A diagnostic link must reveal its target in the mod list.
+            self.main_tab = MainTab::Mods;
             self.status_state.show_mod_target = Some(target);
             self.status_state.status_details = None;
             self.status_state.status_locations.clear();

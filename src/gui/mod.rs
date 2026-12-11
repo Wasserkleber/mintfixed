@@ -30,6 +30,7 @@ use widgets::text_controls;
 use widgets::toggle_switch;
 use widgets::widget_style;
 mod app;
+use app::navigation::MainTab;
 use app::state::{
     InstallUiState, LintUiState, ResolveUiState, SearchUiState, StatusUiState, UpdateUiState,
 };
@@ -267,6 +268,7 @@ struct PendingReplacementAddition {
 }
 
 pub struct App {
+    main_tab: MainTab,
     #[cfg(windows)]
     title_bar_icon: title_bar_icon::TitleBarIcon,
     crash_history: crash_history::CrashHistory,
@@ -448,6 +450,7 @@ impl App {
         Ok(Self {
             #[cfg(windows)]
             title_bar_icon: Default::default(),
+            main_tab: MainTab::default(),
             crash_history: crash_history::CrashHistory::default(),
             installation_history: Default::default(),
             bitfix_menu: bitfix_menu::BitfixMenu::default(),
