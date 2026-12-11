@@ -2,15 +2,15 @@
 use crate::gui::App;
 use eframe::egui;
 
-const MIN_TAB_HEIGHT: f32 = 24.0;
+const MIN_TAB_HEIGHT: f32 = 26.0;
 const HEADER_MARGIN_X: i8 = 5;
 const HEADER_MARGIN_TOP: i8 = 2;
 const TAB_TOP_ACCENT_HEIGHT: f32 = 2.0;
 const TAB_ICON_SIZE: f32 = 16.0;
-const TAB_ICON_GAP: f32 = 5.0;
+const TAB_ICON_GAP: f32 = 6.0;
 const TAB_GAP: f32 = 2.0;
 const TAB_HORIZONTAL_PADDING: f32 = 11.0;
-const TAB_HOVER_SECONDS: f32 = 0.1;
+const TAB_HOVER_SECONDS: f32 = 0.15;
 
 // Center content in the full tab, independent of the selected accent strip.
 fn tab_content_rects(rect: egui::Rect, text_size: egui::Vec2) -> (egui::Rect, egui::Pos2) {
@@ -82,11 +82,11 @@ fn navigation_background(visuals: &egui::Visuals, selected: bool, hover: f32) ->
     };
     let (base, strength) = if selected {
         (
-            crate::gui::widget_style::blend(strip, navigation_accent(visuals.dark_mode), 22),
+            crate::gui::widget_style::blend(strip, navigation_accent(visuals.dark_mode), 35),
             5,
         )
     } else {
-        (crate::gui::widget_style::blend(strip, contrast, 12), 12)
+        (crate::gui::widget_style::blend(strip, contrast, 12), 20)
     };
     crate::gui::widget_style::blend(
         base,
@@ -140,7 +140,11 @@ fn navigation_tab(
     let hover = ui.ctx().animate_bool_with_time(
         response.id.with("navigation-hover"),
         enabled && response.hovered(),
-        TAB_HOVER_SECONDS.min(ui.style().animation_time),
+        if ui.style().animation_time > 0.0 {
+            TAB_HOVER_SECONDS
+        } else {
+            0.0
+        },
     );
     let rounding = egui::CornerRadius {
         nw: 4,
@@ -302,8 +306,11 @@ fn navigation_header(
                 MainTab::Help => 5,
             };
             let selected = rects[selected_index];
-            let divider = egui::Stroke::new(2.0, divider.color);
-            let y = selected.bottom() - 1.0;
+            let divider = egui::Stroke::new(
+                1.0,
+                crate::gui::widget_style::blend(divider.color, strip, 25),
+            );
+            let y = selected.bottom() - 0.5;
             // Paint after the tab fills, so inactive backgrounds cannot obscure the divider.
             ui.painter().line_segment(
                 [
