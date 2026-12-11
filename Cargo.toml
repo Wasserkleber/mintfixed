@@ -1,8 +1,8 @@
 [workspace]
 members = [
-  "mint_lib",
-  "hook",
-  "hook_resolvers",
+  "crates/mint_lib",
+  "crates/hook",
+  "crates/hook_resolvers",
 ]
 
 [workspace.package]
@@ -58,7 +58,7 @@ hex = "0.4.3"
 image = { version = "0.25.6", default-features = false, features = ["png"] }
 indexmap = { version = "2.11.0", features = ["serde"] }
 inventory = "0.3.21"
-mint_lib = { path = "mint_lib" }
+mint_lib = { path = "crates/mint_lib" }
 modio = { git = "https://github.com/trumank/modio-rs.git", branch = "dev", default-features = false, features = ["rustls-tls"] }
 obake = { version = "1.0.5", features = ["serde"] }
 opener = "0.7.2"
@@ -106,9 +106,9 @@ raw-window-handle = "0.6"
 x11-dl = "2.21.0"
 
 [target.'cfg(target_env = "msvc")'.dependencies]
-hook = { path = "hook", artifact = "cdylib", optional = true, target = "x86_64-pc-windows-msvc"}
+hook = { path = "crates/hook", artifact = "cdylib", optional = true, target = "x86_64-pc-windows-msvc"}
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-hook = { path = "hook", artifact = "cdylib", optional = true, target = "x86_64-pc-windows-gnu"}
+hook = { path = "crates/hook", artifact = "cdylib", optional = true, target = "x86_64-pc-windows-gnu"}
 
 # Incremental only applies to this workspace's crates, never to dependencies. A rebuild after editing one file
 # drops from ~32 s to ~13 s; the exe grows ~3% with no measurable runtime cost. CI release builds are

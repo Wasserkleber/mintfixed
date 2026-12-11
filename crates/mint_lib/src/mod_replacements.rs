@@ -7,7 +7,7 @@ use std::{collections::HashSet, sync::OnceLock};
 mod pak_fixes;
 pub use pak_fixes::{GameBranch, PakFixAction, PakFixBlob, PakFixRule};
 
-const EMBEDDED_RULES: &str = include_str!("../../assets/config/mod_replacements.json");
+const EMBEDDED_RULES: &str = include_str!("../../../assets/config/mod_replacements.json");
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

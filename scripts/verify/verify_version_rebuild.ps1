@@ -1,7 +1,7 @@
 # Runs a dependency-free Cargo smoke test of version stamping and incremental
 # reruns. Does NOT build DRG/mintfixed itself. Requires Git and Rust stable.
 $ErrorActionPreference = 'Stop'
-$source = (Resolve-Path (Join-Path $PSScriptRoot '..\..\mint_lib\build\version.rs')).Path
+$source = (Resolve-Path (Join-Path $PSScriptRoot '..\..\crates\mint_lib\build\version.rs')).Path
 $dir = Join-Path ([IO.Path]::GetTempPath()) ("mintfixed-version-check-" + [guid]::NewGuid().ToString('N'))
 $originalTarget = $env:CARGO_TARGET_DIR
 

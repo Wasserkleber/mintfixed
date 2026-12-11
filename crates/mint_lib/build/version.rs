@@ -157,9 +157,7 @@ fn short_sha(sha: &str) -> &str {
 fn relevant_untracked(path: &str) -> bool {
     let path = Path::new(path);
     let is_source_area = path.starts_with("src")
-        || path.starts_with("mint_lib")
-        || path.starts_with("hook")
-        || path.starts_with("hook_resolvers")
+        || path.starts_with("crates")
         || path.starts_with("assets")
         || path.starts_with("tests")
         || path.starts_with(".github/workflows");
@@ -392,10 +390,10 @@ pub fn emit_rerun_directives(working_dir: &Path) {
     }
     for dir in [
         "src",
-        "mint_lib/src",
-        "mint_lib/tests",
-        "hook/src",
-        "hook_resolvers/src",
+        "crates/mint_lib/src",
+        "crates/mint_lib/tests",
+        "crates/hook/src",
+        "crates/hook_resolvers/src",
         "assets",
         "tests",
         ".github/workflows",
@@ -628,6 +626,15 @@ mod tests {
         fs::write(repo.0.join("src/new.rs"), "// new source").unwrap();
         assert!(repo.version().display.contains(", modified)"));
         fs::remove_file(repo.0.join("src/new.rs")).unwrap();
+        for crate_name in ["mint_lib", "hook", "hook_resolvers"] {
+            let crate_src = repo.0.join("crates").join(crate_name).join("src");
+            fs::create_dir_all(&crate_src).unwrap();
+            let new_source = crate_src.join("new.rs");
+            fs::write(&new_source, "// new crate source").unwrap();
+            assert!(repo.version().display.contains(", modified)"));
+            fs::remove_file(new_source).unwrap();
+            assert_eq!(repo.version().display, "mintfixed v1.3");
+        }
         fs::write(repo.0.join("src/main.rs"), "// changed tracked source").unwrap();
         assert!(repo.version().display.contains(", modified)"));
     }
