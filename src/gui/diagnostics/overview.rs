@@ -32,6 +32,742 @@ pub(super) fn conflict_label(count: Option<usize>) -> String {
     }
 }
 
+// Full-width diagnostic rows, independent of the default collapsing-header style.
+#[derive(Clone, Copy)]
+enum OverviewRow {
+    Unavailable,
+    Missing,
+    Dependencies,
+    Conflicts,
+    Fixes,
+    Installation,
+}
+
+impl OverviewRow {
+    const ALL: [Self; 6] = [
+        Self::Unavailable,
+        Self::Missing,
+        Self::Dependencies,
+        Self::Conflicts,
+        Self::Fixes,
+        Self::Installation,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Unavailable => "Unavailable mods",
+            Self::Missing => "Missing local files",
+            Self::Dependencies => "Dependency and version warnings",
+            Self::Conflicts => "Asset conflicts",
+            Self::Fixes => "PAK fix recommendations",
+            Self::Installation => "Installation state",
+        }
+    }
+
+    fn id(self) -> egui::Id {
+        egui::Id::new(("mintfixed-diagnostics-overview-row-v1", self as usize))
+    }
+
+    fn is_open(self, ctx: &egui::Context) -> bool {
+        ctx.data(|data| data.get_temp::<bool>(self.id()))
+            .unwrap_or(false)
+    }
+
+    fn set_open(self, ctx: &egui::Context, open: bool) {
+        ctx.data_mut(|data| data.insert_temp(self.id(), open));
+    }
+
+    fn icon(self, painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+        let stroke = egui::Stroke::new(1.2, color);
+        let p = |x: f32, y: f32| center + egui::vec2(x, y);
+        let line = |a: (f32, f32), b: (f32, f32)| {
+            painter.line_segment([p(a.0, a.1), p(b.0, b.1)], stroke);
+        };
+        let path = |points: &[(f32, f32)]| {
+            painter.add(egui::Shape::line(
+                points.iter().map(|&(x, y)| p(x, y)).collect(),
+                stroke,
+            ));
+        };
+        match self {
+            Self::Unavailable => {
+                painter.circle_stroke(center, 5.5, stroke);
+                line((-3.5, 3.5), (3.5, -3.5));
+            }
+            Self::Missing => path(&[
+                (-6., 4.),
+                (-6., -4.),
+                (-1., -4.),
+                (1., -2.),
+                (6., -2.),
+                (6., 4.),
+                (-6., 4.),
+            ]),
+            Self::Dependencies => {
+                line((-4., -3.), (-4., 3.));
+                path(&[(-4., 1.), (3., 1.), (3., -3.)]);
+                for (x, y) in [(-4., -4.), (-4., 4.), (3., -4.)] {
+                    painter.circle_stroke(p(x, y), 1.6, stroke);
+                }
+            }
+            Self::Conflicts => {
+                path(&[(-6., -2.), (0., -5.), (6., -2.), (0., 1.), (-6., -2.)]);
+                path(&[(-6., 1.), (0., 4.), (6., 1.)]);
+            }
+            Self::Fixes => path(&[
+                (-5., 5.),
+                (-6., 3.),
+                (-1., -2.),
+                (-1., -5.),
+                (2., -6.),
+                (1., -3.),
+                (3., -1.),
+                (6., -2.),
+                (5., 1.),
+                (2., 2.),
+                (-3., 6.),
+                (-5., 5.),
+            ]),
+            Self::Installation => {
+                painter.circle_stroke(center, 5.5, stroke);
+                path(&[(-3., 0.), (-1., 2.), (3., -2.)]);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RowTone {
+    Neutral,
+    Healthy,
+    Info,
+    Warning,
+    Error,
+}
+
+impl RowTone {
+    fn color(self, visuals: &egui::Visuals) -> Color32 {
+        match self {
+            Self::Neutral => widget_style::secondary_text_color(visuals),
+            Self::Healthy => {
+                if visuals.dark_mode {
+                    Color32::from_rgb(145, 183, 157)
+                } else {
+                    Color32::from_rgb(40, 105, 66)
+                }
+            }
+            Self::Info => {
+                if visuals.dark_mode {
+                    Color32::from_rgb(140, 172, 199)
+                } else {
+                    Color32::from_rgb(49, 91, 126)
+                }
+            }
+            Self::Warning => visuals.warn_fg_color,
+            Self::Error => visuals.error_fg_color,
+        }
+    }
+}
+
+fn overview_row(
+    ui: &mut Ui,
+    row: OverviewRow,
+    status: &str,
+    tone: RowTone,
+    body: impl FnOnce(&mut Ui),
+) {
+    let id = row.id();
+    let mut open = row.is_open(ui.ctx());
+    // Allocate one full-width interactive response; the body is a separate scope.
+    let width = ui.available_width().max(0.0);
+    let height = ui.spacing().interact_size.y.max(25.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+    let response = ui
+        .interact(rect, id.with("header"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        open = !open;
+        row.set_open(ui.ctx(), open);
+    }
+    let visuals = ui.visuals();
+    let fill = widget_style::blend(
+        visuals.panel_fill,
+        visuals.text_color(),
+        if response.hovered() {
+            17
+        } else if (row as usize & 1) == 0 {
+            10
+        } else {
+            13
+        },
+    );
+    let painter = &ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 4_u8, fill);
+    let y = rect.center().y;
+    let x = rect.left() + 10.0;
+    let chevron = if open {
+        [
+            egui::pos2(x - 3., y - 2.),
+            egui::pos2(x, y + 1.),
+            egui::pos2(x + 3., y - 2.),
+        ]
+    } else {
+        [
+            egui::pos2(x - 2., y - 3.),
+            egui::pos2(x + 1., y),
+            egui::pos2(x - 2., y + 3.),
+        ]
+    };
+    painter.add(egui::Shape::line(
+        chevron.to_vec(),
+        egui::Stroke::new(1.2, widget_style::secondary_text_color(visuals)),
+    ));
+    let color = tone.color(visuals);
+    row.icon(painter, egui::pos2(rect.left() + 27., y), color);
+    let status_font = egui::TextStyle::Small.resolve(ui.style());
+    let status_galley = painter.layout_no_wrap(status.to_owned(), status_font, color);
+    let title_left = (rect.left() + 40.).min(rect.right());
+    let right = (rect.right() - 8.).max(title_left);
+    let status_width = status_galley
+        .size()
+        .x
+        .min((right - title_left).max(0.) * 0.46);
+    let status_left = right - status_width;
+    let title_right = (status_left - 8.).max(title_left);
+    let title_clip = egui::Rect::from_min_max(
+        egui::pos2(title_left, rect.top()),
+        egui::pos2(title_right, rect.bottom()),
+    );
+    let status_clip = egui::Rect::from_min_max(
+        egui::pos2(status_left, rect.top()),
+        egui::pos2(right, rect.bottom()),
+    );
+    painter.with_clip_rect(title_clip).text(
+        egui::pos2(title_left, y),
+        egui::Align2::LEFT_CENTER,
+        row.title(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        widget_style::section_heading_color(visuals),
+    );
+    painter.with_clip_rect(status_clip).galley(
+        egui::pos2(status_left, y - status_galley.size().y * 0.5),
+        status_galley,
+        color,
+    );
+    if open {
+        egui::Frame::new()
+            .fill(widget_style::blend(
+                ui.visuals().panel_fill,
+                ui.visuals().text_color(),
+                3,
+            ))
+            .corner_radius(4_u8)
+            .inner_margin(egui::Margin {
+                left: 18,
+                right: 6,
+                top: 4,
+                bottom: 4,
+            })
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.push_id(id, body);
+            });
+    }
+}
+
+// Conflict expansion is session-only. The saved JSON contains findings, not UI state.
+fn conflict_row_open(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false)
+}
+
+fn set_conflict_row_open(ctx: &egui::Context, id: egui::Id, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(id, open));
+}
+
+fn conflict_row_id(group: &crate::installation::report::AssetConflictGroup) -> egui::Id {
+    egui::Id::new((
+        "diagnostics-conflict-row-v2",
+        &group.winner,
+        group.winner_order,
+        &group.skipped,
+        group.skipped_order,
+    ))
+}
+
+// Draw the same compact, full-width interactive surface at both hierarchy levels.
+// A package's copy button occupies a separate hit target, not the toggle target.
+fn conflict_row_surface(
+    ui: &mut Ui,
+    id: egui::Id,
+    index: usize,
+    height: f32,
+    copy: bool,
+) -> (egui::Response, bool, Option<egui::Rect>) {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), height));
+    let copy_rect = (copy && rect.width() >= 48.0)
+        .then(|| egui::Rect::from_min_max(egui::pos2(rect.right() - 29.0, rect.top()), rect.max));
+    let mut click_rect = rect;
+    if let Some(copy_rect) = copy_rect {
+        click_rect.max.x = copy_rect.left();
+    }
+    let response = ui
+        .interact(click_rect, id.with("header"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut open = conflict_row_open(ui.ctx(), id);
+    if response.clicked() {
+        open = !open;
+        set_conflict_row_open(ui.ctx(), id, open);
+    }
+    let visuals = ui.visuals();
+    let fill = widget_style::blend(
+        visuals.panel_fill,
+        visuals.text_color(),
+        if response.hovered() || response.has_focus() {
+            17
+        } else if (index & 1) == 0 {
+            10
+        } else {
+            13
+        },
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 4_u8, fill);
+    let center = egui::pos2(rect.left() + 10.0, rect.center().y);
+    let points = if open {
+        [(-3., -2.), (0., 1.), (3., -2.)]
+    } else {
+        [(-2., -3.), (1., 0.), (-2., 3.)]
+    };
+    painter.add(egui::Shape::line(
+        points
+            .into_iter()
+            .map(|(x, y)| center + egui::vec2(x, y))
+            .collect(),
+        egui::Stroke::new(1.2, widget_style::secondary_text_color(visuals)),
+    ));
+    (response, open, copy_rect)
+}
+
+fn conflict_text(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) {
+    if rect.width() > 0.0 && rect.height() > 0.0 {
+        painter.with_clip_rect(rect).text(
+            egui::pos2(rect.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            font,
+            color,
+        );
+    }
+}
+
+fn conflict_item_count(items: &[crate::installation::report::AssetConflictItem]) -> String {
+    let count = items.len();
+    let noun = if items.iter().all(|item| item.label.starts_with("Package: ")) && count != 0 {
+        if count == 1 { "package" } else { "packages" }
+    } else if items.iter().all(|item| item.label.starts_with("File: ")) && count != 0 {
+        if count == 1 { "file" } else { "files" }
+    } else if count == 1 {
+        "item"
+    } else {
+        "items"
+    };
+    format!("{count} {noun}")
+}
+
+fn conflict_file_parts(entry: &str) -> (&str, &str) {
+    // The existing report schema appends the rule to each original file path.
+    match entry.rsplit_once(" — ") {
+        Some((path, rule @ ("first wins" | "last wins"))) => (path, rule),
+        _ => (entry, ""),
+    }
+}
+
+fn conflict_copy_paths(item: &crate::installation::report::AssetConflictItem) -> String {
+    item.paths
+        .iter()
+        .map(|entry| conflict_file_parts(entry).0)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn conflict_rule_label(item: &crate::installation::report::AssetConflictItem) -> &'static str {
+    let mut first = false;
+    let mut last = false;
+    for path in &item.paths {
+        match conflict_file_parts(path).1 {
+            "first wins" => first = true,
+            "last wins" => last = true,
+            _ => return "",
+        }
+    }
+    match (first, last) {
+        (true, true) => "Mixed rules",
+        (true, false) => "",
+        (false, true) => "Last wins",
+        _ => "",
+    }
+}
+
+fn conflict_package_title(item: &crate::installation::report::AssetConflictItem) -> (&str, &str) {
+    let is_package = item.label.starts_with("Package: ");
+    let canonical = item
+        .label
+        .strip_prefix("Package: ")
+        .or_else(|| item.label.strip_prefix("File: "))
+        .unwrap_or(&item.label);
+    // Recover the original spelling from a matching sidecar when possible.
+    let path = item
+        .paths
+        .iter()
+        .map(|entry| conflict_file_parts(entry).0)
+        .filter_map(|path| {
+            if is_package {
+                path.rsplit_once('.').map(|(stem, _)| stem)
+            } else {
+                Some(path)
+            }
+        })
+        .find(|path| path.eq_ignore_ascii_case(canonical))
+        .unwrap_or(canonical);
+    path.rsplit_once('/')
+        .map_or((path, ""), |(dir, name)| (name, dir))
+}
+
+fn paint_conflict_mod(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    name: &str,
+    order: usize,
+    font: &egui::FontId,
+    color: Color32,
+    muted: Color32,
+) {
+    let order = format!(" #{order}");
+    let order_width = painter
+        .layout_no_wrap(order.clone(), font.clone(), muted)
+        .size()
+        .x;
+    let name_width = painter
+        .layout_no_wrap(name.to_owned(), font.clone(), color)
+        .size()
+        .x
+        .min((rect.width() - order_width).max(0.0));
+    let mut name_rect = rect;
+    name_rect.max.x = rect.left() + name_width;
+    conflict_text(painter, name_rect, name, font.clone(), color);
+    let mut order_rect = rect;
+    order_rect.min.x = name_rect.right();
+    conflict_text(painter, order_rect, &order, font.clone(), muted);
+}
+
+fn show_conflict_groups(ui: &mut Ui, groups: &[crate::installation::report::AssetConflictGroup]) {
+    for (index, group) in groups.iter().enumerate() {
+        let id = conflict_row_id(group);
+        let height = ui
+            .text_style_height(&egui::TextStyle::Body)
+            .max(ui.spacing().interact_size.y)
+            .max(23.0);
+        let (response, open, _) = conflict_row_surface(ui, id, index, height, false);
+        let rect = response.rect;
+        let painter = ui.painter().with_clip_rect(rect);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let muted = widget_style::secondary_text_color(ui.visuals());
+        let winner = RowTone::Healthy.color(ui.visuals());
+        let loser = RowTone::Warning.color(ui.visuals());
+        let count = conflict_item_count(&group.items);
+        let left = (rect.left() + 23.0).min(rect.right());
+        let right = (rect.right() - 7.0).max(left);
+        let count_width = painter
+            .layout_no_wrap(count.clone(), small.clone(), muted)
+            .size()
+            .x
+            .min((right - left) * 0.25);
+        let count_left = right - count_width;
+        let mods_right = (count_left - 7.0).max(left);
+        let arrow_width = (mods_right - left).min(20.0);
+        let names_width = (mods_right - left - arrow_width).max(0.0);
+        let winner_needed = painter
+            .layout_no_wrap(
+                format!("{} #{}", group.winner, group.winner_order),
+                font.clone(),
+                winner,
+            )
+            .size()
+            .x;
+        let loser_needed = painter
+            .layout_no_wrap(
+                format!("{} #{}", group.skipped, group.skipped_order),
+                font.clone(),
+                loser,
+            )
+            .size()
+            .x;
+        let winner_width = if winner_needed + loser_needed <= names_width {
+            winner_needed
+        } else {
+            winner_needed.min((names_width - loser_needed).max(names_width * 0.42))
+        };
+        let arrow_left = left + winner_width;
+        let band = |x1, x2| {
+            egui::Rect::from_min_max(egui::pos2(x1, rect.top()), egui::pos2(x2, rect.bottom()))
+        };
+        paint_conflict_mod(
+            &painter,
+            band(left, arrow_left),
+            &group.winner,
+            group.winner_order,
+            &font,
+            winner,
+            muted,
+        );
+        if arrow_width >= 12.0 {
+            let x = arrow_left + arrow_width / 2.0;
+            let y = rect.center().y;
+            let stroke = egui::Stroke::new(1.0, muted);
+            painter.line_segment([egui::pos2(x - 5.0, y), egui::pos2(x + 4.0, y)], stroke);
+            painter.add(egui::Shape::line(
+                vec![
+                    egui::pos2(x + 1.0, y - 3.0),
+                    egui::pos2(x + 4.0, y),
+                    egui::pos2(x + 1.0, y + 3.0),
+                ],
+                stroke,
+            ));
+        }
+        paint_conflict_mod(
+            &painter,
+            band(arrow_left + arrow_width, mods_right),
+            &group.skipped,
+            group.skipped_order,
+            &font,
+            loser,
+            muted,
+        );
+        conflict_text(&painter, band(count_left, right), &count, small, muted);
+        if open {
+            egui::Frame::new()
+                .fill(widget_style::blend(
+                    ui.visuals().panel_fill,
+                    ui.visuals().text_color(),
+                    3,
+                ))
+                .corner_radius(4_u8)
+                .inner_margin(egui::Margin {
+                    left: 13,
+                    right: 3,
+                    top: 3,
+                    bottom: 3,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (item_index, item) in group.items.iter().enumerate() {
+                        show_conflict_package(
+                            ui,
+                            id.with(("item", item_index, &item.label)),
+                            item_index,
+                            item,
+                        );
+                    }
+                });
+        }
+    }
+}
+
+fn show_conflict_package(
+    ui: &mut Ui,
+    id: egui::Id,
+    index: usize,
+    item: &crate::installation::report::AssetConflictItem,
+) {
+    let (name, dir) = conflict_package_title(item);
+    let body_height = ui.text_style_height(&egui::TextStyle::Body);
+    let small_height = ui.text_style_height(&egui::TextStyle::Small);
+    let height = if dir.is_empty() {
+        body_height.max(22.0)
+    } else {
+        (body_height + small_height + 5.0).max(30.0)
+    };
+    let (response, open, copy_rect) =
+        conflict_row_surface(ui, id, index, height, !item.paths.is_empty());
+    let rect = response.rect;
+    let painter = ui.painter().with_clip_rect(rect);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let muted = widget_style::secondary_text_color(ui.visuals());
+    let color = widget_style::section_heading_color(ui.visuals());
+    let icon_color = RowTone::Info.color(ui.visuals());
+    let center = egui::pos2(rect.left() + 27.0, rect.center().y);
+    let p = |x: f32, y: f32| center + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.0, icon_color);
+    painter.add(egui::Shape::line(
+        vec![
+            p(-5., -6.),
+            p(1., -6.),
+            p(5., -2.),
+            p(5., 6.),
+            p(-5., 6.),
+            p(-5., -6.),
+        ],
+        stroke,
+    ));
+    painter.add(egui::Shape::line(
+        vec![p(1., -6.), p(1., -2.), p(5., -2.)],
+        stroke,
+    ));
+    let left = (rect.left() + 39.0).min(rect.right());
+    let right = (rect.right() - 6.0).max(left);
+    let rule = conflict_rule_label(item);
+    let rule_width = painter
+        .layout_no_wrap(rule.to_owned(), small.clone(), muted)
+        .size()
+        .x
+        .min((right - left) * 0.35);
+    let text_right = (right - rule_width - 7.0).max(left);
+    let band = |x1, y1, x2, y2| egui::Rect::from_min_max(egui::pos2(x1, y1), egui::pos2(x2, y2));
+    if dir.is_empty() {
+        conflict_text(
+            &painter,
+            band(left, rect.top(), text_right, rect.bottom()),
+            name,
+            font,
+            color,
+        );
+    } else {
+        let top = rect.top() + 2.0;
+        conflict_text(
+            &painter,
+            band(left, top, text_right, top + body_height),
+            name,
+            font,
+            color,
+        );
+        conflict_text(
+            &painter,
+            band(left, top + body_height, text_right, rect.bottom()),
+            dir,
+            small.clone(),
+            muted,
+        );
+    }
+    conflict_text(
+        &painter,
+        band(right - rule_width, rect.top(), right, rect.bottom()),
+        rule,
+        small,
+        muted,
+    );
+    if let Some(copy_rect) = copy_rect {
+        let icon = egui::Image::new(egui::include_image!("../../../assets/icons/copy_url.svg"))
+            .fit_to_exact_size(egui::vec2(13.0, 13.0))
+            .tint(muted);
+        if ui
+            .put(
+                copy_rect.shrink(2.0),
+                egui::Button::image(icon).frame(false),
+            )
+            .clicked()
+        {
+            ui.ctx().copy_text(conflict_copy_paths(item));
+            LastAction::queue_success(ui.ctx(), "Asset paths copied to clipboard".into());
+        }
+    }
+    if open {
+        ui.push_id(id.with("files"), |ui| {
+            egui::Frame::new()
+                .fill(widget_style::blend(
+                    ui.visuals().panel_fill,
+                    ui.visuals().text_color(),
+                    2,
+                ))
+                .corner_radius(3_u8)
+                .inner_margin(egui::Margin {
+                    left: 20,
+                    right: 4,
+                    top: 2,
+                    bottom: 2,
+                })
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    for (file_index, entry) in item.paths.iter().enumerate() {
+                        let (path, rule) = conflict_file_parts(entry);
+                        ui.push_id(file_index, |ui| {
+                            ui.horizontal(|ui| {
+                                if icon_buttons::copy_url_button(ui, None).clicked() {
+                                    ui.ctx().copy_text(path.to_owned());
+                                    LastAction::queue_success(
+                                        ui.ctx(),
+                                        "Asset path copied to clipboard".into(),
+                                    );
+                                }
+                                ui.add(egui::Label::new(RichText::new(path).small()).wrap());
+                                if rule == "last wins" {
+                                    ui.label(RichText::new(rule).small().weak());
+                                }
+                            });
+                        });
+                    }
+                });
+        });
+    }
+}
+
+#[cfg(test)]
+mod conflict_header_session_tests {
+    use super::*;
+    use crate::installation::report::AssetConflictItem;
+
+    #[test]
+    fn diagnostics_conflict_headers_reset_once_per_session() {
+        let ctx = egui::Context::default();
+        let pair = egui::Id::new("pair");
+        let item = pair.with("item");
+        assert!(!conflict_row_open(&ctx, pair));
+        set_conflict_row_open(&ctx, pair, true);
+        set_conflict_row_open(&ctx, item, true);
+        assert!(conflict_row_open(&ctx, pair));
+        assert!(conflict_row_open(&ctx, item));
+        let restarted = egui::Context::default();
+        assert!(!conflict_row_open(&restarted, pair));
+        assert!(!conflict_row_open(&restarted, item));
+        set_conflict_row_open(&ctx, pair, false);
+        assert!(!conflict_row_open(&ctx, pair));
+        assert!(conflict_row_open(&ctx, item));
+    }
+
+    #[test]
+    fn diagnostics_conflict_package_names_rules_and_copy_paths() {
+        let item = AssetConflictItem {
+            label: "Package: fsd/content/lib_f_input".into(),
+            paths: vec![
+                "FSD/Content/LIB_F_Input.uasset — first wins".into(),
+                "FSD/Content/LIB_F_Input.uexp — last wins".into(),
+            ],
+        };
+        assert_eq!(
+            conflict_package_title(&item),
+            ("LIB_F_Input", "FSD/Content")
+        );
+        assert_eq!(conflict_rule_label(&item), "Mixed rules");
+        assert_eq!(
+            conflict_copy_paths(&item),
+            "FSD/Content/LIB_F_Input.uasset\nFSD/Content/LIB_F_Input.uexp"
+        );
+        assert_eq!(conflict_item_count(&[item]), "1 package");
+        assert_eq!(
+            conflict_file_parts("unrecognized — filename"),
+            ("unrecognized — filename", "")
+        );
+    }
+}
+
 impl App {
     fn poll_diagnostics_missing(&mut self, ctx: &egui::Context) {
         let profile = self.state.mod_data.active_profile.clone();
@@ -82,21 +818,38 @@ impl App {
 
     pub(super) fn show_diagnostics_overview(&mut self, ui: &mut Ui) {
         self.poll_diagnostics_missing(ui.ctx());
+        let installing = self.install_operation_busy();
+        super::conflict_lookup::ConflictLookup::poll(
+            &mut self.diagnostics.conflict_lookup,
+            ui.ctx(),
+            self.state.config.drg_pak_path.as_deref(),
+            &self.state.dirs.data_dir,
+            installing,
+        );
         let busy = self.diagnostics_busy();
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         let mut show_target = None;
         let mut show_lint = false;
+        let mut rescan_conflicts = false;
         egui::ScrollArea::vertical().id_salt("diagnostics-overview").show(ui, |ui| {
-            ui.label(RichText::new(format!("Active profile: {profile}")).small());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("Active profile: {profile}")).small());
+                if ui.small_button("Expand all").clicked() {
+                    for row in OverviewRow::ALL { row.set_open(ui.ctx(), true); }
+                }
+                if ui.small_button("Collapse all").clicked() {
+                    for row in OverviewRow::ALL { row.set_open(ui.ctx(), false); }
+                }
+            });
             let count = self.status_state.unavailable_overview.entries.len();
-            let title = format!("Unavailable mods · {count} saved {}", if count == 1 { "entry" } else { "entries" });
-            let title = if count == 0 { RichText::new(title) } else { RichText::new(title).color(ui.visuals().warn_fg_color) };
-            let mut section = egui::CollapsingHeader::new(title).id_salt("diagnostics-unavailable").default_open(count != 0);
+            let status = format!("{count} saved {}", if count == 1 { "entry" } else { "entries" });
             if std::mem::take(&mut self.diagnostics.focus_unavailable) {
-                section = section.open(Some(true));
+                OverviewRow::Unavailable.set_open(ui.ctx(), true);
             }
-            section.show(ui, |ui| {
+            overview_row(ui, OverviewRow::Unavailable, &status,
+                if count == 0 { RowTone::Healthy } else { RowTone::Warning }, |ui| {
                 if count == 0 {
                     ui.weak("No unavailable entries in the current mod.io metadata.");
                     return;
@@ -127,17 +880,14 @@ impl App {
             });
             let missing = self.diagnostics.missing.as_ref().filter(|scan| scan.current(&profile, revision));
             let result = missing.and_then(|scan| scan.result.get());
-            let title = match result {
-                Some(Ok(paths)) => format!("Missing local files · {}", paths.len()),
-                Some(Err(_)) => "Missing local files · Scan failed".to_owned(),
-                None if missing.is_some() => "Missing local files · Checking…".to_owned(),
-                None => "Missing local files · Not checked".to_owned(),
+            let (status, tone) = match result {
+                Some(Ok(paths)) if paths.is_empty() => ("0 missing".to_owned(), RowTone::Healthy),
+                Some(Ok(paths)) => (format!("{} missing", paths.len()), RowTone::Error),
+                Some(Err(_)) => ("Scan failed".to_owned(), RowTone::Error),
+                None if missing.is_some() => ("Checking…".to_owned(), RowTone::Info),
+                None => ("Not checked".to_owned(), RowTone::Neutral),
             };
-            let title = if matches!(result, Some(Ok(paths)) if !paths.is_empty()) || matches!(result, Some(Err(_))) {
-                RichText::new(title).color(ui.visuals().error_fg_color)
-            } else { RichText::new(title) };
-            egui::CollapsingHeader::new(title).id_salt("diagnostics-missing").show(ui, |ui| {
-                ui.weak("Enabled mod archives in the active profile; a filesystem snapshot, not continuous monitoring.");
+            overview_row(ui, OverviewRow::Missing, &status, tone, |ui| {
                 match result {
                     Some(Ok(paths)) if paths.is_empty() => { ui.weak("No missing local files in the last scan."); }
                     Some(Ok(paths)) => {
@@ -159,50 +909,66 @@ impl App {
                 }
             });
             self.show_diagnostics_dependencies(ui, &profile);
-            let snapshot = self.diagnostics.last_install.as_ref();
-            let label = snapshot.map_or_else(|| "Asset conflicts · No installation report this session".to_owned(),
-                |snapshot| format!("Asset conflicts · {}", conflict_label(snapshot.conflicts)));
-            egui::CollapsingHeader::new(label).id_salt("diagnostics-conflicts").show(ui, |ui| {
-                if let Some(snapshot) = snapshot {
-                    ui.weak(if snapshot.verified { "Last completed installation in this session (not a live scan; may predate profile changes or uninstall)." }
-                        else { "Last completed integration; installation verification was incomplete." });
-                    ui.add(egui::Label::new(&snapshot.details).wrap());
-                    for (index, group) in snapshot.groups.iter().enumerate() {
-                        mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            let label = format!("{} (#{}) wins over {} (#{}) · {} packages/files",
-                                group.winner, group.winner_order, group.skipped, group.skipped_order, group.items.len());
-                            egui::CollapsingHeader::new(label)
-                                .id_salt(("conflict-pair", group.winner_order, group.skipped_order))
-                                .show(ui, |ui| {
-                                    for (item_index, item) in group.items.iter().enumerate() {
-                                        egui::CollapsingHeader::new(&item.label).id_salt(item_index).show(ui, |ui| {
-                                            for path in &item.paths { ui.add(egui::Label::new(path).wrap()); }
-                                        });
-                                    }
-                                });
-                        });
-                    }
-                } else {
-                    ui.weak("Install mods to produce a new integration report. Previous grouped conflict details may still be in mint.log.");
+            let saved = self.diagnostics.conflict_lookup.as_ref()
+                .and_then(|lookup| lookup.result.clone());
+            let report = saved.as_ref().and_then(|result| result.as_ref().ok())
+                .and_then(|result| result.as_deref());
+            let status = if self.state.config.drg_pak_path.is_none() {
+                "Game path not set".to_owned()
+            } else if installing {
+                "Installing…".to_owned()
+            } else {
+                match &saved {
+                    Some(Ok(Some(report))) => conflict_label(Some(report.count)),
+                    Some(Ok(None)) => "Not scanned".to_owned(),
+                    Some(Err(_)) => "Report unavailable".to_owned(),
+                    None => "Checking…".to_owned(),
                 }
-                ui.horizontal(|ui| {
+            };
+            let tone = match &saved {
+                Some(Ok(Some(report))) if report.count > 0 => RowTone::Warning,
+                Some(Ok(Some(_))) => RowTone::Healthy,
+                Some(Err(_)) => RowTone::Warning,
+                None if self.state.config.drg_pak_path.is_some() => RowTone::Info,
+                _ => RowTone::Neutral,
+            };
+            overview_row(ui, OverviewRow::Conflicts, &status, tone, |ui| {
+                if let Some(report) = report {
+                    ui.weak(super::conflict_lookup::scan_age(report.scanned_unix_seconds))
+                        .on_hover_text("Saved report matches the installed PAK fingerprint and file stamp.");
+                    show_conflict_groups(ui, &report.groups);
+                } else if let Some(Err(error)) = &saved {
+                    ui.colored_label(ui.visuals().warn_fg_color, error);
+                } else if matches!(&saved, Some(Ok(None))) {
+                    ui.weak("No matching conflict report. Install or rescan to recover it.");
+                }
+                ui.horizontal_wrapped(|ui| {
                     if ui.add(mint_text_button("Open mint.log")).clicked() {
                         super::logs::open_path(ui.ctx(), &self.state.dirs.data_dir.join("mint.log"), "mint.log");
                     }
                     if ui.add(mint_text_button("Lint current profile")).clicked() { show_lint = true; }
+                    if ui.add_enabled(!busy && self.state.config.drg_pak_path.is_some(), mint_text_button("Rescan conflicts"))
+                        .on_hover_text("Runs installation checks and rescans the conflicts. Keeps the PAK if the integration fingerprint still matches; otherwise installs the changed profile.")
+                        .clicked() {
+                        rescan_conflicts = true;
+                    }
                 });
-                ui.weak("Grouped conflicts use actual integration precedence, not content comparison or proof of a fault. Lint findings are a separate scan.");
             });
-            egui::CollapsingHeader::new("PAK fix recommendations").id_salt("diagnostics-pak-fixes").default_open(true).show(ui, |ui| {
-                if self.state.config.elytras_pak_fix_recommendations {
-                    self.show_pak_fix_recommendations(ui, &profile);
-                    ui.weak("Recommendations use the active profile; fixes require your approval.");
-                } else {
-                    ui.weak("Recommendations are disabled in Settings.");
-                }
+            let (fix_status, has_fixes) = self.refresh_diagnostics_pak_fixes(ui, &profile);
+            overview_row(ui, OverviewRow::Fixes, &fix_status,
+                if has_fixes { RowTone::Info } else if fix_status == "Check failed" { RowTone::Warning } else { RowTone::Neutral }, |ui| {
+                self.show_pak_fix_recommendations(ui, &profile);
             });
-            egui::CollapsingHeader::new("Installation state").id_salt("diagnostics-install-state").default_open(true).show(ui, |ui| {
+            let (status, tone) = if self.state.config.drg_pak_path.is_none() {
+                ("Game path not set", RowTone::Neutral)
+            } else if self.install_state.integrate_rid.is_some() {
+                ("Installing…", RowTone::Info)
+            } else if self.diagnostics.pending_installation {
+                ("Installation required", RowTone::Warning)
+            } else {
+                ("No pending changes reported", RowTone::Healthy)
+            };
+            overview_row(ui, OverviewRow::Installation, status, tone, |ui| {
                 let message = if self.install_state.integrate_rid.is_some() {
                     "Installation in progress; verification resumes after completion.".to_owned()
                 } else {
@@ -219,6 +985,8 @@ impl App {
             self.navigate_to_diagnostic_mod(ui.ctx(), target);
         } else if show_lint {
             self.diagnostics.section = Section::Lint;
+        } else if rescan_conflicts {
+            self.rescan_asset_conflicts(ui.ctx());
         }
     }
 
@@ -240,57 +1008,123 @@ impl App {
                 .insert(profile.to_owned(), (revision, issues));
         }
         let issues = &self.profile_issues[profile].1;
-        egui::CollapsingHeader::new("Dependency and version warnings")
-            .id_salt("diagnostics-dependencies")
-            .show(ui, |ui| {
-                let mut count = 0;
-                let mut show_member =
-                    |ui: &mut Ui, group: Option<&str>, member: &crate::state::ModConfig| {
-                        let missing = issues.missing_dependencies(group, &member.id);
-                        if !missing.is_empty() {
-                            let name = self
-                                .state
-                                .store
-                                .get_mod_info(&member.spec)
-                                .map(|info| info.name)
-                                .unwrap_or_else(|| member.spec.url.clone());
-                            mod_list_style::row_frame(ui, count, false, None, false, false).show(
-                                ui,
-                                |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.colored_label(ui.visuals().warn_fg_color, name);
-                                    for dep in missing {
-                                        ui.label(&dep.url);
-                                    }
-                                },
-                            );
-                            count += 1;
+        // Cache the summary with the same revision key as the dependency index.
+        let count_id = egui::Id::new(("diagnostics-dependency-count", profile));
+        let cached = ui.data(|data| data.get_temp::<((u64, (u64, u64)), usize)>(count_id));
+        let affected = if let Some((_, count)) = cached.filter(|(key, _)| *key == revision) {
+            count
+        } else {
+            let mut affected = 0;
+            for entry in &data.mods {
+                match entry {
+                    ModOrGroup::Individual(member) => {
+                        affected +=
+                            (!issues.missing_dependencies(None, &member.id).is_empty()) as usize;
+                    }
+                    ModOrGroup::Group { id, group_name, .. } => {
+                        if let Some(group) = self.state.mod_data.groups.get(group_name) {
+                            affected += group
+                                .mods
+                                .iter()
+                                .filter(|member| {
+                                    !issues.missing_dependencies(Some(id), &member.id).is_empty()
+                                })
+                                .count();
                         }
-                    };
-                for entry in &data.mods {
-                    match entry {
-                        ModOrGroup::Individual(member) => show_member(ui, None, member),
-                        ModOrGroup::Group { id, group_name, .. } => {
-                            if let Some(group) = self.state.mod_data.groups.get(group_name) {
-                                for member in &group.mods {
-                                    show_member(ui, Some(id), member);
+                    }
+                }
+            }
+            ui.data_mut(|data| data.insert_temp(count_id, (revision, affected)));
+            affected
+        };
+        let warnings = affected + issues.versions.len();
+        let (status, tone) = if warnings > 0 {
+            (format!("{warnings} warnings"), RowTone::Warning)
+        } else if !issues.pending.is_empty() {
+            ("Metadata incomplete".to_owned(), RowTone::Info)
+        } else {
+            ("No cached warnings".to_owned(), RowTone::Healthy)
+        };
+        overview_row(ui, OverviewRow::Dependencies, &status, tone, |ui| {
+            let mut count = 0;
+            let mut show_member =
+                |ui: &mut Ui, group: Option<&str>, member: &crate::state::ModConfig| {
+                    let missing = issues.missing_dependencies(group, &member.id);
+                    if !missing.is_empty() {
+                        let name = self
+                            .state
+                            .store
+                            .get_mod_info(&member.spec)
+                            .map(|info| info.name)
+                            .unwrap_or_else(|| member.spec.url.clone());
+                        mod_list_style::row_frame(ui, count, false, None, false, false).show(
+                            ui,
+                            |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.colored_label(ui.visuals().warn_fg_color, name);
+                                for dep in missing {
+                                    ui.label(&dep.url);
                                 }
+                            },
+                        );
+                        count += 1;
+                    }
+                };
+            for entry in &data.mods {
+                match entry {
+                    ModOrGroup::Individual(member) => show_member(ui, None, member),
+                    ModOrGroup::Group { id, group_name, .. } => {
+                        if let Some(group) = self.state.mod_data.groups.get(group_name) {
+                            for member in &group.mods {
+                                show_member(ui, Some(id), member);
                             }
                         }
                     }
                 }
-                if count == 0 {
-                    ui.weak("No missing suggested dependencies in the cached metadata.");
-                }
-                for warning in &issues.versions {
-                    ui.colored_label(ui.visuals().warn_fg_color, warning);
-                }
-                if !issues.pending.is_empty() {
-                    ui.weak(format!(
-                        "{} entries have unresolved version metadata; findings may be incomplete.",
-                        issues.pending.len()
-                    ));
-                }
-            });
+            }
+            if count == 0 {
+                ui.weak("No missing suggested dependencies in the cached metadata.");
+            }
+            for warning in &issues.versions {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
+            if !issues.pending.is_empty() {
+                ui.weak(format!(
+                    "{} entries have unresolved version metadata; findings may be incomplete.",
+                    issues.pending.len()
+                ));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod overview_row_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_overview_rows_start_collapsed_each_session() {
+        let ctx = egui::Context::default();
+        for row in OverviewRow::ALL {
+            assert!(!row.is_open(&ctx));
+            row.set_open(&ctx, true);
+            assert!(row.is_open(&ctx));
+        }
+        // A new context represents restarting the application.
+        let restarted = egui::Context::default();
+        for row in OverviewRow::ALL {
+            assert!(!row.is_open(&restarted));
+            assert!(row.is_open(&ctx));
+            row.set_open(&ctx, false);
+            assert!(!row.is_open(&ctx));
+        }
+    }
+
+    #[test]
+    fn diagnostics_overview_row_ids_are_distinct() {
+        let ids = OverviewRow::ALL.map(OverviewRow::id);
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!ids[..i].contains(id));
+        }
     }
 }

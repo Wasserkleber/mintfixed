@@ -196,7 +196,7 @@ impl App {
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab(&available_update.html_url));
                 }
-                self.frame_toolbar_status(ui, true);
+                self.frame_toolbar_status(ui, false);
             });
             });
         });
@@ -427,6 +427,7 @@ impl App {
             self.install_state
                 .installation_tracker
                 .invalidate(&self.state);
+            self.diagnostics.invalidate_conflict_report();
             debug!("uninstalling mods: pak_path = {}", pak_path.display());
             self.status_state.last_action = Some(match uninstall(pak_path, mods) {
                 Ok(()) => LastAction::success("Successfully uninstalled mods".to_string()),

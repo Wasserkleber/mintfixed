@@ -12,7 +12,7 @@ pub(crate) struct InstallReport {
     pub asset_conflict_groups: Vec<AssetConflictGroup>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AssetConflictGroup {
     pub winner: String,
     pub winner_order: usize,
@@ -21,7 +21,7 @@ pub(crate) struct AssetConflictGroup {
     pub items: Vec<AssetConflictItem>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct AssetConflictItem {
     pub label: String,
     pub paths: Vec<String>,
@@ -140,6 +140,12 @@ mod tests {
         report.asset_conflicts = Some(3);
         assert!(report.summary().ends_with("3 asset conflicts resolved."));
         assert!(report.details().contains("See mint.log"));
+
+        report
+            .diagnostics_errors
+            .push("Example component failure".into());
+        assert!(report.details().contains("Example component failure"));
+
         report.asset_conflicts = None;
         assert!(report.summary().ends_with("Asset conflicts not rescanned."));
         assert!(report.details().contains("Existing PAK reused"));

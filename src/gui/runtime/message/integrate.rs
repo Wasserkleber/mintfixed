@@ -34,6 +34,7 @@ impl Integrate {
         tx: Sender<Message>,
         ctx: egui::Context,
         gate: Arc<crate::state::installation_state::InstallGate>,
+        conflict_request: (PathBuf, bool),
     ) -> MessageHandle<HashMap<ModSpecification, SpecFetchProgress>> {
         let rid = rc.next();
         MessageHandle {
@@ -48,6 +49,7 @@ impl Integrate {
                     rid,
                     tx.clone(),
                     gate,
+                    conflict_request,
                 )
                 .await;
                 tx.send(Message::Integrate(Integrate { rid, result: res }))
@@ -61,6 +63,7 @@ impl Integrate {
 
     pub(super) fn receive(self, app: &mut App) {
         if Some(self.rid) == app.install_state.integrate_rid.as_ref().map(|r| r.rid) {
+            app.diagnostics.invalidate_conflict_report();
             let capture = app.install_state.history_capture.take();
             match self.result {
                 Ok((report, record)) => {
@@ -78,7 +81,6 @@ impl Integrate {
                             report.summary()
                         ))
                     };
-                    app.diagnostics.record_install(&report, complete);
                     action.details = Some(report.details());
                     app.status_state.last_action = Some(action);
                 }
@@ -137,6 +139,7 @@ async fn integrate_async(
     rid: RequestID,
     message_tx: Sender<Message>,
     gate: Arc<crate::state::installation_state::InstallGate>,
+    conflict_request: (PathBuf, bool),
 ) -> Result<(crate::installation::report::InstallReport, Option<Record>), IntegrationError> {
     let mut entries = entries;
     if !config.bitfix_enabled {
@@ -187,6 +190,7 @@ async fn integrate_async(
             selection.locations,
             selection.skipped,
             Some(store.cache_dir()),
+            Some((conflict_request.0.as_path(), conflict_request.1)),
         )?;
         let record = if report.diagnostics_errors.is_empty() {
             fingerprint.and_then(Record::capture)

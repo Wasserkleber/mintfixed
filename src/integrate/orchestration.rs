@@ -12,7 +12,7 @@ pub fn integrate<P: AsRef<Path>>(
     config: MetaConfig,
     mods: Vec<(ModInfo, PathBuf)>,
 ) -> Result<(), IntegrationError> {
-    integrate_with_report(path_pak, config, mods, Vec::new(), Vec::new(), None).map(|_| ())
+    integrate_with_report(path_pak, config, mods, Vec::new(), Vec::new(), None, None).map(|_| ())
 }
 
 #[tracing::instrument(skip_all)]
@@ -23,6 +23,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     locations: Vec<String>,
     skipped: Vec<crate::installation::report::SkippedMod>,
     cache_dir: Option<&Path>,
+    conflict_request: Option<(&Path, bool)>,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
     let mintfixed_crash_vanilla_pak = path_pak.as_ref().to_path_buf();
     let mut report = crate::installation::report::InstallReport {
@@ -224,38 +225,39 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     } else {
         crate::crash_context::OwnershipReuse::Rebuild
     };
-    if !matches!(
+    let reuse_pak = !matches!(
         &ownership_reuse,
         crate::crash_context::OwnershipReuse::Rebuild
-    ) {
+    );
+    if reuse_pak {
         if let Some(sources) = &fingerprints {
             for (source, (_, path)) in sources.iter().zip(&mods) {
                 source.verify(path)?;
             }
         }
         info!("mods_P.pak is up to date (same MINT, game pak, settings and mod files): kept");
-        return finish_install(
-            &installation,
-            #[cfg(feature = "hook")]
-            bundled_crash_reporter,
-            &mods,
-            &mintfixed_crash_vanilla_pak,
-            &path_mod_pak,
-            InstallAttribution {
-                prepared: None,
-                ownership: None,
-                verified: match ownership_reuse {
-                    crate::crash_context::OwnershipReuse::Verified(proof) => Some(proof),
-                    _ => None,
+        if !conflict_report::needs_scan(conflict_request, &path_mod_pak) {
+            return finish_install(
+                &installation,
+                #[cfg(feature = "hook")]
+                bundled_crash_reporter,
+                &mods,
+                &mintfixed_crash_vanilla_pak,
+                &path_mod_pak,
+                InstallAttribution {
+                    prepared: None,
+                    ownership: None,
+                    verified: match ownership_reuse {
+                        crate::crash_context::OwnershipReuse::Verified(proof) => Some(proof),
+                        _ => None,
+                    },
                 },
-            },
-            report,
-        );
+                report,
+            );
+        }
+        info!("Recovering asset conflict diagnostics without rewriting mods_P.pak");
     }
 
-    let mut output = crate::installation::output::InstallOutput::new(&path_mod_pak)?;
-    let mut writer = BufWriter::new(output.file());
-    let mut bundle = ModBundleWriter::new(&mut writer, &fsd_pak.files())?;
     let mut ownership = crate::crash_context::PackageOwnership::default();
 
     let mut init_spacerig_assets = HashSet::new();
@@ -569,6 +571,35 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         "asset registry: {kept_rows} mod package(s) keep the rows, tags included, of their mod's AssetRegistry.bin"
     );
 
+    if reuse_pak {
+        // Verify all original source handles before publishing diagnostic results.
+        for (pak, (_, path)) in paks.iter().zip(&mods) {
+            pak.verify_source(path)?;
+        }
+        conflict_report::publish(conflict_request, &path_mod_pak, key, &report);
+        return finish_install(
+            &installation,
+            #[cfg(feature = "hook")]
+            bundled_crash_reporter,
+            &mods,
+            &mintfixed_crash_vanilla_pak,
+            &path_mod_pak,
+            InstallAttribution {
+                prepared: None,
+                ownership: None,
+                verified: match ownership_reuse {
+                    crate::crash_context::OwnershipReuse::Verified(proof) => Some(proof),
+                    _ => None,
+                },
+            },
+            report,
+        );
+    }
+
+    let mut output = crate::installation::output::InstallOutput::new(&path_mod_pak)?;
+    let mut writer = BufWriter::new(output.file());
+    let mut bundle = ModBundleWriter::new(&mut writer, &fsd_pak.files())?;
+
     // Read (decompress) and hash the winners in parallel a chunk at a time, one chunk ahead
     // of this thread, which appends them in order.
     // At most 3 chunks of 128 entries are in memory at once, so 384 huge textures could sit there together.
@@ -728,6 +759,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         }
     }
     output.commit()?;
+    conflict_report::publish(conflict_request, &path_mod_pak, key, &report);
     info!(
         elapsed_ms = assembly_started.elapsed().as_millis() as u64,
         "Integration assembly timing (includes cache persistence)"

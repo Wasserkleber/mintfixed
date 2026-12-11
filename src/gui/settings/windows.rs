@@ -442,27 +442,12 @@ impl App {
                         if ui
                             .add_enabled(!operation_busy, toggle_switch(&mut config.installation_history_enabled))
                             .on_disabled_hover_text("Wait for the current operation to finish.")
-                            .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Open Diagnostics → Installation history to inspect or revert supported changes, then Install mods to apply. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
+                            .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
                             .changed()
                             && let Err(error) = config.save()
                         {
                             config.installation_history_enabled = previous;
                             self.status_state.last_action = Some(LastAction::failure(format!("Could not save installation history setting: {error}")));
-                        }
-                        ui.end_row();
-                        ui.label("Elytras PAK fix recommendations:");
-                        let config = &mut self.state.config;
-                        if ui
-                            .add_enabled(!operation_busy, toggle_switch(&mut config.elytras_pak_fix_recommendations))
-                            .on_disabled_hover_text("Wait for the current operation to finish.")
-                            .on_hover_text("Automatically recommends compatible PAK fixes from Elytras for mods in your active profile. Fixes are only downloaded and added with your approval.")
-                            .changed()
-                        {
-                            if let Err(error) = config.save() {
-                                config.elytras_pak_fix_recommendations = !config.elytras_pak_fix_recommendations;
-                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save PAK fix recommendation setting: {error}")));
-                            }
-                            ui.ctx().request_repaint();
                         }
                         ui.end_row();
 
@@ -592,6 +577,12 @@ pub(in crate::gui) fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
                 ui,
                 "installation_state.json",
                 &data_dir.join("installation_state.json"),
+                false,
+            );
+            path_menu_entry(
+                ui,
+                crate::integrate::conflict_report::FILE_NAME,
+                &data_dir.join(crate::integrate::conflict_report::FILE_NAME),
                 false,
             );
             path_menu_entry(

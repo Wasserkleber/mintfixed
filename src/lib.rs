@@ -163,6 +163,7 @@ async fn resolve_selection_and_integrate<P: AsRef<Path>>(
         selection.locations,
         selection.skipped,
         Some(&state.dirs.cache_dir),
+        Some((state.dirs.data_dir.as_path(), false)),
     )?;
     let record = if report.diagnostics_errors.is_empty() {
         fingerprint.and_then(Record::capture)

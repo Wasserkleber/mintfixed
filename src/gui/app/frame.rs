@@ -13,9 +13,6 @@ impl eframe::App for App {
         self.frame_overlays(ctx);
         self.route_logs_diagnostics(ctx);
         self.frame_navigation(ctx);
-        if self.main_tab != MainTab::Diagnostics {
-            self.installation_history.close_page();
-        }
         if self.main_tab != MainTab::Bitfix {
             self.reset_bitfix_page();
         }

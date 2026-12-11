@@ -1,18 +1,10 @@
 use super::*;
 
 #[test]
-fn diagnostics_has_four_distinct_sections_and_defaults_to_overview() {
+fn diagnostics_has_three_distinct_sections_and_defaults_to_overview() {
     assert_eq!(Section::default(), Section::Overview);
     let labels = Section::ALL.map(Section::label);
-    assert_eq!(
-        labels,
-        [
-            "Overview",
-            "Lint mods",
-            "Installation history",
-            "Logs & files"
-        ]
-    );
+    assert_eq!(labels, ["Overview", "Lint mods", "Logs & files"]);
 }
 
 #[test]
@@ -20,15 +12,17 @@ fn diagnostics_conflicts_distinguish_zero_from_reused_pak() {
     assert_eq!(overview::conflict_label(Some(0)), "No conflicts recorded");
     assert_eq!(overview::conflict_label(Some(1)), "1 conflict resolved");
     assert_eq!(overview::conflict_label(None), "Not rescanned (PAK reused)");
-    let report = crate::installation::report::InstallReport {
-        asset_conflicts: None,
-        ..Default::default()
-    };
+}
+
+#[test]
+fn diagnostics_conflict_rescan_request_is_consumed_once() {
     let mut state = DiagnosticsState::default();
-    state.record_install(&report, false);
-    let snapshot = state.last_install.unwrap();
-    assert!(!snapshot.verified);
-    assert_eq!(snapshot.conflicts, None);
+    assert!(!state.take_force_conflict_scan());
+    state.force_conflict_scan = true;
+    assert!(state.take_force_conflict_scan());
+    assert!(!state.take_force_conflict_scan());
+    state.invalidate_conflict_report();
+    assert!(state.conflict_lookup.is_none());
 }
 
 #[test]

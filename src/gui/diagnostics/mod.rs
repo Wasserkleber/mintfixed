@@ -1,6 +1,7 @@
 //! Diagnostic page state and integration with the existing mod-management tools.
 use crate::gui::*;
 
+mod conflict_lookup;
 mod logs;
 mod overview;
 mod page;
@@ -13,18 +14,16 @@ pub(in crate::gui) enum Section {
     #[default]
     Overview,
     Lint,
-    History,
     Logs,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [Self::Overview, Self::Lint, Self::History, Self::Logs];
+    const ALL: [Self; 3] = [Self::Overview, Self::Lint, Self::Logs];
 
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
             Self::Lint => "Lint mods",
-            Self::History => "Installation history",
             Self::Logs => "Logs & files",
         }
     }
@@ -35,35 +34,34 @@ pub(in crate::gui) struct DiagnosticsState {
     pub(in crate::gui) section: Section,
     pub(in crate::gui) focus_unavailable: bool,
     pending_installation: bool,
-    last_install: Option<InstallSnapshot>,
+    conflict_lookup: Option<conflict_lookup::ConflictLookup>,
+    force_conflict_scan: bool,
     missing: Option<overview::MissingScan>,
     refresh_requested: bool,
     lint_profile_id: Option<String>,
 }
 
-struct InstallSnapshot {
-    details: String,
-    conflicts: Option<usize>,
-    groups: Vec<crate::installation::report::AssetConflictGroup>,
-    verified: bool,
-}
-
 impl DiagnosticsState {
-    pub(in crate::gui) fn record_install(
-        &mut self,
-        report: &crate::installation::report::InstallReport,
-        verified: bool,
-    ) {
-        self.last_install = Some(InstallSnapshot {
-            details: report.details(),
-            conflicts: report.asset_conflicts,
-            groups: report.asset_conflict_groups.clone(),
-            verified,
-        });
+    pub(in crate::gui) fn invalidate_conflict_report(&mut self) {
+        self.conflict_lookup = None;
+    }
+
+    pub(in crate::gui) fn take_force_conflict_scan(&mut self) -> bool {
+        std::mem::take(&mut self.force_conflict_scan)
     }
 }
 
 impl App {
+    fn rescan_asset_conflicts(&mut self, ctx: &egui::Context) {
+        if self.diagnostics_busy() || self.state.config.drg_pak_path.is_none() {
+            return;
+        }
+        self.diagnostics.force_conflict_scan = true;
+        self.start_install_for_active(ctx);
+        // Preflight may have refused to start; never leak a force request to another job.
+        self.diagnostics.force_conflict_scan = false;
+    }
+
     pub(in crate::gui) fn open_diagnostics(&mut self, section: Section) {
         self.main_tab = MainTab::Diagnostics;
         self.diagnostics.section = section;

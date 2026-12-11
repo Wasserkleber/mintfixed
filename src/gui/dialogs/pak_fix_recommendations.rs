@@ -102,29 +102,48 @@ fn set_pak_fix_status(ctx: &egui::Context, status: Option<(String, ReviewStatus)
     }
 }
 
-// The original button stays above the mod list, but only when a verified
-// result actually contains fixes. It remains visible during a recheck.
-fn pak_fix_review_button(
-    ui: &mut Ui,
-    count: usize,
-    status: Option<&ReviewStatus>,
-) -> Option<egui::Response> {
-    if count == 0 {
-        return None;
+// Keep the action and status labels independent of the presentation.
+fn inline_fix_labels(item: &Recommendation, local: bool) -> (&'static str, &'static str) {
+    if local {
+        ("Local file available", "Use local fix")
+    } else if item.update {
+        ("Update available", "Update fix PAK")
+    } else {
+        match item.rule.action {
+            PakFixAction::Replace => ("Replacement", "Replace mod"),
+            PakFixAction::PatchAbove | PakFixAction::PatchAnywhere => {
+                ("Add-on patch", "Add fix PAK")
+            }
+        }
     }
-    let tooltip = status.map_or_else(
-        || "Review optional, version-specific PAK fixes from Elytras".to_owned(),
-        |status| {
-            format!(
-                "{}\\nShowing previous results until verification completes.",
-                status.message()
-            )
-        },
+}
+
+// Limit the horizontal layout to one control-height row. A plain with_layout
+// inherits the remaining height of the Diagnostics scroll area.
+fn inline_fix_header(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let height = ui.spacing().interact_size.y.max(20.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        add_contents,
     );
-    Some(
-        ui.add(mint_text_button(format!("Review mod fixes ({count})")).truncate())
-            .on_hover_text(tooltip),
-    )
+}
+
+fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, kind: &str) {
+    let tint = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(140, 172, 205)
+    } else {
+        egui::Color32::from_rgb(52, 94, 135)
+    };
+    ui.add(
+        egui::Image::new(egui::include_image!(
+            "../../../assets/icons/navigation_mods.svg"
+        ))
+        .fit_to_exact_size(egui::vec2(14.0, 14.0))
+        .tint(tint),
+    );
+    ui.add(egui::Label::new(egui::RichText::new(&item.rule.original_name).strong()).wrap());
+    ui.label(egui::RichText::new(kind).small().weak());
 }
 
 #[derive(Clone)]
@@ -804,8 +823,7 @@ impl PakFixDownload {
         let ctx = job.ctx.clone();
         // A cancelled blocking task is kept busy until it has actually stopped.
         let result = job.progress.check().and(self.result).and_then(|(staged, identities)| {
-            if !app.state.config.elytras_pak_fix_recommendations
-                || app.state.config.local_mod_folder.as_ref() != Some(&job.folder)
+            if app.state.config.local_mod_folder.as_ref() != Some(&job.folder)
                 || !app.can_start_pak_fix_download()
             {
                 return Err("Fix addition cancelled: settings changed or another operation started.".into());
@@ -1019,9 +1037,6 @@ impl App {
     // Temporary diagnostics use the existing bounded status area, not list
     // rows. Cache/install/resolve progress retains priority in the toolbar.
     pub(in crate::gui) fn show_pak_fix_status(&mut self, ui: &mut Ui) -> bool {
-        if !self.state.config.elytras_pak_fix_recommendations {
-            return false;
-        }
         let Some((profile_id, status)) = ui
             .ctx()
             .data(|d| d.get_temp::<(String, ReviewStatus)>(pak_fix_status_key()))
@@ -1061,27 +1076,17 @@ impl App {
         true
     }
 
-    pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
+    pub(in crate::gui) fn refresh_diagnostics_pak_fixes(
+        &mut self,
+        ui: &mut Ui,
+        profile_name: &str,
+    ) -> (String, bool) {
         let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
             set_pak_fix_status(ui.ctx(), None);
-            return;
+            return ("No active profile".to_owned(), false);
         };
         let profile_id = profile.id.clone();
-        let setting_key = egui::Id::new("pak-fix-review-setting");
-        let enabled = self.state.config.elytras_pak_fix_recommendations;
-        let (was_enabled, mut epoch) = ui
-            .data(|d| d.get_temp::<(bool, u64)>(setting_key))
-            .unwrap_or((enabled, 0));
-        if was_enabled != enabled {
-            epoch = epoch.wrapping_add(1);
-            self.reset_pak_fix_review(ui);
-        }
-        ui.data_mut(|d| d.insert_temp(setting_key, (enabled, epoch)));
-        if !enabled {
-            set_pak_fix_status(ui.ctx(), None);
-            return;
-        }
-        let key = egui::Id::new(("pak-fix-recommendations", &profile_id, epoch));
+        let key = egui::Id::new(("pak-fix-recommendations", &profile_id));
         let folder = self.state.config.local_mod_folder.clone();
         let update =
             self.refresh_pak_fix_review(ui, profile_name, &profile_id, key, folder.as_ref());
@@ -1094,7 +1099,6 @@ impl App {
                     d.insert_temp(key.with("verified"), review.clone());
                 } else {
                     d.remove::<VerifiedReview>(key.with("verified"));
-                    d.insert_temp(key.with("open"), false);
                 }
             });
         }
@@ -1103,146 +1107,148 @@ impl App {
             status.clone().map(|status| (profile_id.clone(), status)),
         );
         let count = review.as_ref().map_or(0, |review| review.scan.items.len());
-        let mut open = ui
-            .data(|d| d.get_temp::<bool>(key.with("open")))
-            .unwrap_or(false);
-        if pak_fix_review_button(ui, count, status.as_ref())
-            .is_some_and(|response| response.clicked())
-        {
-            open = true;
+        match status {
+            Some(ReviewStatus::Checking) => ("Checking…".to_owned(), false),
+            Some(ReviewStatus::Failed(_)) => ("Check failed".to_owned(), false),
+            None if count == 0 => ("None available".to_owned(), false),
+            None => (format!("{count} available"), true),
         }
-        let Some(VerifiedReview { scan, available }) = review else {
+    }
+
+    pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
+        let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
             return;
         };
+        let profile_id = profile.id.clone();
+        let key = egui::Id::new(("pak-fix-recommendations", &profile_id));
+        let folder = self.state.config.local_mod_folder.clone();
+        let status = ui
+            .data(|d| d.get_temp::<(String, ReviewStatus)>(pak_fix_status_key()))
+            .filter(|(id, _)| id == &profile_id)
+            .map(|(_, status)| status);
+        let verified = status.is_none();
+        let review = ui.data(|d| d.get_temp::<VerifiedReview>(key.with("verified")));
         // Stale data is display-only, including after a folder change or
         // failed upstream refresh. Only the current verified snapshot can apply.
         // Rendering must not probe the filesystem. The download worker
         // canonicalizes and validates this directory before network I/O.
-        let downloading = self.pak_fix_downloading();
+        if let Some(status) = &status {
+            match status {
+                ReviewStatus::Checking => {
+                    ui.weak(status.message());
+                }
+                ReviewStatus::Failed(_) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, status.message());
+                }
+            }
+            if review.is_some() {
+                ui.weak("Previous results — waiting for verification.");
+            }
+        } else if review
+            .as_ref()
+            .is_none_or(|review| review.scan.items.is_empty())
+        {
+            ui.weak("No recommended fixes.");
+        }
+        if folder.is_none()
+            && review
+                .as_ref()
+                .is_some_and(|review| !review.scan.items.is_empty())
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Set a local mods folder in Settings to use fixes.",
+            );
+        }
+        let can_recheck = !self.diagnostics_busy() && !self.needs_restart;
+        let can_add = verified && folder.is_some() && self.can_start_pak_fix_download();
         let mut selected = None;
-        let mut recheck = false;
-        if open {
-            egui::Window::new("Recommended mod fixes")
-                .id(key.with("window"))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(570.0)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ui.ctx(), |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label("Optional fixes for the installed versions of your mods.");
-                    if let Some(status) = &status {
-                        ui.weak(status.message());
-                        ui.weak("Previously verified results; actions are disabled until rechecked.");
-                    }
-                    if folder.is_none() {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            "Set a local mods folder in Settings to download fixes.",
-                        );
-                    }
-                    if downloading {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Downloading PAK fix...");
-                        });
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.hyperlink_to(
-                            "Elytras / drg-pakfixes",
-                            "https://github.com/Elytras/drg-pakfixes",
-                        );
-                        ui.weak("Review fixes after updating a mod.");
-                        if ui.add_enabled(!downloading, mint_text_button("Recheck files")).clicked() {
-                            recheck = true;
-                        }
-                    });
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt("pak-fix-cards")
-                        .max_height(440.0)
+        // The parent Diagnostics scroll area owns scrolling. Do not create a
+        // second scroll area or a separate review window.
+        if let Some(review) = &review {
+            for (index, item) in review.scan.items.iter().enumerate() {
+                let rule = item.rule;
+                let local = review.available.local.contains_key(&rule.blob.oid);
+                let (kind, action) = inline_fix_labels(item, local);
+                ui.push_id(("inline-pak-fix", index), |ui| {
+                    mod_list_style::row_frame(ui, index, false, None, false, false)
+                        .corner_radius(4_u8)
+                        .inner_margin(egui::Margin::symmetric(6, 3))
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 5.0;
-                            for (index, item) in scan.items.iter().enumerate() {
-                                let rule = item.rule;
-                                ui.push_id(index, |ui| {
-                                    let local = available.local.contains_key(&rule.blob.oid);
-                                    let (kind, action) = if local {
-                                        ("Local file available", "Use local fix")
-                                    } else if item.update {
-                                        ("Update available", "Update fix PAK")
-                                    } else {
-                                        match rule.action {
-                                            PakFixAction::Replace => ("Replacement", "Replace mod"),
-                                            PakFixAction::PatchAbove | PakFixAction::PatchAnywhere => ("Add-on patch", "Add fix PAK"),
-                                        }
-                                    };
-                                    let card_fill = ui.visuals().faint_bg_color;
-                                    let badge_fill = ui.visuals().widgets.inactive.weak_bg_fill;
-                                    egui::Frame::group(ui.style())
-                                        .fill(card_fill)
-                                        .inner_margin(egui::Margin::symmetric(8, 6))
-                                        .corner_radius(9_u8)
-                                        .show(ui, |ui| {
-                                            ui.set_min_width(ui.available_width());
-                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
+                            ui.set_min_width(ui.available_width());
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+                            // Use the ordinary wrapping layout at narrow widths
+                            // so actions and names remain reachable.
+                            if ui.available_width() >= 420.0 {
+                                inline_fix_header(ui, |ui| {
+                                    if ui.add_enabled(can_add, mint_text_button(action)).clicked() {
+                                        selected = Some(index);
+                                    }
+                                    if ui
+                                        .add_enabled_ui(verified, |ui| {
+                                            icon_buttons::copy_url_button(ui, None).clicked()
+                                        })
+                                        .inner
+                                    {
+                                        ui.ctx().copy_text(rule.replacement.clone());
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
                                             ui.horizontal_wrapped(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(&rule.original_name)
-                                                        .size(16.0)
-                                                        .strong(),
-                                                );
-                                                egui::Frame::new()
-                                                    .fill(badge_fill)
-                                                    .inner_margin(egui::Margin::symmetric(6, 2))
-                                                    .corner_radius(5_u8)
-                                                    .show(ui, |ui| {
-                                                        ui.label(egui::RichText::new(kind).small());
-                                                    });
+                                                inline_fix_heading(ui, item, kind);
                                             });
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(format!(
-                                                        "Description: {}",
-                                                        rule.description
-                                                    ))
-                                                    .size(13.0),
-                                                )
-                                                .wrap(),
-                                            );
-                                            ui.horizontal_wrapped(|ui| {
-                                                let can_add = verified && folder.is_some() && self.can_start_pak_fix_download();
-                                                let response = ui
-                                                    .add_enabled(can_add, mint_text_button(action));
-                                                let response =
-                                                    if item.update {
-                                                        response.on_hover_text("Update this entry; the old file is kept on disk")
-                                                    } else if rule.action == PakFixAction::Replace {
-                                                        response.on_hover_text("Replace the mod")
-                                                    } else {
-                                                        response
-                                                    };
-                                                if response.clicked() {
-                                                    selected = Some(index);
-                                                }
-                                                if ui.add_enabled(verified, mint_text_button("Copy URL")).clicked() {
-                                                    ui.ctx().copy_text(rule.replacement.clone());
-                                                }
-                                            });
-                                        });
+                                        },
+                                    );
+                                });
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    inline_fix_heading(ui, item, kind);
+                                    if ui
+                                        .add_enabled_ui(verified, |ui| {
+                                            icon_buttons::copy_url_button(ui, None).clicked()
+                                        })
+                                        .inner
+                                    {
+                                        ui.ctx().copy_text(rule.replacement.clone());
+                                    }
+                                    if ui.add_enabled(can_add, mint_text_button(action)).clicked() {
+                                        selected = Some(index);
+                                    }
                                 });
                             }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&rule.description).small().weak(),
+                                )
+                                .wrap(),
+                            );
                         });
                 });
+            }
         }
-        ui.data_mut(|d| {
-            d.insert_temp(key.with("open"), open);
+        let mut recheck = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to(
+                "Elytras / drg-pakfixes",
+                "https://github.com/Elytras/drg-pakfixes",
+            );
+            if ui
+                .add_enabled(can_recheck, mint_text_button("Recheck files"))
+                .clicked()
+            {
+                recheck = true;
+            }
         });
+        // Allow retry even when there has never been a successful review.
         if recheck && selected.is_none() {
             self.reset_pak_fix_review(ui);
+            set_pak_fix_status(ui.ctx(), Some((profile_id.clone(), ReviewStatus::Checking)));
             return;
         }
+        let Some(VerifiedReview { scan, available }) = review else {
+            return;
+        };
         if let Some(index) = selected {
             let item = scan.items[index].clone();
             let Some(folder) = folder else {
@@ -1371,43 +1377,69 @@ mod tests {
     }
 
     #[test]
-    fn pak_fix_review_button_keeps_list_geometry_during_rechecks() {
+    fn pak_fix_inline_header_does_not_consume_scroll_area_height() {
         let ctx = egui::Context::default();
-        for count in [0, 1] {
-            let mut baseline = None;
-            for status in [
-                None,
-                Some(ReviewStatus::Checking),
-                Some(ReviewStatus::Failed("offline".to_owned())),
-                Some(ReviewStatus::Checking),
-                None,
-            ] {
-                let mut geometry = None;
-                let _ = ctx.run(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(900.0, 600.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
-                            ui.label("Profile toolbar");
-                            let response = pak_fix_review_button(ui, count, status.as_ref());
-                            assert_eq!(response.is_some(), count > 0);
-                            geometry = Some(ui.available_rect_before_wrap());
-                        });
-                    },
-                );
-                let rect = geometry.unwrap();
-                if let Some(previous) = baseline {
-                    assert_eq!(previous, rect, "status changed list geometry: {status:?}");
-                } else {
-                    baseline = Some(rect);
-                }
-            }
-        }
+        let (_, item) = recommendation(None, "Enemy Radar Fix");
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for _ in 0..2 {
+                            let top = ui.next_widget_position().y;
+                            let height = ui.spacing().interact_size.y.max(20.0);
+                            inline_fix_header(ui, |ui| {
+                                ui.add(mint_text_button("Add fix PAK"));
+                                icon_buttons::copy_url_button(ui, None);
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            inline_fix_heading(ui, &item, "Add-on patch");
+                                        });
+                                    },
+                                );
+                            });
+                            let used = ui.next_widget_position().y - top;
+                            assert!(
+                                used <= height + ui.spacing().item_spacing.y + 4.0,
+                                "Recommendation heading consumed {used} points"
+                            );
+                            ui.label("Fix description");
+                        }
+                    });
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn pak_fix_inline_actions_preserve_local_update_and_replacement_labels() {
+        let (_, mut item) = recommendation(None, "Enemy Radar Fix");
+        assert_eq!(
+            inline_fix_labels(&item, false),
+            ("Add-on patch", "Add fix PAK")
+        );
+        item.update = true;
+        assert_eq!(
+            inline_fix_labels(&item, false),
+            ("Update available", "Update fix PAK")
+        );
+        assert_eq!(
+            inline_fix_labels(&item, true),
+            ("Local file available", "Use local fix")
+        );
+        let (_, item) = recommendation(None, "MEV Fix");
+        assert_eq!(
+            inline_fix_labels(&item, false),
+            ("Replacement", "Replace mod")
+        );
     }
 
     #[test]

@@ -252,6 +252,11 @@ impl App {
             .invalidate(&self.state);
         let gate = std::sync::Arc::new(crate::state::installation_state::InstallGate::default());
         self.install_state.install_gate = gate.clone();
+        self.diagnostics.invalidate_conflict_report();
+        let conflict_request = (
+            self.state.dirs.data_dir.clone(),
+            self.diagnostics.take_force_conflict_scan(),
+        );
         self.install_state.integrate_rid = Some(message::Integrate::send(
             &mut self.request_counter,
             self.state.store.clone(),
@@ -261,6 +266,7 @@ impl App {
             self.tx.clone(),
             ctx.clone(),
             gate,
+            conflict_request,
         ));
     }
 

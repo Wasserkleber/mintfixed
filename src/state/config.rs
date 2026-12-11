@@ -160,9 +160,6 @@ pub struct Config {
     /// mods stay cached and are refreshed best-effort like any other.
     #[serde(default)]
     pub archive_unused_on_update: bool,
-    /// Opt-in recommendations for external Elytras PAK fixes only.
-    #[serde(default)]
-    pub elytras_pak_fix_recommendations: bool,
     /// Keep a bounded, local history of changes between verified installations.
     #[serde(default = "default_true")]
     pub installation_history_enabled: bool,
@@ -249,7 +246,6 @@ impl Default for Config!["0.0.0"] {
             show_startup_console: false,
             strict_cache_update: false,
             archive_unused_on_update: false,
-            elytras_pak_fix_recommendations: false,
             installation_history_enabled: true,
         }
     }
@@ -310,20 +306,18 @@ mod state_config_save_failure_tests {
     }
 
     #[test]
-    fn elytras_pak_fixes_are_opt_in_and_persisted() {
-        let mut config = VersionAnnotatedConfig::default();
-        assert!(!config.elytras_pak_fix_recommendations);
-        let mut legacy = serde_json::to_value(&config).unwrap();
-        legacy
-            .as_object_mut()
-            .unwrap()
-            .remove("elytras_pak_fix_recommendations");
-        let legacy: VersionAnnotatedConfig = serde_json::from_value(legacy).unwrap();
-        assert!(!legacy.elytras_pak_fix_recommendations);
-        config.elytras_pak_fix_recommendations = true;
-        let saved: VersionAnnotatedConfig =
-            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
-        assert!(saved.elytras_pak_fix_recommendations);
+    fn legacy_elytras_pak_fix_preference_is_ignored() {
+        let current = serde_json::to_value(VersionAnnotatedConfig::default()).unwrap();
+        assert!(current.get("elytras_pak_fix_recommendations").is_none());
+        for enabled in [false, true] {
+            let mut legacy = current.clone();
+            legacy.as_object_mut().unwrap().insert(
+                "elytras_pak_fix_recommendations".to_owned(),
+                serde_json::Value::Bool(enabled),
+            );
+            let loaded: VersionAnnotatedConfig = serde_json::from_value(legacy).unwrap();
+            assert_eq!(serde_json::to_value(loaded).unwrap(), current);
+        }
     }
 
     #[test]

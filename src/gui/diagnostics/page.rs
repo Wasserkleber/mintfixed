@@ -85,19 +85,11 @@ impl App {
                     });
                 });
             ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
-            if self.diagnostics.section != Section::History {
-                self.installation_history.close_page();
-            }
             match self.diagnostics.section {
                 Section::Overview => self.show_diagnostics_overview(ui),
                 Section::Lint => {
                     self.prepare_diagnostics_lint();
                     self.show_diagnostics_lint(ui);
-                }
-                Section::History => {
-                    let busy = self.diagnostics_busy();
-                    self.installation_history
-                        .show_page(ui, &mut self.state, busy);
                 }
                 Section::Logs => logs::show(ui, &self.state),
             }
