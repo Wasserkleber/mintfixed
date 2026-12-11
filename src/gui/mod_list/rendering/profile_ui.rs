@@ -98,6 +98,9 @@ impl App {
                 }
             }
         }
+        // The review button stays in its original location, with its last
+        // verified count during rechecks. No transient progress rows here.
+        self.show_pak_fix_recommendations(ui, profile_name);
         let revision = (
             self.state.mod_data.revision(),
             self.state.store.metadata_revision(),

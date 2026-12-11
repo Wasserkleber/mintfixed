@@ -273,10 +273,6 @@ impl App {
                     ui.ctx()
                         .open_url(egui::OpenUrl::new_tab(&available_update.html_url));
                 }
-                // PAK verification lives in the status row, never above the
-                // scroll area. Poll even when the remaining width is tiny.
-                let profile = self.state.mod_data.active_profile.clone();
-                self.show_pak_fix_recommendations(ui, &profile);
                 // Render fixed action buttons first (right-to-left), then confine
                 // status text to the actual remainder of the toolbar row.
                 let status_width = ui.available_width().max(0.0);
@@ -334,6 +330,8 @@ impl App {
                                     self.status_state.status_locations.clear();
                                     self.status_state.live_unavailable_details = false;
                                 }
+                            } else if self.show_pak_fix_status(ui) {
+                                // Background PAK checking uses the existing status area.
                             } else if let Some(last_action) = &self.status_state.last_action {
                                 // Hide the badge as well if no room remains for it.
                                 if ui.available_width() >= 64.0 {

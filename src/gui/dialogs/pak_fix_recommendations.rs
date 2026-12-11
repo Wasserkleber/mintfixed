@@ -52,26 +52,78 @@ enum ReviewUpdate {
     Ready(Option<VerifiedReview>),
 }
 
-// Keep all checking/review transitions in a single fixed-height toolbar
-// control instead of inserting and removing rows above the mod list.
-fn pak_fix_status_button(
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ReviewStatus {
+    Checking,
+    Failed(String),
+}
+
+impl ReviewStatus {
+    fn message(&self) -> String {
+        match self {
+            Self::Checking => "Checking local and upstream PAK fixes...".to_owned(),
+            Self::Failed(error) => format!("Could not verify PAK fixes: {error}"),
+        }
+    }
+}
+
+impl ReviewUpdate {
+    // Only completed verification may replace or clear the visible result.
+    // In-flight and failed refreshes must not change its layout or count.
+    fn apply(self, previous: &mut Option<VerifiedReview>) -> Option<ReviewStatus> {
+        match self {
+            Self::Checking => Some(ReviewStatus::Checking),
+            Self::Failed(error) => Some(ReviewStatus::Failed(error)),
+            Self::Ready(result) => {
+                *previous = result;
+                None
+            }
+        }
+    }
+}
+
+fn pak_fix_status_key() -> egui::Id {
+    egui::Id::new("pak-fix-review-status")
+}
+
+fn set_pak_fix_status(ctx: &egui::Context, status: Option<(String, ReviewStatus)>) {
+    let key = pak_fix_status_key();
+    let previous = ctx.data(|d| d.get_temp::<(String, ReviewStatus)>(key));
+    if previous != status {
+        ctx.data_mut(|d| {
+            if let Some(status) = status {
+                d.insert_temp(key, status);
+            } else {
+                d.remove::<(String, ReviewStatus)>(key);
+            }
+        });
+        // The bottom toolbar has already been painted this frame.
+        ctx.request_repaint();
+    }
+}
+
+// The original button stays above the mod list, but only when a verified
+// result actually contains fixes. It remains visible during a recheck.
+fn pak_fix_review_button(
     ui: &mut Ui,
-    label: &str,
-    tooltip: &str,
-    enabled: bool,
+    count: usize,
+    status: Option<&ReviewStatus>,
 ) -> Option<egui::Response> {
-    let width = ui.available_width().min(120.0);
-    if width < 48.0 {
+    if count == 0 {
         return None;
     }
-    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let tooltip = status.map_or_else(
+        || "Review optional, version-specific PAK fixes from Elytras".to_owned(),
+        |status| {
+            format!(
+                "{}\\nShowing previous results until verification completes.",
+                status.message()
+            )
+        },
+    );
     Some(
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.add_sized(size, mint_text_button(label.to_owned()).truncate())
-        })
-        .inner
-        .on_hover_text(tooltip)
-        .on_disabled_hover_text(tooltip),
+        ui.add(mint_text_button(format!("Review mod fixes ({count})")).truncate())
+            .on_hover_text(tooltip),
     )
 }
 
@@ -964,8 +1016,50 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    // Temporary diagnostics use the existing bounded status area, not list
+    // rows. Cache/install/resolve progress retains priority in the toolbar.
+    pub(in crate::gui) fn show_pak_fix_status(&mut self, ui: &mut Ui) -> bool {
+        if !self.state.config.elytras_pak_fix_recommendations {
+            return false;
+        }
+        let Some((profile_id, status)) = ui
+            .ctx()
+            .data(|d| d.get_temp::<(String, ReviewStatus)>(pak_fix_status_key()))
+        else {
+            return false;
+        };
+        if !self
+            .state
+            .mod_data
+            .profiles
+            .get(&self.state.mod_data.active_profile)
+            .is_some_and(|profile| profile.id == profile_id)
+        {
+            return false;
+        }
+        match status {
+            ReviewStatus::Checking => {
+                ui.add(egui::Label::new("Checking PAK fixes...").truncate());
+            }
+            ReviewStatus::Failed(error) => {
+                let text = egui::RichText::new("PAK check failed (click to retry)")
+                    .color(ui.visuals().warn_fg_color);
+                if ui
+                    .add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+                    .on_hover_text(error)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.reset_pak_fix_review(ui);
+                }
+            }
+        }
+        true
+    }
+
     pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
         let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
+            set_pak_fix_status(ui.ctx(), None);
             return;
         };
         let profile_id = profile.id.clone();
@@ -980,68 +1074,38 @@ impl App {
         }
         ui.data_mut(|d| d.insert_temp(setting_key, (enabled, epoch)));
         if !enabled {
+            set_pak_fix_status(ui.ctx(), None);
             return;
         }
         let key = egui::Id::new(("pak-fix-recommendations", &profile_id, epoch));
         let folder = self.state.config.local_mod_folder.clone();
         let update =
             self.refresh_pak_fix_review(ui, profile_name, &profile_id, key, folder.as_ref());
-        let (verified, failed, status) = match update {
-            ReviewUpdate::Ready(Some(review)) => {
-                let count = review.scan.items.len();
-                ui.data_mut(|d| d.insert_temp(key.with("verified"), review));
-                (true, false, format!("{count} verified optional PAK fixes available."))
-            }
-            ReviewUpdate::Ready(None) => {
-                ui.data_mut(|d| {
+        let mut review = ui.data(|d| d.get_temp::<VerifiedReview>(key.with("verified")));
+        let status = update.apply(&mut review);
+        let verified = status.is_none();
+        if verified {
+            ui.data_mut(|d| {
+                if let Some(review) = &review {
+                    d.insert_temp(key.with("verified"), review.clone());
+                } else {
                     d.remove::<VerifiedReview>(key.with("verified"));
                     d.insert_temp(key.with("open"), false);
-                });
-                (true, false, "No applicable PAK fixes found.".to_owned())
-            }
-            ReviewUpdate::Checking => (
-                false,
-                false,
-                "Checking local and upstream PAK fixes...".to_owned(),
-            ),
-            ReviewUpdate::Failed(error) => (
-                false,
-                true,
-                format!("Could not verify PAK fixes: {error}"),
-            ),
-        };
-        let review = ui.data(|d| d.get_temp::<VerifiedReview>(key.with("verified")));
+                }
+            });
+        }
+        set_pak_fix_status(
+            ui.ctx(),
+            status.clone().map(|status| (profile_id.clone(), status)),
+        );
         let count = review.as_ref().map_or(0, |review| review.scan.items.len());
-        let label = if failed {
-            "PAK check failed".to_owned()
-        } else if !verified {
-            if count > 0 {
-                format!("Fixes ({count}) ...")
-            } else {
-                "PAK check...".to_owned()
-            }
-        } else if count > 0 {
-            format!("Review fixes ({count})")
-        } else {
-            "PAK fixes".to_owned()
-        };
         let mut open = ui
             .data(|d| d.get_temp::<bool>(key.with("open")))
             .unwrap_or(false);
-        let tooltip = if failed && count == 0 {
-            format!("{status}\nClick to retry.")
-        } else {
-            status.clone()
-        };
-        let clicked = pak_fix_status_button(ui, &label, &tooltip, count > 0 || failed)
-            .is_some_and(|response| response.clicked());
-        if clicked {
-            if count > 0 {
-                open = true;
-            } else if failed {
-                self.reset_pak_fix_review(ui);
-                return;
-            }
+        if pak_fix_review_button(ui, count, status.as_ref())
+            .is_some_and(|response| response.clicked())
+        {
+            open = true;
         }
         let Some(VerifiedReview { scan, available }) = review else {
             return;
@@ -1064,8 +1128,8 @@ impl App {
                 .show(ui.ctx(), |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     ui.label("Optional fixes for the installed versions of your mods.");
-                    if !verified {
-                        ui.weak(&status);
+                    if let Some(status) = &status {
+                        ui.weak(status.message());
                         ui.weak("Previously verified results; actions are disabled until rechecked.");
                     }
                     if folder.is_none() {
@@ -1261,49 +1325,83 @@ impl App {
 mod tests {
     use super::*;
 
+    fn verified_review() -> VerifiedReview {
+        let (_, item) = recommendation(None, "Enemy Radar Fix");
+        VerifiedReview {
+            scan: Scan {
+                revision: (0, (0, 0)),
+                generation: request_counter::RequestCounter::default().next(),
+                profile_id: "profile".to_owned(),
+                items: vec![item],
+            },
+            available: AvailableFixes {
+                upstream: Arc::new(HashSet::new()),
+                local: Arc::new(HashMap::new()),
+            },
+        }
+    }
+
     #[test]
-    fn pak_fix_status_transitions_keep_central_panel_geometry_stable() {
-        let ctx = egui::Context::default();
-        let mut baseline = None;
-        for (label, enabled) in [
-            ("PAK fixes", false),
-            ("PAK fixes", false),
-            ("PAK check...", false),
-            ("Review fixes (12)", true),
-            ("Fixes (12) ...", true),
-            ("PAK check failed", true),
-            ("PAK fixes", false),
+    fn pak_fix_review_retains_last_completed_result_during_rechecks() {
+        let mut previous = None;
+        assert!(ReviewUpdate::Checking.apply(&mut previous).is_some());
+        assert!(previous.is_none());
+
+        assert!(
+            ReviewUpdate::Ready(Some(verified_review()))
+                .apply(&mut previous)
+                .is_none()
+        );
+        for update in [
+            ReviewUpdate::Checking,
+            ReviewUpdate::Failed("offline".to_owned()),
+            ReviewUpdate::Checking,
         ] {
-            let mut geometry = None;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(900.0, 600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::TopBottomPanel::bottom("test-status").show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Existing toolbar");
-                            let button = pak_fix_status_button(ui, label, label, enabled).unwrap();
-                            assert_eq!(button.enabled(), enabled);
+            assert!(update.apply(&mut previous).is_some());
+            assert_eq!(previous.as_ref().unwrap().scan.items.len(), 1);
+        }
+        assert!(ReviewUpdate::Ready(None).apply(&mut previous).is_none());
+        assert!(previous.is_none());
+        assert!(ReviewUpdate::Checking.apply(&mut previous).is_some());
+        assert!(previous.is_none());
+    }
+
+    #[test]
+    fn pak_fix_review_button_keeps_list_geometry_during_rechecks() {
+        let ctx = egui::Context::default();
+        for count in [0, 1] {
+            let mut baseline = None;
+            for status in [
+                None,
+                Some(ReviewStatus::Checking),
+                Some(ReviewStatus::Failed("offline".to_owned())),
+                Some(ReviewStatus::Checking),
+                None,
+            ] {
+                let mut geometry = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.label("Profile toolbar");
+                            let response = pak_fix_review_button(ui, count, status.as_ref());
+                            assert_eq!(response.is_some(), count > 0);
+                            geometry = Some(ui.available_rect_before_wrap());
                         });
-                    });
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        geometry = Some(ui.available_rect_before_wrap());
-                    });
-                },
-            );
-            let rect = geometry.unwrap();
-            if let Some(previous) = baseline {
-                assert_eq!(
-                    previous, rect,
-                    "status transition changed list geometry: {label}"
+                    },
                 );
-            } else {
-                baseline = Some(rect);
+                let rect = geometry.unwrap();
+                if let Some(previous) = baseline {
+                    assert_eq!(previous, rect, "status changed list geometry: {status:?}");
+                } else {
+                    baseline = Some(rect);
+                }
             }
         }
     }
