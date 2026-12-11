@@ -3,7 +3,7 @@ use crate::gui::*;
 
 impl App {
     pub(in crate::gui) fn frame_main_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+        Self::navigation_page_panel(ctx).show(ctx, |ui| {
             if self.consolidation.is_some() || self.pak_fix_downloading() || self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some() || self.lint_state.lint_rid.is_some()
             {
                 ui.disable();

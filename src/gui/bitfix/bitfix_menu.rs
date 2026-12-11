@@ -529,7 +529,7 @@ impl App {
         let mut removed_scripts = Vec::new();
         // Save/rollback semantics are unchanged, but snapshot only when edits can occur.
         let mut before = None;
-        egui::CentralPanel::default().show(ctx, |ui| {
+        Self::navigation_page_panel(ctx).show(ctx, |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }

@@ -2,12 +2,13 @@
 use crate::gui::App;
 use eframe::egui;
 
-const MIN_TAB_HEIGHT: f32 = 30.0;
+const MIN_TAB_HEIGHT: f32 = 24.0;
 const HEADER_MARGIN_X: i8 = 5;
-const HEADER_MARGIN_TOP: i8 = 3;
+const HEADER_MARGIN_TOP: i8 = 2;
 const TAB_TOP_ACCENT_HEIGHT: f32 = 2.0;
 const TAB_ICON_SIZE: f32 = 14.0;
 const TAB_ICON_GAP: f32 = 5.0;
+const TAB_GAP: f32 = 2.0;
 const TAB_HORIZONTAL_PADDING: f32 = 11.0;
 const TAB_HOVER_SECONDS: f32 = 0.1;
 
@@ -79,11 +80,11 @@ fn navigation_background(visuals: &egui::Visuals, selected: bool, hover: f32) ->
     };
     let (base, strength) = if selected {
         (
-            crate::gui::widget_style::blend(strip, navigation_accent(visuals.dark_mode), 16),
+            crate::gui::widget_style::blend(strip, navigation_accent(visuals.dark_mode), 22),
             5,
         )
     } else {
-        (crate::gui::widget_style::blend(strip, contrast, 4), 12)
+        (crate::gui::widget_style::blend(strip, contrast, 12), 12)
     };
     crate::gui::widget_style::blend(
         base,
@@ -179,11 +180,6 @@ fn navigation_tab(
     response
 }
 
-// A divider belongs to the gap between two inactive tabs, never a tab edge.
-fn show_tab_separator(left_index: usize, selected_index: usize) -> bool {
-    left_index != selected_index && left_index + 1 != selected_index
-}
-
 fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -> [egui::Rect; 4] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
@@ -210,7 +206,7 @@ fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -
             let mut next = previous;
             let rects = ui
                 .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.spacing_mut().item_spacing.x = TAB_GAP;
                     // Keep selection visuals consistent during the entire row draw.
                     let mut draw_tab =
                         |ui: &mut egui::Ui, tab: MainTab, label: &str, icon: egui::Image<'_>| {
@@ -258,21 +254,9 @@ fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -
                 MainTab::Bitfix => 2,
                 MainTab::CrashReporter => 3,
             };
-            // Paint exactly one inset divider between each pair of inactive
-            // tabs. Neither side of the selected tab gets a vertical line.
-            for (index, pair) in rects.windows(2).enumerate() {
-                if show_tab_separator(index, selected_index) {
-                    let x = (pair[0].right() + pair[1].left()) * 0.5;
-                    let top = pair[0].top().max(pair[1].top()) + 6.0;
-                    let bottom = pair[0].bottom().min(pair[1].bottom()) - 6.0;
-                    if bottom > top {
-                        ui.painter()
-                            .line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], divider);
-                    }
-                }
-            }
             let selected = rects[selected_index];
-            let y = selected.bottom() - 0.5;
+            let divider = egui::Stroke::new(2.0, divider.color);
+            let y = selected.bottom() - 1.0;
             // Paint after the tab fills, so inactive backgrounds cannot obscure the divider.
             ui.painter().line_segment(
                 [
@@ -298,16 +282,23 @@ fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -
 }
 
 impl App {
+    // Keep the gap below the shared navigation compact on every page.
+    pub(in crate::gui) fn navigation_page_panel(ctx: &egui::Context) -> egui::CentralPanel {
+        let mut frame = egui::Frame::central_panel(&ctx.style());
+        frame.inner_margin.top = 3;
+        egui::CentralPanel::default().frame(frame)
+    }
+
     pub(in crate::gui) fn frame_navigation(&mut self, ctx: &egui::Context) {
         let _ = navigation_header(ctx, &mut self.main_tab, self.consolidation.is_none());
     }
 
     pub(in crate::gui) fn frame_diagnostics_placeholder(&self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |_ui| {});
+        Self::navigation_page_panel(ctx).show(ctx, |_ui| {});
     }
 
     pub(in crate::gui) fn frame_crash_reporter_placeholder(&self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |_ui| {});
+        Self::navigation_page_panel(ctx).show(ctx, |_ui| {});
     }
 }
 
@@ -410,31 +401,16 @@ mod tests {
     }
 
     #[test]
-    fn navigation_uses_connected_content_sized_tabs() {
+    fn navigation_uses_distinct_content_sized_tabs() {
         let ctx = test_context();
         let mut active = MainTab::Mods;
         let rects = draw(&ctx, &mut active, true, vec![]);
         assert!(rects.iter().all(|rect| rect.height() >= MIN_TAB_HEIGHT));
         assert!(rects[0].width() < rects[1].width());
         assert!(rects[2].width() < rects[3].width());
-        assert!((rects[0].right() - rects[1].left()).abs() <= 1.0);
-        assert!((rects[1].right() - rects[2].left()).abs() <= 1.0);
-        assert!((rects[2].right() - rects[3].left()).abs() <= 1.0);
-    }
-
-    #[test]
-    fn navigation_separators_only_between_inactive_tabs() {
-        let expected = [
-            [false, true, true],
-            [false, false, true],
-            [true, false, false],
-            [true, true, false],
-        ];
-        for (selected, expected) in expected.into_iter().enumerate() {
-            assert_eq!(
-                std::array::from_fn::<_, 3, _>(|left| show_tab_separator(left, selected)),
-                expected,
-            );
+        for pair in rects.windows(2) {
+            let gap = pair[1].left() - pair[0].right();
+            assert!((gap - TAB_GAP).abs() <= 0.5);
         }
     }
 
