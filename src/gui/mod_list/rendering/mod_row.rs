@@ -49,7 +49,8 @@
                             .on_hover_text("Remove this duplicate entry")
                             .clicked()
                     {
-                        ctx.btn_remove = Some((group.map(str::to_owned), row_index));
+                        // Duplicate-warning removal is not the explicit delete shortcut.
+                        ctx.btn_remove = Some((group.map(str::to_owned), row_index, GroupRemovalMode::Confirm));
                     }
 
                     let info = self.state.store.get_mod_info(&mc.spec);

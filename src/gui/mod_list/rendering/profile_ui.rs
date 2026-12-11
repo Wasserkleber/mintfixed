@@ -1,5 +1,5 @@
 // GUI profile rows and group rendering. Extracted without changing behavior.
-use crate::gui::*;
+use crate::gui::{dialogs::group_removal::GroupRemovalMode, *};
 
 impl App {
     pub(in crate::gui) fn ui_profile(
@@ -131,7 +131,7 @@ impl App {
             needs_save: bool,
             show_target: Option<unavailable_mods::ResolvedTarget>,
             scroll_to_match: bool,
-            btn_remove: Option<(Option<String>, usize)>,
+            btn_remove: Option<(Option<String>, usize, GroupRemovalMode)>,
             add_deps: Option<Vec<ModSpecification>>,
             drag: Option<(Drag, Target)>,
             file_group: Option<(String, group_controls::GroupFilePosition)>,
@@ -346,11 +346,11 @@ impl App {
         });
 
         let mut removal_feedback = None;
-        if let Some((target, index)) = ctx.btn_remove {
+        let mut immediate_group_removal = None;
+        if let Some((target, index, mode)) = ctx.btn_remove {
             if let Some(name) = target {
-                // The duplicate-entry warning uses this path too: always confirm.
                 if let Some(mc) = groups.get(&name).and_then(|group| group.mods.get(index)) {
-                    self.pending_group_mod_removal = Some(PendingGroupModRemoval {
+                    let pending = PendingGroupModRemoval {
                         group_name: name,
                         mod_id: mc.id.clone(),
                         mod_name: self
@@ -359,7 +359,11 @@ impl App {
                             .get_mod_info(&mc.spec)
                             .map(|info| info.name)
                             .unwrap_or_else(|| mc.spec.url.clone()),
-                    });
+                    };
+                    match mode {
+                        GroupRemovalMode::Confirm => self.pending_group_mod_removal = Some(pending),
+                        GroupRemovalMode::Immediate => immediate_group_removal = Some(pending),
+                    }
                 }
             } else {
                 let removed = profiles.get_mut(profile).unwrap().mods.remove(index);
@@ -474,6 +478,11 @@ impl App {
                 }
             }
             ui.ctx().request_repaint();
+        }
+        // Apply only after the row traversal and other list edits have
+        // finished, so shared-group mutation never invalidates live indices.
+        if let Some(pending) = immediate_group_removal {
+            self.remove_shared_group_mod(pending, ui.ctx());
         }
         ctx.file_group
     }

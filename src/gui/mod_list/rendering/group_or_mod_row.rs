@@ -9,7 +9,7 @@
                         .on_hover_text_at_pointer("Delete mod")
                         .clicked()
                     {
-                        ctx.btn_remove = Some((None, row_index));
+                        ctx.btn_remove = Some((None, row_index, GroupRemovalMode::Confirm));
                     };
                 });
 
@@ -215,10 +215,13 @@ ui.push_id(("group", group_name.as_str(), index), |ui| {
                                                 ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                                                 ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
                                                 if icon_buttons::delete_button(ui)
-                                                    .on_hover_text_at_pointer("Remove mod from shared group (confirmation required)")
+                                                    .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.")
                                                     .clicked()
                                                 {
-                                                    ctx.btn_remove = Some((Some(group_name.clone()), index));
+                                                    let mode = GroupRemovalMode::from_delete_button(
+                                                        ui.input(|input| input.modifiers),
+                                                    );
+                                                    ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
                                                 }
                                             });
                                             ui_mod(
