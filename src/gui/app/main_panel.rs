@@ -122,7 +122,8 @@ impl App {
                         egui::TextEdit::singleline(&mut self.resolve_state.resolve_mod)
                             .layouter(&mut multiline_layouter)
                             .hint_text("Add mod..."),
-                    );
+                    )
+                    .on_hover_text("Enter to add mods. Paste mod URLs or local file paths.");
                     if is_committed(&resolve) {
                         if looks_like_structured_json(&self.resolve_state.resolve_mod) {
                             self.status_state.last_action = Some(LastAction::failure(
