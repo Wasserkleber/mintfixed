@@ -8,6 +8,7 @@ mod installation;
 pub mod integrate;
 mod mod_identity;
 pub mod mod_lints;
+mod native_mods;
 mod packages;
 pub mod providers;
 pub mod state;

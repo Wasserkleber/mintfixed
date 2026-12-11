@@ -31,6 +31,8 @@ windows = { version = "0.61.3", features = [
 ] }
 mint_lib = { path = "../mint_lib" }
 bitflags = "2.9.3"
+object = { version = "0.32", default-features = false, features = ["read_core", "pe"] }
+sha2 = "0.10.9"
 widestring = "1.2.0"
 tokio = { workspace = true, features = ["full"] }
 tracing-appender = "0.2.3"

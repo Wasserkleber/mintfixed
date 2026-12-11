@@ -247,6 +247,19 @@ impl App {
         mods: Vec<crate::state::InstallEntry>,
         fsd_pak: PathBuf,
     ) {
+        // Every install with a native (DLL) mod waits for the warning first.
+        if self.native_mods_allow_install(&mods, &fsd_pak, false) {
+            self.start_integrate_job_confirmed(ctx, mods, fsd_pak);
+        }
+    }
+
+    /// `start_integrate_job` after the native mod warning (if any) was answered.
+    pub(in crate::gui) fn start_integrate_job_confirmed(
+        &mut self,
+        ctx: &egui::Context,
+        mods: Vec<crate::state::InstallEntry>,
+        fsd_pak: PathBuf,
+    ) {
         self.install_state
             .installation_tracker
             .invalidate(&self.state);

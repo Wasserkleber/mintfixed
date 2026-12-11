@@ -92,6 +92,7 @@ impl App {
         self.show_update_window(ctx, blocked);
         if self.consolidation.is_none() {
             self.show_bitfix_conflict(ctx);
+            self.show_native_mods(ctx);
             self.show_replacement_prompt(ctx);
         }
         self.poll_pak_fix_download(ctx);

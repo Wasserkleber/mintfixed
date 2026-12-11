@@ -42,6 +42,17 @@ impl GroupDestination {
 /// Validate exactly the PAK that integration will read, but keep the original
 /// archive path as the local mod specification.
 fn local_mod_spec(path: PathBuf) -> Result<ModSpecification, String> {
+    // A native DLL is not a pak: it is reviewed and trusted on its own (gui/native_mods.rs).
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+    {
+        let path = path
+            .into_os_string()
+            .into_string()
+            .map_err(|_| "Unsupported file path".to_string())?;
+        return Ok(ModSpecification::new(path));
+    }
     let ext = path.extension();
     let is_pak = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("pak"));
     let is_zip = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
@@ -110,7 +121,7 @@ pub(in crate::gui) fn drop_files(
                 specs.push(local_mod_spec(path)?);
             }
             if specs.is_empty() {
-                return Err("No local .pak or .zip files in the drop".into());
+                return Err("No local .pak, .zip or .dll files in the drop".into());
             }
             identity_specs.extend(specs.iter().cloned());
             store.refresh_local_files(&identity_specs);
