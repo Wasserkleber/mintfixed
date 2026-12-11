@@ -144,7 +144,7 @@
                                     && let Some(group) = groups.get(group_name)
                                 {
                                     let ids: Vec<_> = group.mods.iter()
-                                        .filter(|mc| !bitfix_menu::is_lua_spec(&mc.spec))
+                                        .filter(|mc| !crate::gui::native_mods::not_in_mods_list(&mc.spec))
                                         .map(|mc| mc.id.clone())
                                         .collect();
                                     Drag::group_selection_checkbox(ui, profile_name, &ids);
@@ -193,7 +193,7 @@
                                 };
                                 let external_drag = group_controls::external_file_drag(ui.ctx());
                                 for (visual_index, index) in order.into_iter().enumerate() {
-                                    if bitfix_menu::is_lua_spec(&group.mods[index].spec) {
+                                    if crate::gui::native_mods::not_in_mods_list(&group.mods[index].spec) {
                                         continue;
                                     }
                                     let drag_preview_key = group.mods[index].id.clone();

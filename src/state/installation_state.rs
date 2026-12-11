@@ -117,8 +117,6 @@ pub(crate) struct Fingerprint {
     /// Native DLL trust: a granted or revoked trust changes what an install would do.
     #[serde(default)]
     native_mods_trusted: std::collections::BTreeMap<String, String>,
-    #[serde(default)]
-    native_mods_expert: bool,
     entries: Vec<Entry>,
 }
 
@@ -168,7 +166,6 @@ impl Fingerprint {
             bundled_crash_reporter: config.bundled_crash_reporter,
             bitfix_enabled: config.bitfix_enabled,
             native_mods_trusted: config.native_mods_trusted.clone(),
-            native_mods_expert: config.native_mods_expert,
             entries,
         })
     }
@@ -333,9 +330,7 @@ impl Record {
         {
             reasons.push("Bitfix changed".into());
         }
-        if before.native_mods_trusted != desired.native_mods_trusted
-            || before.native_mods_expert != desired.native_mods_expert
-        {
+        if before.native_mods_trusted != desired.native_mods_trusted {
             reasons.push("Native mod trust changed".into());
         }
         if old_mods != new_mods {
@@ -756,7 +751,6 @@ mod tests {
             bundled_crash_reporter: true,
             bitfix_enabled: false,
             native_mods_trusted: Default::default(),
-            native_mods_expert: false,
             entries: vec![
                 Entry {
                     specification: "first".into(),

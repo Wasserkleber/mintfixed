@@ -23,6 +23,7 @@ impl eframe::App for App {
             MainTab::Diagnostics => self.frame_diagnostics_page(ctx),
             MainTab::Bitfix => self.frame_bitfix_page(ctx),
             MainTab::CrashReporter => self.frame_crash_reporter_page(ctx),
+            MainTab::NativeMods => self.frame_native_mods_page(ctx),
             MainTab::Help => self.frame_help_page(ctx),
         }
         if !self.pak_fix_downloading() && self.consolidation.is_none() {

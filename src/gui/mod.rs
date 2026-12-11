@@ -436,6 +436,10 @@ impl App {
         });
         let (tx, rx) = mpsc::channel(10);
         let state = State::init_for_gui(dirs)?;
+        // An install's last step checks the DLLs it publishes against this live trust.
+        crate::native_mods::with_live_trust(|live| {
+            *live = Some(state.config.native_mods_trusted.clone())
+        });
         let consolidation = settings::consolidation::startup_recovery(&state, &cc.egui_ctx);
         let recent_crash = crash_notice::find_recent_unseen(&state);
         #[cfg(all(feature = "hook", target_os = "windows"))]

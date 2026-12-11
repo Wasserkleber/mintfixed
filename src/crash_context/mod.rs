@@ -80,6 +80,27 @@ struct InstalledMod {
     modio_file_id: Option<String>,
 }
 
+/// A native (DLL) mod: its file name and SHA-256 only, never the user's path. Native code is not
+/// covered by package ownership; a crash in it shows up only through these.
+#[derive(Serialize)]
+struct InstalledNative {
+    name: String,
+    sha256: String,
+}
+
+fn native_entries(native: &[crate::native_mods::NativeFile]) -> Vec<InstalledNative> {
+    native
+        .iter()
+        .map(|(_, path, sha)| InstalledNative {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            sha256: sha.clone(),
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 struct CrashContext {
     schema_version: u32,
@@ -93,6 +114,8 @@ struct CrashContext {
     sdk_snapshot: Option<String>,
     // No full mod_data.json, config.json, auth tokens, or inactive profiles.
     installed_mods: Vec<InstalledMod>,
+    /// Loaded by the hook before the engine starts, in this order (docs/native_mods.md).
+    native_mods: Vec<InstalledNative>,
 }
 
 fn now_ms() -> Result<u128, String> {
@@ -227,6 +250,7 @@ fn can_reuse_installed_context(
     latest: &Path,
     merged_pak: &Path,
     mods: &[(ModInfo, PathBuf)],
+    native: &[crate::native_mods::NativeFile],
 ) -> bool {
     let Ok(meta) = fs::metadata(latest) else {
         return false;
@@ -251,6 +275,9 @@ fn can_reuse_installed_context(
         .as_ref()
         != json.get("installed_pak")
     {
+        return false;
+    }
+    if serde_json::to_value(native_entries(native)).ok().as_ref() != json.get("native_mods") {
         return false;
     }
     let Some(entries) = json["installed_mods"].as_array() else {
@@ -303,11 +330,12 @@ pub(crate) fn write_installed_context(
     vanilla_pak: &Path,
     merged_pak: &Path,
     mods: &[(ModInfo, PathBuf)],
+    native: &[crate::native_mods::NativeFile],
     prepared: Option<&[PreparedModIndex]>,
 ) -> Result<PathBuf, String> {
     let dir = reporter_directory(vanilla_pak)?;
     let latest = dir.join(CONTEXT_FILENAME);
-    if prepared.is_none() && can_reuse_installed_context(&latest, merged_pak, mods) {
+    if prepared.is_none() && can_reuse_installed_context(&latest, merged_pak, mods, native) {
         return Ok(latest);
     }
     let stamp = now_ms()?;
@@ -358,6 +386,7 @@ pub(crate) fn write_installed_context(
             .is_file()
             .then(|| snapshot_path.to_string_lossy().into_owned()),
         installed_mods,
+        native_mods: native_entries(native),
     };
     let value =
         serde_json::to_value(&context).map_err(|e| format!("serialize crash context: {e}"))?;
@@ -395,17 +424,30 @@ mod crash_context_tests {
             "captured_after_successful_install": true,
             "generated_unix_ms": 1,
             "installed_pak": metadata_for(&merged),
-            "installed_mods": []
+            "installed_mods": [],
+            "native_mods": [{"name": "a.dll", "sha256": "ab"}]
         });
+        let native = [(
+            r"C:\Users\me\mods\a.dll".to_string(),
+            PathBuf::from(r"C:\Users\me\mods\a.dll"),
+            "ab".to_string(),
+        )];
         fs::write(&latest, serde_json::to_vec(&json).unwrap()).unwrap();
-        assert!(can_reuse_installed_context(&latest, &merged, &[]));
+        assert!(can_reuse_installed_context(&latest, &merged, &[], &native));
+        // A changed native set is a new context; no user path is ever written.
+        assert!(!can_reuse_installed_context(&latest, &merged, &[], &[]));
+        assert!(
+            !serde_json::to_string(&native_entries(&native))
+                .unwrap()
+                .contains("Users")
+        );
         let mut malformed = json.clone();
         malformed["generated_unix_ms"] = serde_json::Value::Null;
         fs::write(&latest, serde_json::to_vec(&malformed).unwrap()).unwrap();
-        assert!(!can_reuse_installed_context(&latest, &merged, &[]));
+        assert!(!can_reuse_installed_context(&latest, &merged, &[], &native));
         fs::write(&latest, serde_json::to_vec(&json).unwrap()).unwrap();
         fs::write(&merged, b"changed length").unwrap();
-        assert!(!can_reuse_installed_context(&latest, &merged, &[]));
+        assert!(!can_reuse_installed_context(&latest, &merged, &[], &native));
     }
 
     #[test]

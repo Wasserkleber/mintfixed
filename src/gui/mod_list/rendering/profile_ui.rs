@@ -206,7 +206,7 @@ impl App {
                         current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
                     previous_group_row_tint = current_group_row_tint;
 
-                    if matches!(&profile.mods[store_index], ModOrGroup::Individual(mc) if bitfix_menu::is_lua_spec(&mc.spec))
+                    if matches!(&profile.mods[store_index], ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
                     {
                         continue;
                     }
@@ -254,7 +254,7 @@ impl App {
                         current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
                     previous_group_row_tint = current_group_row_tint;
 
-                    if matches!(&*item, ModOrGroup::Individual(mc) if bitfix_menu::is_lua_spec(&mc.spec))
+                    if matches!(&*item, ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
                     {
                         continue;
                     }

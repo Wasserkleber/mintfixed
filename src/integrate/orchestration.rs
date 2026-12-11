@@ -71,7 +71,6 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let native_count = native.len();
     let native = crate::native_mods::filter_trusted(
         &config.native_mods_trusted,
-        config.native_mods_expert,
         native,
         &mut report.skipped,
     );
@@ -82,6 +81,10 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         });
     };
     let path_mod_pak = installation.paks_path().join("mods_P.pak");
+    // No native DLL may run until the new pak, its lobby meta and the DLL set agree:
+    // `finish_install` publishes the allowlist last. A failed or interrupted install from here on
+    // leaves native loading off.
+    crate::native_mods::disable(&installation)?;
 
     let mut fsd_pak_reader = BufReader::new(fs::File::open(path_pak.as_ref())?);
     let fsd_pak = repak::PakBuilder::new().reader(&mut fsd_pak_reader)?;
@@ -187,8 +190,6 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 
     // Keep the installed mods_P.pak when nothing that goes into it changed. Every mod file
     // is still hashed; a failure to hash only means the pak is rebuilt.
-    // Installed after mods_P.pak is in place (finish_install), so they never run under an older
-    // pak's lobby meta.
     let native_files: Vec<crate::native_mods::NativeFile> = native
         .iter()
         .map(|m| (m.info.spec.url.clone(), m.path.clone(), m.sha256.clone()))
@@ -837,7 +838,6 @@ fn finish_install(
         ownership,
         verified,
     } = attribution;
-    crate::native_mods::sync(installation, native_files)?;
     #[cfg(feature = "hook")]
     match crate::crash_reporter::install(
         &installation.binaries_directory(),
@@ -874,6 +874,7 @@ fn finish_install(
         mintfixed_crash_vanilla_pak,
         path_mod_pak,
         mods,
+        native_files,
         prepared,
     ) {
         tracing::warn!("Mintfixed crash context export skipped: {error}");
@@ -902,5 +903,8 @@ fn finish_install(
                 .push(format!("Package ownership: {error}"));
         }
     }
+    // Last: the pak (whose meta lists these DLLs) and the crash context are in place. Only now
+    // may the hook run them.
+    crate::native_mods::publish(installation, native_files)?;
     Ok(report)
 }

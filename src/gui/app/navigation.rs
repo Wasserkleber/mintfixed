@@ -1,4 +1,4 @@
-//! Top-level navigation shared by all four pages.
+//! Top-level navigation shared by all pages.
 use crate::gui::App;
 use eframe::egui;
 
@@ -32,6 +32,7 @@ pub(in crate::gui) enum MainTab {
     Diagnostics,
     Bitfix,
     CrashReporter,
+    NativeMods,
     Help,
 }
 
@@ -193,7 +194,7 @@ fn navigation_header(
     active: &mut MainTab,
     enabled: bool,
     unread_crash: bool,
-) -> [egui::Rect; 5] {
+) -> [egui::Rect; 6] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
     let header_height = tab_height + f32::from(HEADER_MARGIN_TOP);
@@ -258,6 +259,14 @@ fn navigation_header(
                         "Crash Reporter",
                         egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
                     );
+                    let native_mods = draw_tab(
+                        ui,
+                        MainTab::NativeMods,
+                        "Native Mods",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/native_mods.svg"
+                        )),
+                    );
                     let help = draw_tab(
                         ui,
                         MainTab::Help,
@@ -266,7 +275,7 @@ fn navigation_header(
                             "../../../assets/icons/navigation_help.svg"
                         )),
                     );
-                    [mods, diagnostics, bitfix, crash_reporter, help]
+                    [mods, diagnostics, bitfix, crash_reporter, native_mods, help]
                 })
                 .inner;
             if unread_crash {
@@ -287,7 +296,8 @@ fn navigation_header(
                 MainTab::Diagnostics => 1,
                 MainTab::Bitfix => 2,
                 MainTab::CrashReporter => 3,
-                MainTab::Help => 4,
+                MainTab::NativeMods => 4,
+                MainTab::Help => 5,
             };
             let selected = rects[selected_index];
             let divider = egui::Stroke::new(2.0, divider.color);
@@ -360,7 +370,7 @@ mod tests {
         active: &mut MainTab,
         enabled: bool,
         events: Vec<egui::Event>,
-    ) -> [egui::Rect; 5] {
+    ) -> [egui::Rect; 6] {
         let mut rects = None;
         let _ = ctx.run(
             egui::RawInput {
@@ -464,6 +474,7 @@ mod tests {
             MainTab::Diagnostics,
             MainTab::Bitfix,
             MainTab::CrashReporter,
+            MainTab::NativeMods,
             MainTab::Help,
         ] {
             assert!(!tab.shows_mods_toolbar());
@@ -475,7 +486,7 @@ mod tests {
         let ctx = test_context();
         let mut active = MainTab::default();
         assert_eq!(active, MainTab::Mods);
-        let [mods, diagnostics, bitfix, crash_reporter, help] =
+        let [mods, diagnostics, bitfix, crash_reporter, native_mods, help] =
             draw(&ctx, &mut active, true, vec![]);
         click(&ctx, &mut active, true, diagnostics.center());
         assert_eq!(active, MainTab::Diagnostics);
@@ -483,6 +494,10 @@ mod tests {
         assert_eq!(active, MainTab::Bitfix);
         click(&ctx, &mut active, true, crash_reporter.center());
         assert_eq!(active, MainTab::CrashReporter);
+        click(&ctx, &mut active, true, native_mods.center());
+        assert_eq!(active, MainTab::NativeMods);
+        // Native Mods sits immediately left of Help.
+        assert!((help.left() - native_mods.right() - TAB_GAP).abs() <= 0.5);
         click(&ctx, &mut active, true, help.center());
         assert_eq!(active, MainTab::Help);
         click(&ctx, &mut active, true, mods.center());
@@ -493,12 +508,15 @@ mod tests {
     fn navigation_is_disabled_during_consolidation() {
         let ctx = test_context();
         let mut active = MainTab::Mods;
-        let [_, diagnostics, bitfix, crash_reporter, help] = draw(&ctx, &mut active, false, vec![]);
+        let [_, diagnostics, bitfix, crash_reporter, native_mods, help] =
+            draw(&ctx, &mut active, false, vec![]);
         click(&ctx, &mut active, false, diagnostics.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, bitfix.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, crash_reporter.center());
+        assert_eq!(active, MainTab::Mods);
+        click(&ctx, &mut active, false, native_mods.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, help.center());
         assert_eq!(active, MainTab::Mods);
@@ -516,6 +534,7 @@ mod tests {
                 MainTab::Diagnostics,
                 MainTab::Bitfix,
                 MainTab::CrashReporter,
+                MainTab::NativeMods,
                 MainTab::Help,
                 MainTab::Mods,
             ] {

@@ -214,9 +214,6 @@ pub struct MetaConfig {
     /// `mint_native/mint_installed.txt` instead.
     #[serde(skip)]
     pub native_mods_trusted: std::collections::BTreeMap<String, String>,
-    /// Integration-only: trust a native mod by path alone, whatever its hash (the expert switch).
-    #[serde(skip)]
-    pub native_mods_expert: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MetaMod {

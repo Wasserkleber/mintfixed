@@ -164,12 +164,9 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub installation_history_enabled: bool,
     /// Native (DLL) mods the user explicitly trusted: profile path -> SHA-256 of the file they
-    /// reviewed. A changed file is untrusted again (unless `native_mods_expert`).
+    /// reviewed. A changed file is untrusted again.
     #[serde(default)]
     pub native_mods_trusted: std::collections::BTreeMap<String, String>,
-    /// The expert switch, behind three warnings: no pre-install warning, trust by path alone.
-    #[serde(default)]
-    pub native_mods_expert: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -255,7 +252,6 @@ impl Default for Config!["0.0.0"] {
             archive_unused_on_update: false,
             installation_history_enabled: true,
             native_mods_trusted: Default::default(),
-            native_mods_expert: false,
         }
     }
 }
@@ -266,7 +262,6 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
             bundled_crash_reporter: value.bundled_crash_reporter,
             bitfix_enabled: value.bitfix_enabled,
             native_mods_trusted: value.native_mods_trusted.clone(),
-            native_mods_expert: value.native_mods_expert,
         }
     }
 }
