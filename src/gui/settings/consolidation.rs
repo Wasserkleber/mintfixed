@@ -26,7 +26,6 @@ pub(in crate::gui) enum CopyEvent {
 
 pub(in crate::gui) fn can_start(app: &App) -> bool {
     app.consolidation.is_none()
-        && !app.needs_restart
         && !app.pak_fix_downloading()
         && app.install_state.integrate_rid.is_none()
         && app.install_state.update_rid.is_none()
@@ -36,7 +35,6 @@ pub(in crate::gui) fn can_start(app: &App) -> bool {
         && app.resolve_state.pending_replacement_addition.is_none()
         && app.pending_group_files == 0
         && app.pending_group_mod_removal.is_none()
-        && app.update_state.self_update_rid.is_none()
         && app
             .window_provider_parameters
             .as_ref()

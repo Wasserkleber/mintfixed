@@ -74,7 +74,6 @@ impl App {
             || self.provider_check_busy()
             || self.lint_state.lint_rid.is_some()
             || self.resolve_state.resolve_mod_rid.is_some()
-            || self.update_state.self_update_rid.is_some()
             || self.pending_group_files != 0
             || self.bitfix_menu.pending_conflict.is_some()
     }

@@ -935,11 +935,9 @@ impl App {
             && self.install_state.integrate_rid.is_none()
             && self.install_state.update_rid.is_none()
             && self.lint_state.lint_rid.is_none()
-            && self.update_state.self_update_rid.is_none()
             && self.resolve_state.resolve_mod_rid.is_none()
             && self.resolve_state.pending_replacement_addition.is_none()
             && self.pending_group_files == 0
-            && !self.needs_restart
     }
 
     pub(in crate::gui) fn show_pak_fix_download_progress(&mut self, ui: &mut Ui) {
@@ -1197,7 +1195,7 @@ impl App {
                 "Set a local mods folder in Settings to use fixes.",
             );
         }
-        let can_recheck = !self.diagnostics_busy() && !self.needs_restart;
+        let can_recheck = !self.diagnostics_busy();
         let can_add = verified && folder.is_some() && self.can_start_pak_fix_download();
         let mut selected = None;
         // The parent Diagnostics scroll area owns scrolling. Do not create a

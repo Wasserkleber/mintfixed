@@ -62,7 +62,7 @@ impl StartupUpdate {
         }
     }
 
-    pub(in crate::gui) fn show(&mut self, ctx: &egui::Context) {
+    pub(in crate::gui) fn show(&mut self, ctx: &egui::Context, allowed: bool) -> bool {
         for event in self.events.try_iter() {
             match event {
                 Event::Started if !self.dismissed => self.window = Some(Status::Updating),
@@ -74,8 +74,11 @@ impl StartupUpdate {
             }
         }
         let Some(status) = &self.window else {
-            return;
+            return false;
         };
+        if !allowed {
+            return true;
+        }
         let mut open = true;
         let mut dismiss = false;
         egui::Window::new("BP-Crash-Reporter update")
@@ -128,5 +131,44 @@ impl StartupUpdate {
             self.dismissed = true;
             self.window = None;
         }
+        true
+    }
+}
+
+#[cfg(test)]
+mod check_updates_tests {
+    use super::*;
+
+    #[test]
+    fn blocked_reporter_consumes_events_without_dismissing_pending_notice() {
+        let (tx, events) = mpsc::channel();
+        let mut update = StartupUpdate {
+            events,
+            window: None,
+            dismissed: false,
+        };
+        let ctx = egui::Context::default();
+        assert!(!update.show(&ctx, false));
+        assert!(tx.send(Event::Started).is_ok());
+        assert!(update.show(&ctx, false));
+        assert!(matches!(update.window, Some(Status::Updating)));
+        assert!(tx.send(Event::Finished(Ok(true))).is_ok());
+        assert!(update.show(&ctx, false));
+        assert!(matches!(update.window, Some(Status::Updated)));
+        assert!(!update.dismissed);
+    }
+
+    #[test]
+    fn dismissed_reporter_does_not_reopen_when_worker_finishes() {
+        let (tx, events) = mpsc::channel();
+        let mut update = StartupUpdate {
+            events,
+            window: None,
+            dismissed: true,
+        };
+        assert!(tx.send(Event::Started).is_ok());
+        assert!(tx.send(Event::Finished(Ok(true))).is_ok());
+        assert!(!update.show(&egui::Context::default(), false));
+        assert!(update.window.is_none());
     }
 }

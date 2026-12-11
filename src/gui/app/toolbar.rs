@@ -187,18 +187,6 @@ impl App {
                 {
                     self.settings_window = Some(WindowSettings::new(&self.state));
                 }
-                if let Some(available_update) = &self.update_state.available_update
-                    && ui
-                        .button(egui::RichText::new("\u{26A0}").color(ui.visuals().warn_fg_color))
-                        .on_hover_text(format!(
-                            "Update available: {}\n{}",
-                            available_update.tag_name, available_update.html_url
-                        ))
-                        .clicked()
-                {
-                    ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab(&available_update.html_url));
-                }
                 self.frame_toolbar_status(ui, false);
             });
             });

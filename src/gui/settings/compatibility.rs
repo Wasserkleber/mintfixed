@@ -33,6 +33,10 @@ pub(in crate::gui) fn check_startup(state: &State, ctx: &egui::Context) {
     }
 }
 
+pub(in crate::gui) fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(window_id()).unwrap_or(false))
+}
+
 pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
     let mut open = ctx.data(|data| data.get_temp::<bool>(window_id()).unwrap_or(false));
     if !open {

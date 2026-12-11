@@ -1,6 +1,11 @@
 // Main frame concern extracted from app/frame.rs; original statements and ordering preserved.
 use crate::gui::*;
 
+// A higher-priority window retains its state even if it is hidden for a frame.
+fn update_popup_blocked(recovery: bool, crash: bool, reporter: bool, install_busy: bool) -> bool {
+    recovery || crash || reporter || install_busy
+}
+
 impl App {
     /// Update Cache hands off to integration in frame_begin before the UI is drawn.
     pub(in crate::gui) fn install_operation_busy(&self) -> bool {
@@ -18,11 +23,8 @@ impl App {
         // begin draw
 
         if self.consolidation.is_none() {
-            self.show_update_window(ctx);
             self.show_provider_parameters(ctx);
         }
-        #[cfg(all(feature = "hook", target_os = "windows"))]
-        self.startup_crash_reporter_update.show(ctx);
         if !self.pak_fix_downloading() {
             self.show_profile_windows(ctx);
         }
@@ -67,16 +69,50 @@ impl App {
         if let Some(monitor) = &mut self.crash_monitor {
             monitor.poll(&mut self.recent_crash);
         }
-        if let Some(path) =
-            crash_notice::show(ctx, &mut self.recent_crash, self.consolidation.is_none())
+        // Preserve pending notifications while a higher-priority window is active.
+        let recovery_open = self.consolidation.is_some() || settings::compatibility::is_open(ctx);
+        let crash_open = self.recent_crash.is_some();
+        if !recovery_open && let Some(path) = crash_notice::show(ctx, &mut self.recent_crash, true)
         {
             self.main_tab = MainTab::CrashReporter;
             self.crash_history.select(&self.state, path);
         }
+        #[cfg(all(feature = "hook", target_os = "windows"))]
+        let reporter_open = self
+            .startup_crash_reporter_update
+            .show(ctx, !(recovery_open || crash_open));
+        #[cfg(not(all(feature = "hook", target_os = "windows")))]
+        let reporter_open = false;
+        let blocked = update_popup_blocked(
+            recovery_open,
+            crash_open,
+            reporter_open,
+            self.install_operation_busy(),
+        );
+        self.show_update_window(ctx, blocked);
         if self.consolidation.is_none() {
             self.show_bitfix_conflict(ctx);
             self.show_replacement_prompt(ctx);
         }
         self.poll_pak_fix_download(ctx);
+    }
+}
+
+#[cfg(test)]
+mod check_updates_tests {
+    use super::*;
+    #[test]
+    fn popup_priority_blocks_updates_for_each_higher_priority_operation() {
+        for flags in 0..16 {
+            assert_eq!(
+                update_popup_blocked(
+                    flags & 1 != 0,
+                    flags & 2 != 0,
+                    flags & 4 != 0,
+                    flags & 8 != 0
+                ),
+                flags != 0
+            );
+        }
     }
 }

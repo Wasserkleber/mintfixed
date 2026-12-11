@@ -229,15 +229,13 @@ impl App {
                             && self.lint_state.lint_rid.is_none()
                             && self.resolve_state.resolve_mod_rid.is_none()
                             && self.pending_group_files == 0
-                            && (self.update_state.self_update_rid.is_none()
-                                || self.update_state.original_exe_path.is_some())
                             && self.window_provider_parameters.as_ref().is_none_or(|window| window.check_rid.is_none());
                         ui.add_enabled_ui(!operation_busy, |ui| {
                             appdata_location_settings(
                                 ui,
                                 &self.state.dirs,
                                 restart_available,
-                                self.update_state.original_exe_path.as_deref(),
+                                None,
                             );
                         }).response.on_disabled_hover_text("Wait for the current operation to finish.");
                         ui.end_row();
@@ -434,6 +432,11 @@ impl App {
                             .changed()
                         {
                             config.save().unwrap();
+                        }
+                        ui.end_row();
+                        ui.label("Mintfixed updates:");
+                        if ui.button("Update settings and release status").clicked() {
+                            crate::gui::dialogs::update::request(ui.ctx());
                         }
                         ui.end_row();
                         ui.label("Installation history:");

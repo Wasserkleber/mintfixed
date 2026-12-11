@@ -67,13 +67,12 @@ use std::{
 };
 
 use eframe::egui::{Button, RichText};
-use eframe::epaint::{Pos2, Vec2};
+use eframe::epaint::Vec2;
 use eframe::{
     egui::{FontSelection, Layout, TextFormat, Ui},
     emath::{Align, Align2},
     epaint::{Color32, text::LayoutJob},
 };
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use mint_lib::error::ResultExt as _;
 use mint_lib::mod_info::{ModioTags, RequiredStatus};
 use strum::{EnumIter, IntoEnumIterator};
@@ -296,8 +295,6 @@ pub struct App {
     consolidation: Option<settings::consolidation::Consolidation>,
     modio_texture_handle: Option<egui::TextureHandle>,
     open_profiles: HashSet<String>,
-    cache: CommonMarkCache,
-    needs_restart: bool,
     pending_group_mod_removal: Option<PendingGroupModRemoval>,
     recent_crash: Option<crash_notice::RecentCrash>,
     #[cfg(all(feature = "hook", target_os = "windows"))]
@@ -434,6 +431,7 @@ impl App {
         });
         let (tx, rx) = mpsc::channel(10);
         let state = State::init_for_gui(dirs)?;
+        let update_preferences = dialogs::update::UpdatePreferences::load(&state);
         let consolidation = settings::consolidation::startup_recovery(&state, &cc.egui_ctx);
         let recent_crash = crash_notice::find_recent_unseen(&state);
         #[cfg(all(feature = "hook", target_os = "windows"))]
@@ -477,8 +475,6 @@ impl App {
             consolidation,
             modio_texture_handle: None,
             open_profiles: Default::default(),
-            cache: Default::default(),
-            needs_restart: false,
             pending_group_mod_removal: None,
             recent_crash,
             #[cfg(all(feature = "hook", target_os = "windows"))]
@@ -487,7 +483,10 @@ impl App {
             lint_state: Default::default(),
             install_state: Default::default(),
             search: Default::default(),
-            update_state: Default::default(),
+            update_state: UpdateUiState {
+                prefs: update_preferences,
+                ..Default::default()
+            },
             status_state: Default::default(),
             resolve_state: Default::default(),
         })
@@ -737,13 +736,6 @@ impl From<FetchProgress> for SpecFetchProgress {
             FetchProgress::Complete { .. } => Self::Complete,
         }
     }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum SelfUpdateProgress {
-    Pending,
-    Progress { progress: u64, size: u64 },
-    Complete,
 }
 
 #[cfg(test)]

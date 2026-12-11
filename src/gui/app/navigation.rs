@@ -201,6 +201,7 @@ fn navigation_header(
     active: &mut MainTab,
     enabled: bool,
     unread_crash: bool,
+    updates: Option<&crate::gui::UpdateUiState>,
 ) -> [egui::Rect; 6] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
@@ -287,6 +288,9 @@ fn navigation_header(
                     [mods, history, diagnostics, bitfix, crash_reporter, help]
                 })
                 .inner;
+            if let Some(updates) = updates {
+                crate::gui::dialogs::update::indicator(ui, updates, rects[5].right(), bounds);
+            }
             if unread_crash {
                 // The existing right padding reserves room for a dot. Neither a
                 // new crash nor acknowledgement changes tab widths or positions.
@@ -360,6 +364,7 @@ impl App {
             &mut self.main_tab,
             self.consolidation.is_none(),
             self.recent_crash.is_some(),
+            Some(&self.update_state),
         );
     }
 }
@@ -391,7 +396,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                rects = Some(navigation_header(ctx, active, enabled, false));
+                rects = Some(navigation_header(ctx, active, enabled, false, None));
             },
         );
         rects.unwrap()
@@ -563,6 +568,52 @@ mod tests {
     }
 
     #[test]
+    fn check_updates_indicator_preserves_navigation_geometry() {
+        use crate::gui::{UpdateUiState, message::ReleaseStatus};
+        let mut active = MainTab::Mods;
+        for width in [600.0, 900.0, 1300.0] {
+            let ctx = test_context();
+            let mut draw = |updates: Option<&UpdateUiState>| {
+                let mut rects = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 480.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        rects = Some(navigation_header(ctx, &mut active, true, false, updates));
+                    },
+                );
+                rects.unwrap()
+            };
+            let baseline = draw(None);
+            let state = UpdateUiState::default();
+            assert_eq!(baseline, draw(Some(&state)));
+            let state = UpdateUiState {
+                error: Some("offline".into()),
+                ..Default::default()
+            };
+            assert_eq!(baseline, draw(Some(&state)));
+            let state = UpdateUiState {
+                status: Some(ReleaseStatus {
+                    stable: Some(mint_lib::update::GitHubRelease {
+                        tag_name: "mintfixed_123.456.789".into(),
+                        prerelease: false,
+                        draft: false,
+                    }),
+                    stable_new: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            assert_eq!(baseline, draw(Some(&state)));
+        }
+    }
+
+    #[test]
     fn navigation_unread_crash_does_not_change_tab_geometry() {
         let ctx = test_context();
         let mut active = MainTab::Mods;
@@ -577,7 +628,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                after = Some(navigation_header(ctx, &mut active, true, true));
+                after = Some(navigation_header(ctx, &mut active, true, true, None));
             },
         );
         assert_eq!(before, after.unwrap());

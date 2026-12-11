@@ -13,23 +13,6 @@ impl App {
         }
         self.last_ui_frame_start = Some(Instant::now());
 
-        if self.needs_restart
-            && let Some(original_exe_path) = &self.update_state.original_exe_path
-        {
-            debug!("needs restart");
-            self.needs_restart = false;
-
-            match crate::appdata_location::request_restart(original_exe_path.clone()) {
-                Ok(()) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-                Err(error) => {
-                    self.status_state.last_action = Some(LastAction::failure(error.to_string()));
-                }
-            }
-        }
-
         // do some init things that depend on ctx so cannot be done earlier
         if !self.has_run_init {
             self.has_run_init = true;
@@ -38,7 +21,11 @@ impl App {
             ctx.memory_mut(|m| m.options.theme_preference = theme);
 
             settings::compatibility::check_startup(&self.state, ctx);
-            message::CheckUpdates::send(self, ctx);
+            if self.update_state.prefs.auto_check {
+                message::CheckUpdates::send(self, ctx);
+            } else {
+                self.update_state.startup_checked = true;
+            }
         }
 
         // message handling

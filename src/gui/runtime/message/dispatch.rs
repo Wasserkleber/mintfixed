@@ -1,7 +1,4 @@
-use super::{
-    CheckUpdates, FetchModProgress, FetchSelfUpdateProgress, Integrate, LintMods, ResolveMods,
-    SelfUpdate, UpdateCache,
-};
+use super::{CheckUpdates, FetchModProgress, Integrate, LintMods, ResolveMods, UpdateCache};
 use crate::gui::{App, LastAction, request_counter::RequestID};
 use crate::providers::ModSpecification;
 use tokio::task::JoinHandle;
@@ -44,8 +41,6 @@ pub enum Message {
     UpdateCache(UpdateCache),
     CheckUpdates(CheckUpdates),
     LintMods(Box<LintMods>),
-    SelfUpdate(SelfUpdate),
-    FetchSelfUpdateProgress(FetchSelfUpdateProgress),
 }
 
 impl Message {
@@ -108,8 +103,6 @@ impl Message {
             Self::UpdateCache(msg) => msg.receive(app),
             Self::CheckUpdates(msg) => msg.receive(app),
             Self::LintMods(msg) => msg.receive(app),
-            Self::SelfUpdate(msg) => msg.receive(app),
-            Self::FetchSelfUpdateProgress(msg) => msg.receive(app),
         }
     }
 }

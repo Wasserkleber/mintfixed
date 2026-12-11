@@ -3,11 +3,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
-use mint_lib::update::GitHubRelease;
-
 use crate::gui::{
-    LastAction, PendingReplacementAddition, SelfUpdateProgress, SpecFetchProgress,
-    WindowLintReport, WindowLintsToggle,
+    LastAction, PendingReplacementAddition, SpecFetchProgress, WindowLintReport, WindowLintsToggle,
     lint::{self, LintOptions},
     message::{self, MessageHandle},
     request_counter::RequestID,
@@ -93,10 +90,13 @@ pub(in crate::gui) struct SearchUiState {
 #[derive(Default)]
 pub(in crate::gui) struct UpdateUiState {
     pub(in crate::gui) check_updates_rid: Option<MessageHandle<()>>,
-    pub(in crate::gui) available_update: Option<GitHubRelease>,
-    pub(in crate::gui) show_update_time: Option<SystemTime>,
-    pub(in crate::gui) self_update_rid: Option<MessageHandle<SelfUpdateProgress>>,
-    pub(in crate::gui) original_exe_path: Option<PathBuf>,
+    pub(in crate::gui) status: Option<message::ReleaseStatus>,
+    pub(in crate::gui) error: Option<String>,
+    pub(in crate::gui) last_checked: Option<SystemTime>,
+    pub(in crate::gui) prefs: crate::gui::dialogs::update::UpdatePreferences,
+    pub(in crate::gui) startup_checked: bool,
+    pub(in crate::gui) pending_popup: bool,
+    pub(in crate::gui) window_open: bool,
 }
 
 #[derive(Default)]
@@ -186,7 +186,8 @@ mod tests {
 
         let update = UpdateUiState::default();
         assert!(update.check_updates_rid.is_none());
-        assert!(update.self_update_rid.is_none());
+        assert!(!update.window_open);
+        assert!(!update.pending_popup);
 
         let resolve = ResolveUiState::default();
         assert!(resolve.resolve_mod.is_empty());
