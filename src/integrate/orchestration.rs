@@ -29,6 +29,8 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         installed: 0,
         skipped,
         diagnostics_errors: Vec::new(),
+        bitfix_active: false,
+        crash_reporter_installed: false,
         asset_conflicts: None,
     };
     // Defense in depth for callers that supply already-resolved mod inputs.
@@ -146,6 +148,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         crate::bitfix::disable(&installation)?;
         false
     };
+    report.bitfix_active = bitfix_active;
 
     #[cfg(feature = "hook")]
     {
@@ -771,18 +774,21 @@ fn finish_install(
         verified,
     } = attribution;
     #[cfg(feature = "hook")]
-    if let Err(err) = crate::crash_reporter::install(
+    match crate::crash_reporter::install(
         &installation.binaries_directory(),
         &installation.installation_type,
         bundled_crash_reporter,
     ) {
-        // Keep the PAK usable, but do not certify a partial installation.
-        report
-            .diagnostics_errors
-            .push(format!("BP-Crash-Reporter: {err:#}"));
-        warn!(
-            "BP-Crash-Reporter installation failed (mods installed, enhanced logging unavailable): {err:#}"
-        );
+        Ok(()) => report.crash_reporter_installed = bundled_crash_reporter,
+        Err(err) => {
+            // Keep the PAK usable, but do not certify a partial installation.
+            report
+                .diagnostics_errors
+                .push(format!("BP-Crash-Reporter: {err:#}"));
+            warn!(
+                "BP-Crash-Reporter installation failed (mods installed, enhanced logging unavailable): {err:#}"
+            );
+        }
     }
 
     // Log only after the complete output pak has been written successfully.

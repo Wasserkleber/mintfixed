@@ -502,6 +502,8 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
         installed: 1,
         skipped: selected.skipped,
         diagnostics_errors: Vec::new(),
+        bitfix_active: false,
+        crash_reporter_installed: false,
         asset_conflicts: Some(0),
     };
     assert_eq!(report.summary(), "Installed 1 mod. Skipped 2 duplicates.");

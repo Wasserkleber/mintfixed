@@ -4,6 +4,8 @@ pub(crate) struct InstallReport {
     pub installed: usize,
     pub skipped: Vec<SkippedMod>,
     pub diagnostics_errors: Vec<String>,
+    pub bitfix_active: bool,
+    pub crash_reporter_installed: bool,
     /// Number of distinct package/file conflicts per winner/loser pair; None on PAK reuse.
     pub asset_conflicts: Option<usize>,
 }
@@ -45,6 +47,12 @@ impl InstallReport {
             Some(count) => summary.push_str(&format!(" {count} asset conflicts resolved.")),
             None => summary.push_str(" Asset conflicts not rescanned."),
         }
+        match (self.bitfix_active, self.crash_reporter_installed) {
+            (true, true) => summary.push_str(" Installed Bitfix and BP-Crash-Reporter."),
+            (true, false) => summary.push_str(" Installed Bitfix."),
+            (false, true) => summary.push_str(" Installed BP-Crash-Reporter."),
+            (false, false) => {}
+        }
         summary
     }
 
@@ -79,6 +87,28 @@ impl InstallReport {
 #[cfg(test)]
 mod tests {
     use super::InstallReport;
+
+    #[test]
+    fn summary_includes_only_successful_components() {
+        let mut report = InstallReport {
+            installed: 186,
+            asset_conflicts: Some(228),
+            ..Default::default()
+        };
+        let base = "Installed 186 mods. Skipped 0 duplicates. 228 asset conflicts resolved.";
+        for (bitfix, reporter, suffix) in [
+            (false, false, ""),
+            (true, false, " Installed Bitfix."),
+            (false, true, " Installed BP-Crash-Reporter."),
+            (true, true, " Installed Bitfix and BP-Crash-Reporter."),
+        ] {
+            report.bitfix_active = bitfix;
+            report.crash_reporter_installed = reporter;
+            let expected = format!("{base}{suffix}");
+            assert_eq!(report.summary(), expected);
+            assert_eq!(report.details().lines().next(), Some(expected.as_str()));
+        }
+    }
 
     #[test]
     fn asset_conflict_summary_distinguishes_zero_and_unscanned() {
