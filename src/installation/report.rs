@@ -8,6 +8,23 @@ pub(crate) struct InstallReport {
     pub crash_reporter_installed: bool,
     /// Number of distinct package/file conflicts per winner/loser pair; None on PAK reuse.
     pub asset_conflicts: Option<usize>,
+    /// Structured groups from this integration only; empty on PAK reuse.
+    pub asset_conflict_groups: Vec<AssetConflictGroup>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AssetConflictGroup {
+    pub winner: String,
+    pub winner_order: usize,
+    pub skipped: String,
+    pub skipped_order: usize,
+    pub items: Vec<AssetConflictItem>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AssetConflictItem {
+    pub label: String,
+    pub paths: Vec<String>,
 }
 
 pub(crate) const REMOVAL_REASON: &str = "known broken mod (removal rule)";

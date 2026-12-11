@@ -148,61 +148,70 @@ impl App {
             ctx.request_repaint();
         }
         if let Some(target) = show {
-            let previous = self.state.mod_data.active_profile.clone();
-            self.state.mod_data.active_profile = target.profile.clone();
-            if let Err(error) = self.state.mod_data.save() {
-                self.state.mod_data.active_profile = previous;
-                self.status_state.status_details =
-                    Some(format!("Could not save profile selection: {error}"));
-                self.status_state.status_locations.clear();
-                self.status_state.live_unavailable_details = false;
-                return;
-            }
-            self.edit_history
-                .reset(&self.state.mod_data, self.state.mod_data.revision());
-            // Use the normal search highlighting, while retaining the exact-ID
-            // scroll target so duplicate names cannot redirect navigation.
-            let member =
-                if let Some(group) = &target.group {
-                    self.state.mod_data.groups.get(group).and_then(|group| {
-                        group.mods.iter().find(|member| member.id == target.mod_id)
-                    })
-                } else {
-                    self.state
-                        .mod_data
-                        .profiles
-                        .get(&target.profile)
-                        .and_then(|profile| {
-                            profile.mods.iter().find_map(|entry| match entry {
-                                ModOrGroup::Individual(member) if member.id == target.mod_id => {
-                                    Some(member)
-                                }
-                                _ => None,
-                            })
-                        })
-                };
-            self.search.search_string = member
-                .map(|member| {
-                    self.state
-                        .store
-                        .get_mod_info(&member.spec)
-                        .map(|info| info.name)
-                        .unwrap_or_else(|| member.spec.url.clone())
-                })
-                .unwrap_or_default();
-            self.search.scroll_to_match = false;
-            if let Some(group) = &target.group {
-                self.groups_to_open
-                    .insert((target.profile.clone(), group.clone()));
-            }
-            // A diagnostic link must reveal its target in the mod list.
-            self.main_tab = MainTab::Mods;
-            self.status_state.show_mod_target = Some(target);
-            self.status_state.status_details = None;
+            self.navigate_to_diagnostic_mod(ctx, target);
+        }
+    }
+
+    pub(in crate::gui) fn navigate_to_diagnostic_mod(
+        &mut self,
+        ctx: &egui::Context,
+        target: unavailable_mods::ResolvedTarget,
+    ) {
+        let previous = self.state.mod_data.active_profile.clone();
+        self.state.mod_data.active_profile = target.profile.clone();
+        if let Err(error) = self.state.mod_data.save() {
+            self.state.mod_data.active_profile = previous;
+            self.status_state.status_details =
+                Some(format!("Could not save profile selection: {error}"));
             self.status_state.status_locations.clear();
             self.status_state.live_unavailable_details = false;
-            ctx.request_repaint();
+            return;
         }
+        self.edit_history
+            .reset(&self.state.mod_data, self.state.mod_data.revision());
+        // Use the normal search highlighting, while retaining the exact-ID
+        // scroll target so duplicate names cannot redirect navigation.
+        let member = if let Some(group) = &target.group {
+            self.state
+                .mod_data
+                .groups
+                .get(group)
+                .and_then(|group| group.mods.iter().find(|member| member.id == target.mod_id))
+        } else {
+            self.state
+                .mod_data
+                .profiles
+                .get(&target.profile)
+                .and_then(|profile| {
+                    profile.mods.iter().find_map(|entry| match entry {
+                        ModOrGroup::Individual(member) if member.id == target.mod_id => {
+                            Some(member)
+                        }
+                        _ => None,
+                    })
+                })
+        };
+        self.search.search_string = member
+            .map(|member| {
+                self.state
+                    .store
+                    .get_mod_info(&member.spec)
+                    .map(|info| info.name)
+                    .unwrap_or_else(|| member.spec.url.clone())
+            })
+            .unwrap_or_default();
+        self.search.scroll_to_match = false;
+        if let Some(group) = &target.group {
+            self.groups_to_open
+                .insert((target.profile.clone(), group.clone()));
+        }
+        // A diagnostic link must reveal its target in the mod list.
+        self.main_tab = MainTab::Mods;
+        self.status_state.show_mod_target = Some(target);
+        self.status_state.status_details = None;
+        self.status_state.status_locations.clear();
+        self.status_state.live_unavailable_details = false;
+        ctx.request_repaint();
     }
 }
 
@@ -255,7 +264,8 @@ impl App {
                 )
                 .on_hover_text(hint);
             if icon.clicked() || label.clicked() {
-                self.open_unavailable_overview();
+                self.open_diagnostics(crate::gui::diagnostics::Section::Overview);
+                self.diagnostics.focus_unavailable = true;
                 ui.ctx().request_repaint();
             }
         });

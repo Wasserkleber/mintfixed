@@ -1,4 +1,4 @@
-//! Top-level navigation. Diagnostics is reserved for later migration.
+//! Top-level navigation shared by all four pages.
 use crate::gui::App;
 use eframe::egui;
 
@@ -325,10 +325,6 @@ impl App {
             self.consolidation.is_none(),
             self.recent_crash.is_some(),
         );
-    }
-
-    pub(in crate::gui) fn frame_diagnostics_placeholder(&self, ctx: &egui::Context) {
-        Self::navigation_page_panel(ctx).show(ctx, |_ui| {});
     }
 }
 

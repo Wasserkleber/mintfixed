@@ -75,28 +75,20 @@ impl HistoryWindow {
         }
     }
 
-    pub(in crate::gui) fn show(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {
+    pub(in crate::gui) fn close_page(&mut self) {
+        self.open = false;
+        self.pending = None;
+    }
+
+    pub(in crate::gui) fn show_page(&mut self, ui: &mut egui::Ui, state: &mut State, busy: bool) {
         if !self.open {
-            self.pending = None;
-            return;
+            self.open(&state.dirs.data_dir);
         }
-        self.poll_refresh(ctx);
-        let mut open = self.open;
+        let ctx = ui.ctx().clone();
+        self.poll_refresh(&ctx);
         let mut requested = None;
-        // A new ID resets the undersized window saved by earlier versions.
-        // Keep the content within the current viewport, including small displays.
-        let screen = ctx.screen_rect();
-        let width = (screen.width() - 48.0).max(120.0);
-        let height = (screen.height() - 64.0).max(100.0);
-        let list_height = (height - 150.0).clamp(64.0, 620.0);
-        egui::Window::new("Installation history")
-            .id(egui::Id::new("mintfixed-installation-history-layout-v3"))
-            .open(&mut open)
-            .default_size(egui::vec2(width.min(640.0), height.min(380.0)))
-            .min_size(egui::vec2(width.min(400.0), height.min(200.0)))
-            .max_size(egui::vec2(width, height))
-            .resizable(true)
-            .show(ctx, |ui| {
+        let list_height = ui.available_height().max(64.0);
+        ui.scope(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // Leave room for the filters and actions; wrap only on narrow windows.
@@ -127,7 +119,7 @@ impl HistoryWindow {
                         ui.label("Only changes between verified installations are recorded.");
                         ui.label("Revert changes the configuration only. Install mods to apply it to DRG.");
                         ui.label("Open the original profile for profile-specific reversions. Later conflicting edits are checked before saving.");
-                        ui.label("Older records and changes without safe restoration data are read-only. Use Settings for the global Bitfix switch.");
+                        ui.label("Older records and changes without safe restoration data are read-only. Use the Bitfix tab for the global Bitfix switch.");
                         ui.label("Group attachments can be reversed if the shared group is unchanged. Shared-group deletions and membership changes are read-only. Expand group entries to inspect their recorded members.");
                         ui.label("Previous local file contents are not backed up.");
                     });
@@ -261,15 +253,10 @@ impl HistoryWindow {
                         }
                     });
             });
-        self.open = open;
-        if !open {
-            self.pending = None;
-            return;
-        }
         if let Some(action) = requested {
             self.pending = Some(action);
         }
-        self.confirm_pending(ctx, state, busy);
+        self.confirm_pending(&ctx, state, busy);
     }
 }
 

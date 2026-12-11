@@ -16,8 +16,8 @@ impl App {
     }
 
     pub(in crate::gui) fn show_lints_toggle(&mut self, ctx: &egui::Context) {
-        let available_mods = self.enabled_lint_specs();
-        if let Some(_lints_toggle) = &self.lint_state.lints_toggle_window {
+        if self.lint_state.lints_toggle_window.is_some() {
+            let available_mods = self.enabled_lint_specs();
             let mut open = true;
 
             egui::Window::new("Lint mods")
@@ -30,7 +30,7 @@ impl App {
                         self.show_lint_checks(ui);
                     });
 
-                    self.show_lint_actions(ui, ctx, &available_mods);
+                    self.show_lint_actions(ui, ctx, &available_mods, false);
                 });
 
             if !open {
@@ -39,14 +39,56 @@ impl App {
         }
     }
 
+    pub(in crate::gui) fn show_diagnostics_lint(&mut self, ui: &mut egui::Ui) {
+        let available_mods = self.enabled_lint_specs();
+        let ctx = ui.ctx().clone();
+        let busy = self.diagnostics_busy();
+        egui::ScrollArea::vertical()
+            .id_salt("diagnostics-lint")
+            .show(ui, |ui| {
+                let fill = crate::gui::widget_style::blend(
+                    ui.visuals().panel_fill,
+                    ui.visuals().text_color(),
+                    10,
+                );
+                egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(4_u8)
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add_enabled_ui(!busy, |ui| {
+                            self.show_lint_scope(ui, &available_mods);
+                            egui::CollapsingHeader::new("Configure lint checks")
+                                .id_salt("diagnostics-lint-checks")
+                                .show(ui, |ui| {
+                                    self.show_lint_checks(ui);
+                                });
+                        });
+                        self.show_lint_actions(ui, &ctx, &available_mods, true);
+                    });
+                if let Some(run) = &self.lint_state.lint_run {
+                    ui.weak(format!(
+                        "Last requested scan: {} · {} · {} mods",
+                        run.profile,
+                        run.scope.label(),
+                        run.mods.len()
+                    ));
+                    ui.weak("Results are a snapshot of that scan, not live findings.");
+                }
+                self.render_diagnostics_lint_report(ui);
+            });
+    }
+
     fn show_lint_actions(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         available_mods: &[ModSpecification],
+        embedded: bool,
     ) {
         ui.horizontal(|ui| {
-            if ui.button("Cancel").clicked() {
+            if !embedded && ui.button("Cancel").clicked() {
                 self.lint_state.lints_toggle_window = None;
             }
 
@@ -56,16 +98,31 @@ impl App {
                 &self.lint_state.lint_selected_mods,
                 self.lint_state.lint_focus.as_ref(),
             );
-            let can_run = !self.pak_fix_downloading()
+            let options = &self.lint_state.lint_options;
+            let any_checks = options.archive_with_multiple_paks
+                || options.archive_with_only_non_pak_files
+                || options.asset_register_bin
+                || options.conflicting
+                || options.empty_archive
+                || options.outdated_pak_version
+                || options.shader_files
+                || options.non_asset_files
+                || options.split_asset_pairs
+                || (options.unmodified_game_assets && self.state.config.drg_pak_path.is_some());
+            let can_run = any_checks
+                && !self.diagnostics_busy()
                 && self.update_state.check_updates_rid.is_none()
                 && self.install_state.integrate_rid.is_none()
                 && self.lint_state.lint_rid.is_none()
                 && valid_scope.is_ok();
+            if !any_checks {
+                ui.small("Select at least one available check.");
+            }
             if let Err(reason) = &valid_scope {
                 ui.small(*reason);
             }
             if ui
-                .add_enabled(can_run, egui::Button::new("Generate report"))
+                .add_enabled(can_run, crate::gui::mint_text_button("Generate report"))
                 .clicked()
             {
                 let lint_options = BTreeMap::from([
@@ -107,7 +164,8 @@ impl App {
                     ),
                     (
                         LintId::UNMODIFIED_GAME_ASSETS,
-                        self.lint_state.lint_options.unmodified_game_assets,
+                        self.lint_state.lint_options.unmodified_game_assets
+                            && self.state.config.drg_pak_path.is_some(),
                     ),
                 ]);
 
@@ -139,7 +197,11 @@ impl App {
                 ));
                 self.status_state.problematic_mod_id = None;
                 self.lint_state.lints_toggle_window = None;
-                self.lint_state.lint_report_window = Some(WindowLintReport);
+                self.lint_state.lint_report_window = if embedded {
+                    None
+                } else {
+                    Some(WindowLintReport)
+                };
             }
         });
     }

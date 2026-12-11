@@ -16,6 +16,8 @@ impl App {
             ctx.data_mut(|data| data.remove::<bool>(launch_dialog_id));
             if self.main_tab == MainTab::Bitfix {
                 self.frame_bitfix_toolbar(ctx, pending_installation);
+            } else if self.main_tab == MainTab::Diagnostics {
+                self.frame_diagnostics_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::CrashReporter {
                 self.frame_crash_reporter_toolbar(ctx, pending_installation);
             }
@@ -180,24 +182,6 @@ impl App {
                 );
                 self.show_pak_fix_download_progress(ui);
                 self.frame_install_cancel_controls(ui);
-                if ui
-                    .add(crate::gui::mint_text_button("Lint mods"))
-                    .on_hover_text("Lint mods in the current profile")
-                    .clicked()
-                {
-                    let mods = self.enabled_lint_specs();
-                    self.lint_state.lint_selected_mods = mods.iter().cloned().collect();
-                    self.lint_state.lint_focus = mods.first().cloned();
-                    self.lint_state.lint_filter.clear();
-                    self.lint_state.lints_toggle_window = Some(WindowLintsToggle);
-                }
-                if ui
-                    .add(crate::gui::mint_text_button("History"))
-                    .on_hover_text("View mod installation history")
-                    .clicked()
-                {
-                    self.installation_history.open(&self.state.dirs.data_dir);
-                }
                 let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))
                     .fit_to_exact_size(egui::vec2(14.0, 14.0))
                     .tint(ui.visuals().text_color());

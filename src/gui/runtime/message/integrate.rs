@@ -78,6 +78,7 @@ impl Integrate {
                             report.summary()
                         ))
                     };
+                    app.diagnostics.record_install(&report, complete);
                     action.details = Some(report.details());
                     app.status_state.last_action = Some(action);
                 }

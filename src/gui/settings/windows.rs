@@ -288,23 +288,6 @@ impl App {
                             .as_deref()
                             .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
 
-                        ui.label("Logs & diagnostics:");
-                        let logs_button = ui.add(crate::gui::mint_text_button("Open diagnostics"));
-                        let logs_popup_id = ui.make_persistent_id("settings_logs_popup");
-                        if logs_button.clicked() {
-                            ui.memory_mut(|memory| memory.toggle_popup(logs_popup_id));
-                        }
-                        egui::popup::popup_below_widget(
-                            ui,
-                            logs_popup_id,
-                            &logs_button,
-                            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
-                            |ui| {
-                                logs_diagnostics_grid(ui, &self.state);
-                            },
-                        );
-                        ui.end_row();
-
                         ui.label("Directories:");
                         let directories_button = ui.add(crate::gui::mint_text_button("Open directories"));
                         let directories_popup_id = ui.make_persistent_id("settings_directories_popup");
@@ -442,7 +425,7 @@ impl App {
                         let previous = config.installation_history_enabled;
                         if ui
                             .add(toggle_switch(&mut config.installation_history_enabled))
-                            .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Open History to inspect or revert supported changes, then Install mods to apply. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
+                            .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Open Diagnostics → Installation history to inspect or revert supported changes, then Install mods to apply. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
                             .changed()
                             && let Err(error) = config.save()
                         {
@@ -552,32 +535,25 @@ fn logs_diagnostics_id() -> egui::Id {
 pub(in crate::gui) fn request_logs_diagnostics(ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(logs_diagnostics_id(), true));
     ctx.request_repaint();
+    ctx.request_repaint();
 }
 
 impl App {
-    pub(in crate::gui) fn show_logs_diagnostics(&self, ctx: &egui::Context) {
-        let mut open = ctx.data(|data| {
-            data.get_temp::<bool>(logs_diagnostics_id())
-                .unwrap_or(false)
+    pub(in crate::gui) fn route_logs_diagnostics(&mut self, ctx: &egui::Context) {
+        let requested = ctx.data_mut(|data| {
+            let open = data
+                .get_temp::<bool>(logs_diagnostics_id())
+                .unwrap_or(false);
+            data.remove::<bool>(logs_diagnostics_id());
+            open
         });
-        if !open {
-            return;
+        if requested && self.consolidation.is_none() {
+            self.open_diagnostics(crate::gui::diagnostics::Section::Logs);
         }
-        egui::Window::new("Logs & diagnostics")
-            .id(egui::Id::new("mintfixed_logs_diagnostics_window"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height((ctx.screen_rect().height() - 100.0).max(60.0))
-                    .show(ui, |ui| logs_diagnostics_grid(ui, &self.state));
-            });
-        ctx.data_mut(|data| data.insert_temp(logs_diagnostics_id(), open));
     }
 }
 
-fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
+pub(in crate::gui) fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
     let config_dir = &state.dirs.config_dir;
     let cache_dir = &state.dirs.cache_dir;
     let data_dir = &state.dirs.data_dir;
@@ -586,8 +562,9 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
         .drg_pak_path
         .as_deref()
         .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
-    egui::Grid::new("settings_log_shortcuts_grid")
+    egui::Grid::new("diagnostics_log_shortcuts_grid")
         .num_columns(2)
+        .striped(true)
         .show(ui, |ui| {
             path_menu_entry(ui, "mint.log", &data_dir.join("mint.log"), false);
             path_menu_entry(

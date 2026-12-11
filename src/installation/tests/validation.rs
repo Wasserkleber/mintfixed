@@ -505,6 +505,7 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
         bitfix_active: false,
         crash_reporter_installed: false,
         asset_conflicts: Some(0),
+        asset_conflict_groups: Vec::new(),
     };
     assert_eq!(report.summary(), "Installed 1 mod. Skipped 2 duplicates.");
     assert!(report.details().contains("Speedometer"));

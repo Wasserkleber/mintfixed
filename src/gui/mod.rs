@@ -6,6 +6,7 @@ use mod_list::group_header;
 use mod_list::mod_list_style;
 use mod_list::mod_tags;
 mod bitfix;
+mod diagnostics;
 use bitfix::bitfix_menu;
 mod profiles;
 mod settings;
@@ -269,6 +270,7 @@ struct PendingReplacementAddition {
 
 pub struct App {
     main_tab: MainTab,
+    diagnostics: diagnostics::DiagnosticsState,
     #[cfg(windows)]
     title_bar_icon: title_bar_icon::TitleBarIcon,
     crash_history: crash_history::CrashHistory,
@@ -451,6 +453,7 @@ impl App {
             #[cfg(windows)]
             title_bar_icon: Default::default(),
             main_tab: MainTab::default(),
+            diagnostics: diagnostics::DiagnosticsState::default(),
             crash_history: crash_history::CrashHistory::default(),
             installation_history: Default::default(),
             bitfix_menu: bitfix_menu::BitfixMenu::default(),

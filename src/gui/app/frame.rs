@@ -11,7 +11,11 @@ impl eframe::App for App {
         self.frame_begin(ctx);
         self.refresh_unavailable_overview();
         self.frame_overlays(ctx);
+        self.route_logs_diagnostics(ctx);
         self.frame_navigation(ctx);
+        if self.main_tab != MainTab::Diagnostics {
+            self.installation_history.close_page();
+        }
         if self.main_tab != MainTab::Bitfix {
             self.reset_bitfix_page();
         }
@@ -19,12 +23,11 @@ impl eframe::App for App {
         self.frame_status_details(ctx);
         match self.main_tab {
             MainTab::Mods => self.frame_main_panel(ctx),
-            MainTab::Diagnostics => self.frame_diagnostics_placeholder(ctx),
+            MainTab::Diagnostics => self.frame_diagnostics_page(ctx),
             MainTab::Bitfix => self.frame_bitfix_page(ctx),
             MainTab::CrashReporter => self.frame_crash_reporter_page(ctx),
         }
         super::help_window::show(ctx);
-        self.show_logs_diagnostics(ctx);
         if !self.pak_fix_downloading() && self.consolidation.is_none() {
             self.show_group_mod_removal_confirmation(ctx);
         }

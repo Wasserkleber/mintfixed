@@ -32,6 +32,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         bitfix_active: false,
         crash_reporter_installed: false,
         asset_conflicts: None,
+        asset_conflict_groups: Vec::new(),
     };
     // Defense in depth for callers that supply already-resolved mod inputs.
     // Keep source locations aligned with the filtered inputs.
@@ -561,6 +562,8 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         );
     }
     report.asset_conflicts = Some(asset_conflicts.count());
+    report.asset_conflict_groups =
+        asset_conflicts.report_groups(|index| paks[index].info.name.to_string());
 
     info!(
         "asset registry: {kept_rows} mod package(s) keep the rows, tags included, of their mod's AssetRegistry.bin"

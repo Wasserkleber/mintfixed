@@ -52,6 +52,42 @@ impl AssetConflicts {
         self.groups.iter()
     }
 
+    pub(super) fn report_groups(
+        &self,
+        name: impl Fn(usize) -> String,
+    ) -> Vec<crate::installation::report::AssetConflictGroup> {
+        use crate::installation::report::{AssetConflictGroup, AssetConflictItem};
+        self.groups()
+            .map(|(&(winner, loser), group)| AssetConflictGroup {
+                winner: name(winner),
+                winner_order: winner + 1,
+                skipped: name(loser),
+                skipped_order: loser + 1,
+                items: group
+                    .iter()
+                    .map(|(key, paths)| AssetConflictItem {
+                        label: match key {
+                            AssetKey::Package(path) => format!("Package: {path}"),
+                            AssetKey::File(path) => format!("File: {path}"),
+                        },
+                        paths: paths
+                            .iter()
+                            .map(|(path, rule)| {
+                                format!(
+                                    "{path} — {}",
+                                    match rule {
+                                        ConflictRule::FirstWins => "first wins",
+                                        ConflictRule::LastWins => "last wins",
+                                    }
+                                )
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     pub(super) fn count(&self) -> usize {
         self.groups.values().map(BTreeMap::len).sum()
     }
@@ -60,6 +96,35 @@ impl AssetConflicts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_conflicts_diagnostics_groups_preserve_pairs_and_rules() {
+        let mut conflicts = AssetConflicts::default();
+        conflicts.record(0, 1, "FSD/A.uasset", ConflictRule::FirstWins);
+        conflicts.record(0, 1, "FSD/A.uexp", ConflictRule::LastWins);
+        conflicts.record(0, 2, "FSD/A.uasset", ConflictRule::FirstWins);
+        let groups = conflicts.report_groups(|_| "Same name".to_owned());
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups.iter().map(|group| group.items.len()).sum::<usize>(),
+            conflicts.count()
+        );
+        assert_eq!((groups[0].winner_order, groups[0].skipped_order), (1, 2));
+        assert_eq!((groups[1].winner_order, groups[1].skipped_order), (1, 3));
+        assert_eq!(groups[0].items[0].paths.len(), 2);
+        assert!(
+            groups[0].items[0]
+                .paths
+                .iter()
+                .any(|path| path.ends_with("first wins"))
+        );
+        assert!(
+            groups[0].items[0]
+                .paths
+                .iter()
+                .any(|path| path.ends_with("last wins"))
+        );
+    }
 
     #[test]
     fn asset_conflicts_group_case_insensitive_package_sidecars() {
