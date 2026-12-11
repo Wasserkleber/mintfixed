@@ -214,11 +214,7 @@ impl PakFixScan {
                 .await
                 .map_err(|err| format!("PAK identity scan failed: {err}"));
             let _ = tx
-                .send(message::Message::PakFixScan(Self {
-                    rid,
-                    key,
-                    result,
-                }))
+                .send(message::Message::PakFixScan(Self { rid, key, result }))
                 .await;
             ctx.request_repaint();
         });

@@ -1045,7 +1045,11 @@ impl App {
                 let text = egui::RichText::new("PAK check failed (click to retry)")
                     .color(ui.visuals().warn_fg_color);
                 if ui
-                    .add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+                    .add(
+                        egui::Label::new(text)
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
                     .on_hover_text(error)
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
