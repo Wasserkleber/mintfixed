@@ -79,3 +79,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p mint_lib --test build_version --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test the native mod loader
+        run: cargo test -p hook --locked

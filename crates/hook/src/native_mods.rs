@@ -6,16 +6,19 @@
 //! (`native/mint_native_mod.h`, which must stay in step with the struct below).
 //!
 //! Every native mod is arbitrary code with the player's full rights. This loader only makes sure a
-//! DLL is the one the player trusted and implements the API; it cannot make it safe.
+//! DLL is the one the player trusted and implements the API; it cannot make it safe. The manifest
+//! is parsed by `mint_lib::native_manifest`, the integrator's own rule: a manifest that does not
+//! parse whole loads nothing.
 use std::{
     ffi::{CStr, CString, c_char},
     io::Read,
     os::windows::fs::OpenOptionsExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
 
 use anyhow::{Context, Result, bail};
+use mint_lib::native_manifest::{self as manifest, DIR, MANIFEST, PREFIX, STATUS};
 use sha2::{Digest, Sha256};
 use tracing::{debug, error, info, warn};
 use windows::{
@@ -27,11 +30,6 @@ use windows::{
 };
 
 pub const API_VERSION: u32 = 1;
-const DIR: &str = "mint_native";
-const MANIFEST: &str = "mint_installed.txt";
-/// Integration installs each DLL as `mintmod_<name>.dll` so it can never take the name of a
-/// system or engine module. Must match `PREFIX` in the integrator's `src/native_mods.rs`.
-const PREFIX: &str = "mintmod_";
 
 /// Mirrors `MintApi` in `native/mint_native_mod.h`. Append only, forever: a built mod reads
 /// fields by offset. Only what the loader alone can provide belongs here; engine access lives in
@@ -67,32 +65,43 @@ fn manifest_dir() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join(DIR))
 }
 
-/// Load every DLL in the manifest. Runs in the `WinMain` detour: on the main thread, outside the
-/// loader lock, before the engine starts. A failing mod is logged and skipped; it never stops the
-/// game from starting.
+/// Load every DLL in the manifest and record each outcome in `mint_load_status.txt` for MINT's
+/// Native Mods page. Runs in the `WinMain` detour: on the main thread, outside the loader lock,
+/// before the engine starts. A DLL that fails a check is logged and skipped, but each DLL's own
+/// `DllMain` runs as soon as it is mapped, before its API version can be asked: a native mod can
+/// still crash or hang the game's start.
 pub fn load_all() {
     let Some(dir) = manifest_dir() else { return };
-    let manifest = match std::fs::read_to_string(dir.join(MANIFEST)) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => {
-            error!(
-                "native mods: cannot read {}: {e}",
-                dir.join(MANIFEST).display()
-            );
-            return;
+    let rows = load_dir(&dir);
+    if dir.is_dir() {
+        let text: String = rows
+            .iter()
+            .map(|(name, sha, outcome)| format!("{name}\t{sha}\t{outcome}\n"))
+            .collect();
+        if let Err(e) = std::fs::write(dir.join(STATUS), text) {
+            warn!("native mods: cannot write {STATUS}: {e}");
         }
+    }
+}
+
+/// `(installed name, sha256, outcome)` per DLL; one `*` row when the manifest itself is refused.
+fn load_dir(dir: &Path) -> Vec<(String, String, String)> {
+    let refuse = |why: String| {
+        error!("native mods: NONE loaded: {why}");
+        crate::startup_checkpoint(&format!("Native mods: none loaded: {why}"));
+        vec![("*".to_string(), String::new(), format!("not loaded: {why}"))]
     };
-    // `sha256 \t installed name \t source path`; the source is only for the integrator.
-    let entries: Vec<_> = manifest
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(3, '\t');
-            Some((fields.next()?, fields.next()?))
-        })
-        .collect();
+    let text = match std::fs::read_to_string(dir.join(MANIFEST)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => return refuse(format!("cannot read {MANIFEST}: {e}")),
+    };
+    let entries = match manifest::parse(&text) {
+        Ok(entries) => entries,
+        Err(e) => return refuse(format!("{MANIFEST} is invalid ({e}); run Install in MINT")),
+    };
     if entries.is_empty() {
-        return;
+        return Vec::new();
     }
     warn!("################################################################################");
     warn!(
@@ -104,32 +113,29 @@ pub fn load_all() {
     warn!("################################################################################");
     crate::startup_checkpoint(&format!("Native mods: loading {} DLL(s)", entries.len()));
 
-    for (sha, file) in entries {
-        crate::startup_checkpoint(&format!("Native mod {file}: load BEGIN"));
-        match load_one(&dir, file, sha) {
-            Ok(()) => crate::startup_checkpoint(&format!("Native mod {file}: loaded")),
-            Err(e) => {
-                error!("native mod {file}: NOT loaded: {e:#}");
-                crate::startup_checkpoint(&format!("Native mod {file}: NOT loaded: {e:#}"));
-            }
-        }
-    }
-}
-
-/// One plain `*.dll` file name, so `dir.join(name)` stays inside `dir` (no separators, no
-/// drive prefix such as `C:evil.dll`, no `..`).
-fn is_safe_name(name: &str) -> bool {
-    let mut parts = Path::new(name).components();
-    matches!(parts.next(), Some(Component::Normal(n)) if n == name)
-        && parts.next().is_none()
-        && !name.contains(':')
-        && name.to_ascii_lowercase().ends_with(".dll")
+    entries
+        .into_iter()
+        .map(|e| {
+            let file = &e.name;
+            crate::startup_checkpoint(&format!(
+                "Native mod {file} (sha256 {}): load BEGIN",
+                e.sha256
+            ));
+            let outcome = match load_one(dir, file, &e.sha256) {
+                Ok(()) => "loaded".to_string(),
+                Err(err) => {
+                    error!("native mod {file}: NOT loaded: {err:#}");
+                    format!("not loaded: {err:#}")
+                }
+            };
+            crate::startup_checkpoint(&format!("Native mod {file}: {outcome}"));
+            (e.name, e.sha256, outcome)
+        })
+        .collect()
 }
 
 fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
-    if !is_safe_name(file) {
-        bail!("bad manifest entry");
-    }
+    // `file` passed `manifest::parse`: one safe `mintmod_*.dll` name inside `dir`.
     let path = dir.join(file);
     // Hold the file open, denying writers, from the hash check until Windows has mapped it, so the
     // image that runs is the one that was hashed.
@@ -137,17 +143,18 @@ fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
         .read(true)
         .share_mode(1) // FILE_SHARE_READ
         .open(&path)
-        .with_context(|| format!("open {}", path.display()))?;
+        .with_context(|| format!("open {file}"))?;
     let mut bytes = Vec::new();
     held.read_to_end(&mut bytes)
-        .with_context(|| format!("read {}", path.display()))?;
+        .with_context(|| format!("read {file}"))?;
     let actual = hex(&Sha256::digest(&bytes));
     if !actual.eq_ignore_ascii_case(sha) {
         bail!(
             "file changed since it was trusted (sha256 {actual}, trusted {sha}); review it in MINT again"
         );
     }
-    // Refuse anything that does not implement the load API before Windows runs a byte of it.
+    // Refuse anything that does not implement the load API before Windows maps it (and so before
+    // its DllMain runs).
     let exports = pe_export_names(&bytes).context("not a valid x64 DLL")?;
     for required in ["mint_mod_api_version", "mint_mod_load"] {
         if !exports.iter().any(|e| e == required) {
@@ -168,7 +175,7 @@ fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
             LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
         )
     }
-    .with_context(|| format!("LoadLibrary {}", path.display()))?;
+    .with_context(|| format!("LoadLibrary {file}"))?;
     drop(held);
     let proc = |name: &CStr| unsafe { GetProcAddress(module, PCSTR(name.as_ptr().cast())) };
     let version: unsafe extern "C" fn() -> u32 = unsafe {
@@ -187,7 +194,7 @@ fn load_one(dir: &Path, file: &str, sha: &str) -> Result<()> {
     }
 
     let stem = &file[..file.len() - 4];
-    let name = stem.strip_prefix(PREFIX).unwrap_or(stem).to_string();
+    let name = stem[PREFIX.len()..].to_string();
     let mint_mod: ModRef = Box::leak(Box::new(MintMod {
         name_c: CString::new(name.clone()).unwrap_or_default(),
         data_dir: dir.join(&name),
@@ -270,4 +277,92 @@ fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>> {
                 .collect()
         })
         .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mint_lib::native_manifest::Entry;
+
+    /// Build `tests/fixtures/native_mod.rs` as `mintmod_<name>.dll` in `dir`.
+    fn fixture(dir: &Path, name: &str, cfg: Option<&str>) -> PathBuf {
+        let out = dir.join(format!("{PREFIX}{name}.dll"));
+        let mut rustc =
+            std::process::Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()));
+        rustc
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--crate-type", "cdylib", "--edition", "2021", "-o"])
+            .arg(&out)
+            .arg("tests/fixtures/native_mod.rs");
+        if let Some(cfg) = cfg {
+            rustc.args(["--cfg", cfg]);
+        }
+        assert!(rustc.status().unwrap().success(), "rustc {name}");
+        out
+    }
+
+    fn sha(path: &Path) -> String {
+        hex(&Sha256::digest(std::fs::read(path).unwrap()))
+    }
+
+    #[test]
+    fn loader_runs_only_valid_unchanged_dlls_and_reports_each_outcome() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut entries = Vec::new();
+        for (name, cfg) in [
+            ("valid", None),
+            ("no_load", Some("no_load")),
+            ("bad_version", Some("bad_version")),
+            ("fail_init", Some("fail_init")),
+        ] {
+            let path = fixture(&dir, name, cfg);
+            entries.push(Entry {
+                sha256: sha(&path),
+                name: format!("{PREFIX}{name}.dll"),
+                source: format!("C:/mods/{name}.dll"),
+            });
+        }
+        // Trusted as other bytes: the file on disk changed since.
+        std::fs::copy(
+            dir.join("mintmod_valid.dll"),
+            dir.join("mintmod_changed.dll"),
+        )
+        .unwrap();
+        entries.push(Entry {
+            sha256: "0".repeat(64),
+            name: "mintmod_changed.dll".into(),
+            source: "C:/mods/changed.dll".into(),
+        });
+        std::fs::write(dir.join(MANIFEST), manifest::render(&entries)).unwrap();
+
+        let rows = load_dir(&dir);
+        let outcome = |name: &str| {
+            rows.iter()
+                .find(|(n, ..)| *n == format!("{PREFIX}{name}.dll"))
+                .map(|(.., o)| o.clone())
+                .unwrap()
+        };
+        assert_eq!(outcome("valid"), "loaded");
+        assert!(outcome("no_load").contains("does not export mint_mod_load"));
+        assert!(outcome("bad_version").contains("built for MINT native API v99"));
+        assert!(outcome("fail_init").contains("mint_mod_load returned 7"));
+        assert!(outcome("changed").contains("file changed since it was trusted"));
+        let tmp_path = tmp.path().display().to_string();
+        assert!(
+            rows.iter().all(|(.., o)| !o.contains(&tmp_path)),
+            "{rows:?}"
+        );
+
+        // A manifest that does not validate loads nothing at all.
+        let mut text = manifest::render(&entries);
+        text.push_str("garbage\n");
+        std::fs::write(dir.join(MANIFEST), text).unwrap();
+        let rows = load_dir(&dir);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].2.starts_with("not loaded:"), "{rows:?}");
+        std::fs::write(dir.join(MANIFEST), "garbage").unwrap();
+        assert_eq!(load_dir(&dir).len(), 1);
+    }
 }
