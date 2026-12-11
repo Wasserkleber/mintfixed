@@ -376,7 +376,7 @@ mod bitfix_script_tests {
     fn lint_run_ignores_missing_lua_and_checks_real_pak() {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("missing.lua");
-        let pak = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_assets/lints/A.pak");
+        let pak = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lints/A.pak");
         let pak_spec = ModSpecification::new("A.pak".into());
         let mods = IndexSet::from_iter([
             (
