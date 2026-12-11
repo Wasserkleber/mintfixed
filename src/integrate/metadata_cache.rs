@@ -10,27 +10,29 @@ use sha2::{Digest, Sha256};
 use super::mod_inputs::{ModPak, Package};
 
 const DIR: &str = "integration-mod-cache-v2";
-const ENABLED: &str = "integration-mod-cache-enabled";
+const DISABLED: &str = "integration-mod-cache-disabled";
 const LEGACY: &str = "integration-package-cache-v1.jsonl";
 const MAGIC: &[u8; 8] = b"MINTMOD2";
 const HEADER: usize = MAGIC.len() + 32 * 3;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) fn configured(root: &Path) -> bool {
-    root.join(ENABLED).is_file()
+    // The old opt-in marker is intentionally ignored. Absence of the new
+    // opt-out marker means enabled, including for existing installations.
+    !root.join(DISABLED).is_file()
 }
 
 pub(crate) fn set_enabled(root: &Path, enabled: bool) -> io::Result<()> {
     if enabled {
+        remove_if_present(&root.join(DISABLED))
+    } else {
         fs::create_dir_all(root)?;
         OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(root.join(ENABLED))?;
+            .open(root.join(DISABLED))?;
         Ok(())
-    } else {
-        remove_if_present(&root.join(ENABLED))
     }
 }
 
@@ -99,11 +101,11 @@ impl ModCache {
         let started = std::time::Instant::now();
         let result = (|| -> io::Result<usize> {
             fs::create_dir_all(&self.dir)?;
-            {
-                let _lock = lock(&self.dir, true)?;
-                clean_temps(&self.dir)?;
-                trim(&self.dir, None, 0, MAX_BYTES)?;
-            }
+            // The cache is disposable: never block an installation behind another writer.
+            let _lock = lock(&self.dir, false)?;
+            clean_temps(&self.dir)?;
+            let mut batch = CacheBatch::new(&self.dir)?;
+            batch.reserve(None, 0, MAX_BYTES)?;
             let mut written = 0;
             for pak in paks {
                 if pak.cache_hit {
@@ -126,7 +128,7 @@ impl ModCache {
                 else {
                     continue;
                 };
-                if self.store(hash, &rows)? {
+                if self.store_in_batch(hash, &rows, &mut batch)? {
                     written += 1;
                 }
             }
@@ -144,9 +146,21 @@ impl ModCache {
         }
     }
 
-    // Serialize outside the directory lock. Independent files prevent lost updates
-    // to unrelated mods when another Mintfixed instance installs into the same cache.
+    #[cfg(test)]
     fn store(&self, hash: &[u8; 32], rows: &[(&str, &Package)]) -> io::Result<bool> {
+        let _lock = lock(&self.dir, true)?;
+        let mut batch = CacheBatch::new(&self.dir)?;
+        self.store_in_batch(hash, rows, &mut batch)
+    }
+
+    // Reuse a single directory inventory for the entire install. Independent files
+    // still prevent a failed write from damaging another mod's cached metadata.
+    fn store_in_batch(
+        &self,
+        hash: &[u8; 32],
+        rows: &[(&str, &Package)],
+        batch: &mut CacheBatch,
+    ) -> io::Result<bool> {
         let payload =
             postcard::to_allocvec(&rows).map_err(|error| io::Error::other(error.to_string()))?;
         let len = (HEADER + payload.len()) as u64;
@@ -154,8 +168,7 @@ impl ModCache {
         if len > MAX_BYTES {
             return Ok(false);
         }
-        let _lock = lock(&self.dir, true)?;
-        trim(&self.dir, Some(&path), len, MAX_BYTES)?;
+        batch.reserve(Some(&path), len, MAX_BYTES)?;
         let mut file = tempfile::Builder::new()
             .prefix("pending-")
             .suffix(".tmp")
@@ -165,8 +178,12 @@ impl ModCache {
         file.write_all(hash)?;
         file.write_all(&Sha256::digest(&payload))?;
         file.write_all(&payload)?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|error| error.error)?;
+        // This is a regenerable cache, not configuration or installation output.
+        // Atomic replacement and the checksum reject incomplete data after a crash.
+        // Avoid a synchronous storage flush for every mod.
+        file.flush()?;
+        file.persist(&path).map_err(|error| error.error)?;
+        batch.insert(path, len);
         Ok(true)
     }
 }
@@ -281,24 +298,60 @@ fn entries(dir: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn trim(dir: &Path, replacing: Option<&Path>, incoming: u64, limit: u64) -> io::Result<()> {
-    if incoming > limit {
-        return Err(invalid());
+// Writers hold the directory lock for the lifetime of this inventory.
+struct CacheBatch {
+    entries: Vec<Entry>,
+    bytes: u64,
+}
+
+impl CacheBatch {
+    fn new(dir: &Path) -> io::Result<Self> {
+        let mut entries = entries(dir)?;
+        entries.sort_by(|a, b| a.used.cmp(&b.used).then_with(|| a.path.cmp(&b.path)));
+        let bytes = entries
+            .iter()
+            .fold(0_u64, |total, entry| total.saturating_add(entry.bytes));
+        Ok(Self { entries, bytes })
     }
-    let mut entries = entries(dir)?;
-    entries.retain(|entry| Some(entry.path.as_path()) != replacing);
-    let mut bytes = entries
-        .iter()
-        .fold(0_u64, |total, entry| total.saturating_add(entry.bytes));
-    entries.sort_by(|a, b| a.used.cmp(&b.used).then_with(|| a.path.cmp(&b.path)));
-    for entry in entries {
-        if bytes <= limit - incoming {
-            break;
+
+    fn reserve(&mut self, replacing: Option<&Path>, incoming: u64, limit: u64) -> io::Result<()> {
+        if incoming > limit {
+            return Err(invalid());
         }
-        remove_if_present(&entry.path)?;
-        bytes = bytes.saturating_sub(entry.bytes);
+        let replaced_bytes = self
+            .entries
+            .iter()
+            .find(|entry| Some(entry.path.as_path()) == replacing)
+            .map_or(0, |entry| entry.bytes);
+        while self.bytes.saturating_sub(replaced_bytes) > limit - incoming {
+            let index = self
+                .entries
+                .iter()
+                .position(|entry| Some(entry.path.as_path()) != replacing)
+                .ok_or_else(invalid)?;
+            remove_if_present(&self.entries[index].path)?;
+            let entry = self.entries.remove(index);
+            self.bytes = self.bytes.saturating_sub(entry.bytes);
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn insert(&mut self, path: PathBuf, bytes: u64) {
+        if let Some(index) = self.entries.iter().position(|entry| entry.path == path) {
+            self.bytes = self.bytes.saturating_sub(self.entries.remove(index).bytes);
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.entries.push(Entry {
+            path,
+            bytes,
+            used: SystemTime::now(),
+        });
+    }
+}
+
+#[cfg(test)]
+fn trim(dir: &Path, replacing: Option<&Path>, incoming: u64, limit: u64) -> io::Result<()> {
+    CacheBatch::new(dir)?.reserve(replacing, incoming, limit)
 }
 
 #[cfg(test)]
@@ -383,6 +436,62 @@ mod tests {
     }
 
     #[test]
+    fn batch_accounts_for_replacements_and_evicts_only_as_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir
+            .path()
+            .join(format!("{}-{}.bin", "1".repeat(64), "2".repeat(64)));
+        let second = dir
+            .path()
+            .join(format!("{}-{}.bin", "1".repeat(64), "3".repeat(64)));
+        let third = dir
+            .path()
+            .join(format!("{}-{}.bin", "1".repeat(64), "4".repeat(64)));
+        fs::write(&first, [0; 10]).unwrap();
+        fs::write(&second, [0; 10]).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(100))
+            .unwrap();
+        let mut batch = CacheBatch::new(dir.path()).unwrap();
+        batch.reserve(Some(&second), 10, 20).unwrap();
+        assert!(first.exists());
+        batch.insert(second.clone(), 10);
+        assert_eq!(batch.bytes, 20);
+        batch.reserve(Some(&third), 10, 20).unwrap();
+        assert!(!first.exists());
+        assert!(second.exists());
+        fs::write(&third, [0; 10]).unwrap();
+        batch.insert(third, 10);
+        assert_eq!(batch.bytes, 20);
+        assert_eq!(batch.entries.len(), 2);
+    }
+
+    #[test]
+    fn metadata_cache_defaults_on_and_opt_out_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        assert!(configured(&root));
+        assert!(!root.exists());
+        fs::create_dir_all(&root).unwrap();
+        // Legacy opt-in marker must not override a new explicit opt-out.
+        fs::write(root.join("integration-mod-cache-enabled"), b"").unwrap();
+        assert!(configured(&root));
+        set_enabled(&root, false).unwrap();
+        assert!(!configured(&root));
+        assert!(root.join(DISABLED).is_file());
+        clear(&root).unwrap();
+        assert!(!configured(&root));
+        set_enabled(&root, true).unwrap();
+        assert!(configured(&root));
+        assert!(!root.join(DISABLED).exists());
+        set_enabled(&root, true).unwrap();
+        assert!(configured(&root));
+    }
+
+    #[test]
     fn separate_writers_preserve_unrelated_entries_and_clear_is_scoped() {
         let dir = tempfile::tempdir().unwrap();
         let cache = ModCache::new(dir.path(), [1; 32]);
@@ -395,7 +504,7 @@ mod tests {
         assert!(cache.load(&[3; 32]).is_some());
         let unrelated = cache.dir.join("unrelated.txt");
         fs::write(&unrelated, b"keep").unwrap();
-        assert!(!configured(dir.path()));
+        assert!(configured(dir.path()));
         set_enabled(dir.path(), true).unwrap();
         clear(dir.path()).unwrap();
         assert!(configured(dir.path()));

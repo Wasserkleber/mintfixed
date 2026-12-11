@@ -183,12 +183,14 @@
                                     ui.visuals_mut().widgets = previous.clone();
                                 }
                                 let group = groups.get_mut(group_name).unwrap();
-                                let order = sorted_mod_indices(
-                                    Some(member_overrides),
-                                    group.mods.iter().map(Some),
-                                    sorting_config.as_ref(),
-                                    |spec| self.state.store.get_mod_info(spec),
-                                );
+                                let order = if let Some(recent) = &recent_changes {
+                                    sorted_recent_indices(group.mods.iter().map(Some),
+                                        newest_first,
+                                        |mc| recent.rank(&mc.id, &mc.spec.url))
+                                } else {
+                                    sorted_mod_indices(Some(member_overrides), group.mods.iter().map(Some),
+                                        sorting_config.as_ref(), |spec| self.state.store.get_mod_info(spec))
+                                };
                                 let external_drag = group_controls::external_file_drag(ui.ctx());
                                 for (visual_index, index) in order.into_iter().enumerate() {
                                     if bitfix_menu::is_lua_spec(&group.mods[index].spec) {

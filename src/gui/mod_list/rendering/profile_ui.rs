@@ -17,6 +17,17 @@ impl App {
             sorting_config = None;
         }
 
+        let newest_first = sorting_config
+            .as_ref()
+            .is_none_or(|config| config.is_ascending);
+        let recent_changes = sorting_config
+            .as_ref()
+            .filter(|config| config.sort_category == SortBy::LastChanged)
+            .map(|_| {
+                // Refresh even after an installation completes without user input.
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+                recent_mod_changes(ui.ctx(), &self.state.dirs.data_dir)
+            });
         Drag::begin_selection_frame(ui, profile_name, sorting_config.is_none());
         Drag::retain_valid_selection(ui.ctx(), profile_name, &self.state.mod_data);
         if sorting_config.is_none() && Drag::selection_mode(ui.ctx(), profile_name) {
@@ -162,15 +173,19 @@ impl App {
             let mut ui_mod = include!("mod_row.rs");
             let mut ui_item = include!("group_or_mod_row.rs");
             if sorting_config.is_some() {
-                let order = sorted_mod_indices(
-                    None,
-                    profile.mods.iter().map(|item| match item {
-                        ModOrGroup::Individual(mc) => Some(mc),
-                        ModOrGroup::Group { .. } => None,
-                    }),
-                    sorting_config.as_ref(),
-                    |spec| self.state.store.get_mod_info(spec),
-                );
+                let items = profile.mods.iter().map(|item| match item {
+                    ModOrGroup::Individual(mc) => Some(mc),
+                    ModOrGroup::Group { .. } => None,
+                });
+                let order = if let Some(recent) = &recent_changes {
+                    sorted_recent_indices(items, newest_first, |mc| {
+                        recent.rank(&mc.id, &mc.spec.url)
+                    })
+                } else {
+                    sorted_mod_indices(None, items, sorting_config.as_ref(), |spec| {
+                        self.state.store.get_mod_info(spec)
+                    })
+                };
                 let mut previous_group_row_tint: Option<&str> = None;
                 let mut matching_color_run_offset: usize = 0;
                 for (visual_index, store_index) in order.into_iter().enumerate() {

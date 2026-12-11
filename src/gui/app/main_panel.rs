@@ -171,6 +171,9 @@ impl App {
                                 radio_label.push_str(if is_ascending { " ⏶" } else { " ⏷" });
                             }
                             let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
+                            let resp = if category == SortBy::LastChanged {
+                                resp.on_hover_text("Sort by the latest recorded installation change. Newest first by default; mods without recorded changes stay last. Does not change installation order.")
+                            } else { resp };
                             if resp.clicked() {
                                 clicked = true;
                                 if resp.changed() {

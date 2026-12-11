@@ -127,6 +127,8 @@ impl App {
                             continue;
                         }
                     };
+                    self.install_state.history_capture =
+                        crate::state::installation_state::HistoryCapture::capture(&self.state);
                     self.start_integrate_job(ctx, mods, fsd_pak);
                     // Retain the cache result before the installation clears the status.
                     // It may contain warnings about unavailable mod.io mods.

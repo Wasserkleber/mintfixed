@@ -12,8 +12,9 @@ use crate::state::{
 pub(super) struct HistoryWindow {
     open: bool,
     entries: Vec<Entry>,
+    loading: Option<std::sync::mpsc::Receiver<Result<Vec<Entry>, String>>>,
     error: Option<String>,
-    feedback: Option<(bool, String)>,
+    feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
     search: String,
     reversible_only: bool,
@@ -33,12 +34,42 @@ impl HistoryWindow {
     }
 
     fn refresh(&mut self, data_dir: &Path) {
-        match installation_history::load(data_dir) {
-            Ok(entries) => {
+        let data_dir = data_dir.to_owned();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.error = None;
+        self.loading = None;
+        // Replacing the receiver discards results from any earlier refresh.
+        match std::thread::Builder::new()
+            .name("mintfixed-history-read".into())
+            .spawn(move || {
+                let _ = sender.send(installation_history::load(&data_dir));
+            }) {
+            Ok(_) => self.loading = Some(receiver),
+            Err(error) => self.error = Some(format!("Could not start history refresh: {error}")),
+        }
+    }
+
+    fn poll_refresh(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.loading else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(entries)) => {
                 self.entries = entries;
                 self.error = None;
+                self.loading = None;
             }
-            Err(error) => self.error = Some(error),
+            Ok(Err(error)) => {
+                self.error = Some(error);
+                self.loading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.error = Some("History refresh stopped unexpectedly".into());
+                self.loading = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
     }
 
@@ -47,6 +78,7 @@ impl HistoryWindow {
             self.pending = None;
             return;
         }
+        self.poll_refresh(ctx);
         let mut open = self.open;
         let mut requested = None;
         // A new ID resets the undersized window saved by earlier versions.
@@ -63,23 +95,15 @@ impl HistoryWindow {
             .max_size(egui::vec2(width, height))
             .resizable(true)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(super::mint_text_button("Refresh")).clicked() {
-                            self.refresh(&state.dirs.data_dir);
-                        }
-                        ui.menu_button("Help", |ui| {
-                            ui.set_max_width(320.0);
-                            ui.label("Only changes between verified installations are recorded.");
-                            ui.label("Revert changes the configuration only. Install mods to apply it to DRG.");
-                            ui.label("Open the original profile for profile-specific reversions. Later conflicting edits are checked before saving.");
-                            ui.label("Older records and changes without safe restoration data are read-only. Use Settings for the global Bitfix switch.");
-                            ui.label("Previous local file contents are not backed up.");
-                        });
-                    });
-                });
                 ui.horizontal_wrapped(|ui| {
-                    let search_width = (ui.available_width() - 145.0).clamp(100.0, 360.0);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // Leave room for the filters and actions; wrap only on narrow windows.
+                    let reserved_toolbar_width = if !self.search.is_empty() || self.reversible_only {
+                        335.0
+                    } else {
+                        260.0
+                    };
+                    let search_width = (ui.available_width() - reserved_toolbar_width).clamp(90.0, 360.0);
                     ui.add_sized([search_width, ui.spacing().interact_size.y],
                         egui::TextEdit::singleline(&mut self.search).hint_text("Search changes…"));
                     ui.checkbox(&mut self.reversible_only, "Revertible only");
@@ -89,18 +113,28 @@ impl HistoryWindow {
                         self.search.clear();
                         self.reversible_only = false;
                     }
+                    if self.loading.is_some() {
+                        ui.spinner();
+                        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                    if ui.add_enabled(self.loading.is_none(), super::mint_text_button("Refresh")).clicked() {
+                        self.refresh(&state.dirs.data_dir);
+                    }
+                    ui.menu_button("Help", |ui| {
+                        ui.set_max_width(320.0);
+                        ui.label("Only changes between verified installations are recorded.");
+                        ui.label("Revert changes the configuration only. Install mods to apply it to DRG.");
+                        ui.label("Open the original profile for profile-specific reversions. Later conflicting edits are checked before saving.");
+                        ui.label("Older records and changes without safe restoration data are read-only. Use Settings for the global Bitfix switch.");
+                        ui.label("Group attachments can be reversed if the shared group is unchanged. Shared-group deletions and membership changes are read-only. Expand group entries to inspect their recorded members.");
+                        ui.label("Previous local file contents are not backed up.");
+                    });
                 });
                 if !state.config.installation_history_enabled {
                     ui.colored_label(ui.visuals().warn_fg_color, "Recording is disabled in Settings.");
                 }
-                if let Some((success, message)) = &self.feedback {
-                    ui.horizontal_wrapped(|ui| {
-                        if *success {
-                            ui.label(message);
-                        } else {
-                            ui.colored_label(ui.visuals().error_fg_color, message);
-                        }
-                    });
+                if let Some(message) = &self.feedback {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
                 }
                 if self.feedback.is_some() && ui.small_button("Dismiss message").clicked() {
                     self.feedback = None;
@@ -112,6 +146,10 @@ impl HistoryWindow {
                 ui.weak("Install mods to apply reverted changes.");
                 ui.separator();
                 if self.entries.is_empty() {
+                    if self.loading.is_some() {
+                        ui.weak("Loading installation history…");
+                        return;
+                    }
                     ui.weak("No recorded changes yet. The first verified installation establishes the baseline.");
                     return;
                 }
@@ -150,6 +188,10 @@ impl HistoryWindow {
                                         }
                                         ui.push_id(change_index, |ui| {
                                             let (kind, detail) = change_display(change);
+                                            let affected = group_affected_mods(change);
+                                            let affected_id = ui.make_persistent_id("group-affected-mods");
+                                            let search_expands = !query.is_empty() && affected.is_some_and(|mods| affected_matches(mods, &query));
+                                            let mut expanded = search_expands || ui.data(|data| data.get_temp::<bool>(affected_id).unwrap_or(false));
                                             // Keep the action beside its description instead of
                                             // reserving the entire row width for an action column.
                                             ui.horizontal_wrapped(|ui| {
@@ -162,11 +204,31 @@ impl HistoryWindow {
                                                 if !detail.is_empty() {
                                                     ui.add(egui::Label::new(detail).wrap());
                                                 }
+                                                if let Some(mods) = affected {
+                                                    let (singular, plural) = match kind {
+                                                        "Deleted" => ("former member", "former members"),
+                                                        "Updated" => ("membership change", "membership changes"),
+                                                        "Added" | "Removed" => ("recorded member", "recorded members"),
+                                                        _ => ("affected mod", "affected mods"),
+                                                    };
+                                                    if mods.is_empty() {
+                                                        ui.weak(format!("0 {plural}")).on_hover_text("No affected members were recorded. Older entries may have incomplete details.");
+                                                    } else {
+                                                        let count = format!("{} {}", mods.len(), if mods.len() == 1 { singular } else { plural });
+                                                        if group_disclosure(ui, count, expanded)
+                                                            .on_hover_text("Show members recorded for this group change. Independent or ambiguous installation changes may also appear separately.")
+                                                            .clicked() && !search_expands
+                                                        {
+                                                            expanded = !expanded;
+                                                            ui.data_mut(|data| data.insert_temp(affected_id, expanded));
+                                                        }
+                                                    }
+                                                }
                                                 if matches!(change, Change::Reversible(action) if action.reverted_at.is_some()) {
                                                     ui.label(egui::RichText::new("Reverted").small().strong())
                                                         .on_hover_text("This change was already reverted in the configuration");
                                                 } else if let Change::Reversible(action) = change {
-                                                    if ui.add_enabled(!busy && self.pending.is_none(), egui::Button::new("Revert").small())
+                                                    if ui.add_enabled(!busy && self.pending.is_none() && self.loading.is_none(), egui::Button::new("Revert").small())
                                                         .on_hover_text("Reverse this change only")
                                                         .on_disabled_hover_text("Finish the active operation first")
                                                         .clicked()
@@ -178,6 +240,13 @@ impl HistoryWindow {
                                                         .on_hover_text("No safe reversal data is available for this change");
                                                 }
                                             });
+                                            if expanded && let Some(mods) = affected {
+                                                ui.indent("affected-mod-list", |ui| {
+                                                    for name in mods {
+                                                        ui.add(egui::Label::new(egui::RichText::new(name).small()).wrap());
+                                                    }
+                                                });
+                                            }
                                         });
                                     }
                                 }).header_response.on_hover_text(&entry.mintfixed_version);
@@ -202,50 +271,44 @@ impl HistoryWindow {
             let modal = egui::Modal::new(egui::Id::new("mintfixed-history-revert-confirm")).show(ctx, |ui| {
                 ui.set_max_width(380.0);
                 ui.heading("Revert this change?");
-                ui.label(&action.summary);
+                ui.label(action.summary.replace(" → ", " to "));
                 ui.label("Only this configuration change will be reversed. Install mods to apply it to DRG. Previous local file contents are not backed up.");
                 ui.horizontal(|ui| {
                     let cancel = ui.add(super::mint_text_button("Cancel")).clicked();
-                    let confirm = ui.add_enabled(!busy, super::mint_text_button("Revert change")).clicked();
+                    let confirm = ui.add_enabled(!busy && self.loading.is_none(), super::mint_text_button("Revert change")).clicked();
                     (cancel, confirm)
                 }).inner
             });
             let (cancel, confirm) = modal.inner;
             if confirm {
-                self.feedback = Some(
-                    match installation_history::revert_change(state, location, &action) {
-                        Ok(warning) => {
-                            // Mark the current row immediately, even when disk persistence fails.
-                            let (entry_index, change_index, unix_seconds) = location;
-                            if let Some(entry) = self
-                                .entries
-                                .get_mut(entry_index)
-                                .filter(|entry| entry.unix_seconds == unix_seconds)
-                                && let Some(Change::Reversible(current)) =
-                                    entry.changes.get_mut(change_index)
-                                && current.as_ref() == &action
-                            {
-                                current.reverted_at = Some(
-                                    SystemTime::now()
-                                        .duration_since(SystemTime::UNIX_EPOCH)
-                                        .unwrap_or_default()
-                                        .as_secs(),
-                                );
-                            }
-                            if let Some(warning) = warning {
-                                (false, warning)
-                            } else {
-                                self.refresh(&state.dirs.data_dir);
-                                (
-                                    true,
-                                    "Change reverted in configuration. Install mods to apply."
-                                        .into(),
-                                )
-                            }
+                self.feedback = match installation_history::revert_change(state, location, &action)
+                {
+                    Ok(warning) => {
+                        // Mark the current row immediately, even when disk persistence fails.
+                        let (entry_index, change_index, unix_seconds) = location;
+                        if let Some(entry) = self
+                            .entries
+                            .get_mut(entry_index)
+                            .filter(|entry| entry.unix_seconds == unix_seconds)
+                            && let Some(Change::Reversible(current)) =
+                                entry.changes.get_mut(change_index)
+                            && current.as_ref() == &action
+                        {
+                            current.reverted_at = Some(
+                                SystemTime::now()
+                                    .duration_since(SystemTime::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs(),
+                            );
                         }
-                        Err(error) => (false, format!("Could not revert: {error}")),
-                    },
-                );
+                        if warning.is_none() {
+                            self.refresh(&state.dirs.data_dir);
+                            ctx.request_repaint();
+                        }
+                        warning
+                    }
+                    Err(error) => Some(format!("Could not revert: {error}")),
+                };
                 self.pending = None;
             } else if cancel || modal.should_close() {
                 self.pending = None;
@@ -271,11 +334,12 @@ fn summary_display(summary: &str) -> (&str, String) {
                     | "Source/version"
                     | "Priority"
                     | "Moved"
+                    | "Deleted"
             ) =>
         {
-            (kind, detail.to_owned())
+            (kind, detail.replace(" → ", " to "))
         }
-        _ => ("Configuration change", summary.to_owned()),
+        _ => ("Configuration change", summary.replace(" → ", " to ")),
     }
 }
 
@@ -300,11 +364,12 @@ fn change_display(change: &Change) -> (&str, String) {
             "Updated",
             format!("{after} (contents or resolved version changed)"),
         ),
-        Change::Updated { before, after } => ("Updated", format!("{before} → {after}")),
+        Change::Updated { before, after } => ("Updated", format!("{before} to {after}")),
         Change::Reordered { name, from, to } => (
             "Reordered",
-            format!("{name} ({from} → {to}, relative to retained mods)"),
+            format!("{name} ({from} to {to}, relative to retained mods)"),
         ),
+        Change::GroupReport { summary, .. } => summary_display(summary),
         Change::Reversible(action) => summary_display(&action.summary),
     }
 }
@@ -320,6 +385,70 @@ fn matches_filter(change: &Change, query: &str, reversible_only: bool) -> bool {
     }
     let (kind, detail) = change_display(change);
     format!("{kind}: {detail}").to_lowercase().contains(query)
+        || group_affected_mods(change).is_some_and(|mods| affected_matches(mods, query))
+}
+
+// Draw a real chevron rather than using a font-dependent arrow character.
+// A single click/focus target covers both the chevron and its label.
+fn group_disclosure(ui: &mut egui::Ui, count: String, expanded: bool) -> egui::Response {
+    let color = ui.visuals().weak_text_color();
+    let galley = ui.painter().layout_no_wrap(
+        count.clone(),
+        egui::TextStyle::Small.resolve(ui.style()),
+        color,
+    );
+    let size = egui::vec2(galley.size().x + 16.0, galley.size().y.max(14.0));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, expanded, &count)
+    });
+    if ui.is_rect_visible(rect) {
+        let active = response.hovered() || response.has_focus();
+        let color = if active {
+            ui.visuals().text_color()
+        } else {
+            color
+        };
+        let center = egui::pos2(rect.left() + 6.0, rect.center().y);
+        let offsets = if expanded {
+            [
+                egui::vec2(-3.0, -1.5),
+                egui::vec2(0.0, 1.5),
+                egui::vec2(3.0, -1.5),
+            ]
+        } else {
+            [
+                egui::vec2(-1.5, -3.0),
+                egui::vec2(1.5, 0.0),
+                egui::vec2(-1.5, 3.0),
+            ]
+        };
+        let stroke = egui::Stroke::new(1.4, color);
+        for pair in offsets.windows(2) {
+            ui.painter()
+                .line_segment([center + pair[0], center + pair[1]], stroke);
+        }
+        let text_pos = egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0);
+        ui.painter()
+            .galley_with_override_text_color(text_pos, galley, color);
+        if response.has_focus() {
+            ui.painter()
+                .line_segment([rect.left_bottom(), rect.right_bottom()], stroke);
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn group_affected_mods(change: &Change) -> Option<&[String]> {
+    match change {
+        Change::GroupReport { affected_mods, .. } => Some(affected_mods),
+        Change::Reversible(action) => action.affected_mods.as_deref(),
+        _ => None,
+    }
+}
+
+fn affected_matches(mods: &[String], query: &str) -> bool {
+    mods.iter().any(|name| name.to_lowercase().contains(query))
 }
 
 fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
@@ -332,7 +461,9 @@ fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
                 egui::Color32::from_rgb(27, 105, 50)
             }
         }
-        "Removed" | "Unselected" | "Disabled" | "Bitfix disabled" => ui.visuals().warn_fg_color,
+        "Removed" | "Deleted" | "Unselected" | "Disabled" | "Bitfix disabled" => {
+            ui.visuals().warn_fg_color
+        }
         "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" => {
             if dark {
                 egui::Color32::from_rgb(130, 178, 232)
@@ -363,6 +494,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn group_affected_names_are_searchable_case_insensitively() {
+        let mods = vec![
+            "RainbowNitra.pak".to_owned(),
+            "Custom Difficulty 2".to_owned(),
+        ];
+        assert!(affected_matches(&mods, "rainbownitra"));
+        assert!(affected_matches(&mods, "difficulty"));
+        assert!(!affected_matches(&mods, "unrelated"));
+        assert!(!affected_matches(&[], "rainbow"));
+    }
+
+    #[test]
+    fn history_transitions_use_plain_text() {
+        let change = Change::Reordered {
+            name: "example.pak".into(),
+            from: 21,
+            to: 23,
+        };
+        assert_eq!(
+            change_display(&change).1,
+            "example.pak (21 to 23, relative to retained mods)"
+        );
+        assert!(matches_filter(&change, "21 to 23", false));
+        let change = Change::Updated {
+            before: "old".into(),
+            after: "new".into(),
+        };
+        assert_eq!(change_display(&change).1, "old to new");
+        assert_eq!(
+            summary_display("Priority: example (1 → 2)").1,
+            "example (1 to 2)"
+        );
+    }
+
+    #[test]
     fn history_display_preserves_classification_and_colons() {
         assert_eq!(
             summary_display("Disabled: A: B (group test)"),
@@ -370,7 +536,7 @@ mod tests {
         );
         assert_eq!(
             summary_display("Source/version: old → new"),
-            ("Source/version", "old → new".to_owned())
+            ("Source/version", "old to new".to_owned())
         );
         assert_eq!(
             change_display(&Change::Removed("old.pak".into())),

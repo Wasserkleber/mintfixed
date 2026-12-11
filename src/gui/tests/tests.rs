@@ -44,6 +44,24 @@ fn sorting(sort_category: SortBy, is_ascending: bool) -> SortingConfig {
 }
 
 #[test]
+fn last_changed_sort_keeps_unknown_last_and_preserves_groups() {
+    let a = mod_config("old");
+    let b = mod_config("new");
+    let c = mod_config("unknown");
+    let items = [Some(&c), Some(&a), Some(&b), None, Some(&c), Some(&b)];
+    let rank = |mc: &ModConfig| match mc.spec.url.as_str() {
+        "old" => Some(1),
+        "new" => Some(2),
+        _ => None,
+    };
+    assert_eq!(sorted_recent_indices(items, true, rank), [2, 1, 0, 3, 5, 4]);
+    assert_eq!(
+        sorted_recent_indices(items, false, rank),
+        [1, 2, 0, 3, 5, 4]
+    );
+}
+
+#[test]
 fn sorting_preserves_group_boundaries_and_manual_order() {
     let mods = [
         mod_config("z"),

@@ -475,7 +475,7 @@ impl App {
                         ui.add_enabled_ui(!installing, |ui| {
                             ui.horizontal(|ui| {
                                 if ui.add(toggle_switch(&mut enabled))
-                                    .on_hover_text("Experimental: reuse parsed mod metadata across installations. Off by default until benchmarked; maximum 32 MiB. No downloaded mods are duplicated.")
+                                    .on_hover_text("Reuse parsed Blueprint and package metadata when rebuilding an installation with unchanged mod archives. On by default. Uses up to 32 MiB of disposable cache; no downloaded mods are duplicated. Cache misses use normal parsing. Clear removes only this metadata.")
                                     .changed()
                                 {
                                     self.status_state.last_action = Some(match crate::integrate::metadata_cache::set_enabled(cache_root, enabled) {
@@ -523,7 +523,7 @@ impl App {
                         let previous = config.installation_history_enabled;
                         if ui
                             .add(toggle_switch(&mut config.installation_history_enabled))
-                            .on_hover_text("Keep changes from the last 50 changed, verified installations locally. Off stops recording; existing history remains available.")
+                            .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Open History to inspect or revert supported changes, then Install mods to apply. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
                             .changed()
                             && let Err(error) = config.save()
                         {

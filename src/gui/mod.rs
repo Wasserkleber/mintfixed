@@ -173,6 +173,7 @@ pub enum SortBy {
     Provider,
     RequiredStatus,
     ApprovalCategory,
+    LastChanged,
 }
 
 impl SortBy {
@@ -184,6 +185,7 @@ impl SortBy {
             SortBy::Provider => "Provider",
             SortBy::RequiredStatus => "Is Required",
             SortBy::ApprovalCategory => "Approval",
+            SortBy::LastChanged => "Last changed",
         }
     }
 }
@@ -510,6 +512,87 @@ fn sorted_mod_indices<'a>(
     entries.into_iter().map(|(index, _, _)| index).collect()
 }
 
+#[derive(Clone)]
+struct RecentSortCache {
+    directory: PathBuf,
+    checked: Instant,
+    stamp: Option<(SystemTime, u64)>,
+    recent: std::sync::Arc<crate::state::installation_history::RecentChanges>,
+}
+
+fn recent_mod_changes(
+    ctx: &egui::Context,
+    directory: &std::path::Path,
+) -> std::sync::Arc<crate::state::installation_history::RecentChanges> {
+    let id = egui::Id::new("mintfixed-recent-mod-sort");
+    let previous = ctx.data(|data| data.get_temp::<RecentSortCache>(id));
+    let now = Instant::now();
+    if let Some(previous) = &previous
+        && previous.directory == directory
+        && now.duration_since(previous.checked) < Duration::from_secs(1)
+    {
+        return previous.recent.clone();
+    }
+    let stamp = std::fs::metadata(directory.join("installation_history.json"))
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    let recent = if let Some(previous) = &previous
+        && previous.directory == directory
+        && previous.stamp == stamp
+    {
+        previous.recent.clone()
+    } else {
+        match crate::state::installation_history::recent_changes(directory) {
+            Ok(recent) => std::sync::Arc::new(recent),
+            Err(error) => {
+                tracing::debug!(%error, "Could not read recent mod changes for sorting");
+                std::sync::Arc::new(Default::default())
+            }
+        }
+    };
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            RecentSortCache {
+                directory: directory.to_owned(),
+                checked: now,
+                stamp,
+                recent: recent.clone(),
+            },
+        )
+    });
+    recent
+}
+
+// A display-only sort: preserve group boundaries and original order for ties.
+// Unknown recency always stays at the end, in either direction.
+fn sorted_recent_indices<'a>(
+    mods: impl IntoIterator<Item = Option<&'a ModConfig>>,
+    newest_first: bool,
+    rank: impl Fn(&ModConfig) -> Option<usize>,
+) -> Vec<usize> {
+    let mut entries: Vec<_> = mods
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| (index, item.map(&rank)))
+        .collect();
+    for run in entries.split_mut(|(_, rank)| rank.is_none()) {
+        run.sort_by(|(_, a), (_, b)| match (a.unwrap(), b.unwrap()) {
+            (Some(a), Some(b)) => {
+                if newest_first {
+                    b.cmp(&a)
+                } else {
+                    a.cmp(&b)
+                }
+            }
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+    }
+    entries.into_iter().map(|(index, _)| index).collect()
+}
+
 type ModListEntry<'a> = (&'a ModConfig, Option<&'a ModInfo>);
 fn sort_mods<'a>(
     config: &'a SortingConfig,
@@ -546,6 +629,9 @@ fn sort_mods<'a>(
             SortBy::Provider => provider_order,
             SortBy::RequiredStatus => required_order,
             SortBy::ApprovalCategory => approval_order,
+            // Actual history sorting uses sorted_recent_indices; keep this
+            // fallback deterministic for callers without a history index.
+            SortBy::LastChanged => name_order,
         };
 
         if config.is_ascending {

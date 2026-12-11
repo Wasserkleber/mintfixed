@@ -1,8 +1,9 @@
-# Experimental integration metadata cache
+# Integration metadata cache
 
-Enable **Integration metadata cache** in Settings. It is off by default until
-measured on representative Windows and Linux profiles. The GUI and CLI share the
-active application's cache directory and opt-in marker. The environment variable
+**Integration metadata cache** is enabled by default and can be disabled in
+Settings. The GUI and CLI share the active application's cache directory and
+opt-out marker (`integration-mod-cache-disabled`). The previous opt-in marker
+is no longer used: existing installations also default to enabled. The environment variable
 `MINTFIXED_DISABLE_INTEGRATION_CACHE=1` overrides the setting; `MINTFIXED_ENABLE_INTEGRATION_CACHE=1`
 can enable it for benchmarks without changing settings. The Clear button deletes
 only disposable metadata, including the superseded v1 JSONL file.
@@ -29,7 +30,7 @@ committing the output. If retaining verified handles fails, the ordinary
 uncached fingerprint is retried.
 
 The `integration-mod-cache-v2` directory is bounded to 32 MiB of completed cache
-entries (across builds and profiles), plus an empty lock file and enable marker.
+entries (across builds and profiles), plus an empty lock file and optional disable marker.
 Atomic replacement can temporarily require space for one extra entry. A shared
 OS file lock serializes eviction and publication, not parsing, serialization or
 cache lookups. Clear fails promptly if another process is updating the cache.
@@ -54,6 +55,6 @@ files are removed on the next maintenance pass.
    Blueprint guard decisions and crash attribution. Raw archive hash/order need not
    match. Include changed ZIPs, local PAKs, priorities and multiple profiles.
 
-No speedup is assumed until measured. If a large profile performs worse, leave
-this experimental setting disabled. Direct public `integrate` callers without an
+Performance depends on the profile and storage device. If a profile performs
+worse with caching enabled, disable it in Settings. Direct public `integrate` callers without an
 application cache root retain the uncached path. No new dependencies are required.

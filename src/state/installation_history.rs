@@ -170,6 +170,12 @@ pub(crate) enum Change {
         from: usize,
         to: usize,
     },
+    // A shared-group edit is diagnostic: reversing it would affect other profiles.
+    GroupReport {
+        summary: String,
+        affected_mods: Vec<String>,
+        affected_keys: Vec<String>,
+    },
     Reversible(Box<RevertAction>),
 }
 
@@ -178,6 +184,9 @@ pub(crate) struct Entry {
     pub(crate) unix_seconds: u64,
     pub(crate) mintfixed_version: String,
     pub(crate) changes: Vec<Change>,
+    // Hashed source identities for recency sorting, including read-only changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changed_keys: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -214,6 +223,44 @@ fn indexed(mods: &[SelectedMod]) -> Vec<((String, usize), &SelectedMod)> {
         .collect()
 }
 
+// Use the same occurrence pairing and relative ranks as the history diff.
+// A removed or inserted mod must not mark every later row as changed.
+fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMod]) -> Vec<String> {
+    let old = indexed(before);
+    let new = indexed(after);
+    let old_map: HashMap<_, _> = old.iter().map(|(key, m)| (key, *m)).collect();
+    let new_map: HashMap<_, _> = new.iter().map(|(key, m)| (key, *m)).collect();
+    let old_ranks: HashMap<_, _> = old
+        .iter()
+        .filter(|(key, _)| new_map.contains_key(key))
+        .enumerate()
+        .map(|(rank, (key, _))| (key, rank))
+        .collect();
+    let mut keys = std::collections::BTreeSet::new();
+    for (key, item) in &old {
+        if !new_map.contains_key(key) {
+            keys.insert(item.config_key.clone());
+        }
+    }
+    let mut rank = 0;
+    for (key, item) in &new {
+        if let Some(previous) = old_map.get(key) {
+            let lua_changed = previous
+                .installed_lua_digest
+                .zip(item.installed_lua_digest)
+                .is_some_and(|(a, b)| a != b);
+            if previous.version != item.version || lua_changed || old_ranks[key] != rank {
+                keys.insert(item.config_key.clone());
+            }
+            rank += 1;
+        } else {
+            keys.insert(item.config_key.clone());
+        }
+    }
+    keys.remove("");
+    keys.into_iter().collect()
+}
+
 fn differences(before: &[SelectedMod], after: &[SelectedMod]) -> Vec<Change> {
     contextual_differences(before, after, None, None)
 }
@@ -227,6 +274,23 @@ fn contextual_differences(
     old_context: Option<&Context>,
     new_context: Option<&Context>,
 ) -> Vec<Change> {
+    sourced_differences(before, after, old_context, new_context)
+        .into_iter()
+        .map(|(change, _)| change)
+        .collect()
+}
+
+// Keep source identities until group attribution finishes. Display names alone
+// cannot distinguish local files with the same basename. Nothing new is stored
+// on disk; these identities are already present in the comparison snapshots.
+type SourcedChange = (Change, Option<(bool, String)>);
+
+fn sourced_differences(
+    before: &[SelectedMod],
+    after: &[SelectedMod],
+    old_context: Option<&Context>,
+    new_context: Option<&Context>,
+) -> Vec<SourcedChange> {
     let contexts = old_context.zip(new_context);
     let same_profile = contexts.is_some_and(|(a, b)| a.profile.is_some() && a.profile == b.profile);
     let known_membership = |lua: bool| {
@@ -279,10 +343,10 @@ fn contextual_differences(
     let mut changes = Vec::new();
     if let Some((a, b)) = contexts {
         if a.profile.is_some() && b.profile.is_some() && a.profile != b.profile {
-            changes.push(Change::ProfileSwitched);
+            changes.push((Change::ProfileSwitched, None));
         }
         if a.bitfix_enabled != b.bitfix_enabled {
-            changes.push(Change::BitfixChanged(b.bitfix_enabled));
+            changes.push((Change::BitfixChanged(b.bitfix_enabled), None));
         }
     }
     for (key, m) in &old {
@@ -305,7 +369,7 @@ fn contextual_differences(
             } else {
                 Change::Removed(m.label.clone())
             };
-            changes.push(change);
+            changes.push((change, Some(membership_key)));
         }
     }
     let mut rank = 0;
@@ -317,18 +381,24 @@ fn contextual_differences(
                 .zip(m.installed_lua_digest)
                 .is_some_and(|(a, b)| a != b);
             if previous.version != m.version || lua_changed {
-                changes.push(Change::Updated {
-                    before: previous.label.clone(),
-                    after: m.label.clone(),
-                });
+                changes.push((
+                    Change::Updated {
+                        before: previous.label.clone(),
+                        after: m.label.clone(),
+                    },
+                    None,
+                ));
             }
             let from = old_ranks[key];
             if from != rank {
-                changes.push(Change::Reordered {
-                    name: m.label.clone(),
-                    from,
-                    to: rank,
-                });
+                changes.push((
+                    Change::Reordered {
+                        name: m.label.clone(),
+                        from,
+                        to: rank,
+                    },
+                    None,
+                ));
             }
         } else {
             let membership_key = (m.lua, m.config_key.clone());
@@ -349,15 +419,15 @@ fn contextual_differences(
             } else {
                 Change::Added(m.label.clone())
             };
-            changes.push(change);
+            changes.push((change, Some(membership_key)));
         }
     }
-    for (_, (removed, added, label)) in deltas {
+    for (source, (removed, added, label)) in deltas {
         for _ in 0..removed {
-            changes.push(Change::RemovedFromList(label.clone()));
+            changes.push((Change::RemovedFromList(label.clone()), Some(source.clone())));
         }
         for _ in 0..added {
-            changes.push(Change::AddedToList(label.clone()));
+            changes.push((Change::AddedToList(label.clone()), Some(source.clone())));
         }
     }
     changes
@@ -404,6 +474,7 @@ fn read_history(dir: &Path) -> Result<History, String> {
                         unix_seconds: entry.unix_seconds,
                         mintfixed_version: entry.mintfixed_version,
                         changes,
+                        changed_keys: Vec::new(),
                     });
                 }
             }
@@ -431,6 +502,73 @@ fn read_history(dir: &Path) -> Result<History, String> {
 
 pub(crate) fn load(dir: &Path) -> Result<Vec<Entry>, String> {
     Ok(read_history(dir)?.entries)
+}
+
+/// Derived from the bounded history, not a second persistent tracking file.
+#[derive(Default)]
+pub(crate) struct RecentChanges {
+    by_key: HashMap<String, usize>,
+    by_id: HashMap<String, usize>,
+}
+
+impl RecentChanges {
+    pub(crate) fn rank(&self, id: &str, spec: &str) -> Option<usize> {
+        self.by_id
+            .get(id)
+            .copied()
+            .max(self.by_key.get(&config_key(spec)).copied())
+    }
+}
+
+fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
+    let mut recent = RecentChanges::default();
+    for (index, entry) in entries.iter().enumerate() {
+        // Index rather than timestamp also orders installations in the same second.
+        for key in &entry.changed_keys {
+            recent.by_key.insert(key.clone(), index);
+        }
+        for change in &entry.changes {
+            // Old entries have no hashed identities. Exact stable action IDs and
+            // mod.io URLs are recoverable; never guess local files by basename.
+            let mut remember = |label: &str| {
+                if entry.changed_keys.is_empty() && modio_identity(label).is_some() {
+                    recent.by_key.insert(config_key(label), index);
+                }
+            };
+            match change {
+                Change::Added(name)
+                | Change::Removed(name)
+                | Change::Enabled(name)
+                | Change::Disabled(name)
+                | Change::AddedToList(name)
+                | Change::RemovedFromList(name)
+                | Change::Reordered { name, .. } => remember(name),
+                Change::Updated { before, after } => {
+                    remember(before);
+                    remember(after);
+                }
+                Change::GroupReport { affected_keys, .. } => {
+                    for key in affected_keys {
+                        recent.by_key.insert(key.clone(), index);
+                    }
+                }
+                Change::Reversible(action) => {
+                    for key in &action.affected_keys {
+                        recent.by_key.insert(key.clone(), index);
+                    }
+                    if let Some(id) = action.changed_id() {
+                        recent.by_id.insert(id.to_owned(), index);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    recent
+}
+
+pub(crate) fn recent_changes(dir: &Path) -> Result<RecentChanges, String> {
+    Ok(recent_from_entries(&read_history(dir)?.entries))
 }
 
 // Pass None for a verified installation while recording is disabled. Break the
@@ -482,6 +620,7 @@ pub(super) fn record_with_context(
                             .as_secs(),
                         mintfixed_version: version.to_owned(),
                         changes,
+                        changed_keys: changed_selection_keys(before, &mods),
                     });
                 }
             }
@@ -498,10 +637,10 @@ pub(super) fn record_with_context(
     if history.entries.len() > MAX_ENTRIES {
         history.entries.drain(..history.entries.len() - MAX_ENTRIES);
     }
-    loop {
+    let bytes = loop {
         let bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
         if bytes.len() <= MAX_BYTES {
-            break;
+            break bytes;
         }
         if history.entries.len() <= 1 {
             return Err(
@@ -509,8 +648,21 @@ pub(super) fn record_with_context(
             );
         }
         history.entries.remove(0);
-    }
-    super::config::write_atomic(&dir.join(FILE_NAME), &history).map_err(|error| error.to_string())
+    };
+    write_history_bytes(dir, &bytes)
+}
+
+/// The size check and the write use the same serialized bytes.
+fn write_history_bytes(dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    file.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    file.persist(dir.join(FILE_NAME))
+        .map_err(|error| error.error.to_string())?;
+    Ok(())
 }
 
 // Reversal data is local only. Do not retain URL credentials or query tokens.
@@ -526,6 +678,24 @@ mod reversal {
         rows: Vec<Row>,
         lua: Vec<Row>,
         members: Vec<Member>,
+        // Missing on old baselines: never interpret an unknown catalog as empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_catalog: Option<Vec<SharedGroup>>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct SharedGroup {
+        id: String,
+        name: String,
+        mods_digest: [u8; 32],
+        members: Vec<SharedMember>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct SharedMember {
+        id: String,
+        key: String,
+        label: String,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,7 +757,7 @@ mod reversal {
                 mod_label(spec)
             }
         };
-        // Group attachments are not restorable: they reference shared data that may have changed.
+        // Attachments retain their own settings; restoration checks the shared group ID.
         let value = if row_spec(&value).is_none_or(safe_spec) {
             Some(value)
         } else {
@@ -599,6 +769,32 @@ mod reversal {
             value,
             group_id: None,
         })
+    }
+
+    fn group_mods_digest(group: &crate::state::ModGroup) -> Result<[u8; 32], String> {
+        let bytes = serde_json::to_vec(&group.mods).map_err(|error| error.to_string())?;
+        Ok(Sha256::digest(bytes).into())
+    }
+
+    fn validate_group_digest(
+        data: &ModData_v0_1_0,
+        target: &Target,
+        expected: &[u8; 32],
+    ) -> Result<(), String> {
+        let id = target
+            .group_id
+            .as_ref()
+            .ok_or("Missing original shared group identity")?;
+        let mut groups = data.groups.values().filter(|g| &g.id == id);
+        let group = groups
+            .next()
+            .ok_or("Original shared group no longer exists")?;
+        if groups.next().is_some() || &group_mods_digest(group)? != expected {
+            return Err(
+                "Shared group configuration changed; revert the attachment manually".into(),
+            );
+        }
+        Ok(())
     }
 
     impl Snapshot {
@@ -652,6 +848,28 @@ mod reversal {
                 rows,
                 lua,
                 members,
+                group_catalog: Some(
+                    data.groups
+                        .iter()
+                        .map(|(name, group)| {
+                            Some(SharedGroup {
+                                id: group.id.clone(),
+                                name: name.clone(),
+                                mods_digest: group_mods_digest(group).ok()?,
+                                members: group
+                                    .mods
+                                    .iter()
+                                    .filter(|mc| !crate::bitfix::is_patch_spec(&mc.spec))
+                                    .map(|mc| SharedMember {
+                                        id: mc.id.clone(),
+                                        key: config_key(&mc.spec.url),
+                                        label: mod_label(&mc.spec.url),
+                                    })
+                                    .collect(),
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?,
+                ),
             })
         }
     }
@@ -715,6 +933,15 @@ mod reversal {
         pub(crate) summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub(crate) reverted_at: Option<u64>,
+        // None for old records and non-group changes; Some for a recorded group toggle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(crate) affected_mods: Option<Vec<String>>,
+        // Group member identities for Last changed, even when a selection delta
+        // cannot be attributed uniquely to this group.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub(super) affected_keys: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_digest: Option<[u8; 32]>,
         edit: Edit,
     }
 
@@ -763,6 +990,9 @@ mod reversal {
                 summary,
                 edit,
                 reverted_at: None,
+                affected_mods: None,
+                affected_keys: Vec::new(),
+                group_digest: None,
             },
         }
     }
@@ -1000,10 +1230,227 @@ mod reversal {
             Change::Updated { after, .. } => (Kind::Updated, Some(after)),
             Change::Reordered { name, .. } => (Kind::Reordered, Some(name)),
             Change::ProfileSwitched => (Kind::Profile, None),
-            Change::BitfixChanged(_) => return false,
+            Change::BitfixChanged(_) | Change::GroupReport { .. } => return false,
             Change::Reversible(_) => return false,
         };
         candidate.kind == kind && name.is_none_or(|name| candidate.aliases.contains(name))
+    }
+
+    // The configuration snapshot determines membership details. Installed
+    // selection identities are used only to decide whether to hide a duplicate
+    // diagnostic row; they may differ for local sources or simultaneous edits.
+    fn affected_attachment_members(
+        snapshot: &Snapshot,
+        attachment: &str,
+        group: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        snapshot
+            .members
+            .iter()
+            .filter(|member| {
+                member.attachment == attachment
+                    && member.group == group
+                    && member.enabled
+                    && member.group_enabled
+            })
+            .map(|member| (member.label.clone(), member.spec_key.clone()))
+            .unzip()
+    }
+
+    // Attaching/detaching a group changes its configured membership even for
+    // disabled entries. Do not describe those entries as installed mods.
+    fn attachment_members(
+        snapshot: &Snapshot,
+        attachment: &str,
+        group: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        snapshot
+            .members
+            .iter()
+            .filter(|member| member.attachment == attachment && member.group == group)
+            .map(|member| {
+                let label = if member.enabled && member.group_enabled {
+                    member.label.clone()
+                } else {
+                    format!("{} (disabled)", member.label)
+                };
+                (label, member.spec_key.clone())
+            })
+            .unzip()
+    }
+
+    // A row may be removed only if every actual diagnostic with this kind and
+    // label is covered. Unchanged sources never enter the evidence set. If an
+    // independent edit has the same label, preserve all ambiguous rows. The
+    // count guard also prevents removal after another candidate consumed a row.
+    fn suppress_group_diagnostics(
+        changes: &mut Vec<Change>,
+        evidence: &[SourcedChange],
+        covered: impl Fn(&Change, &str) -> bool,
+    ) {
+        fn diagnostic_key(change: &Change) -> Option<(std::mem::Discriminant<Change>, String)> {
+            let label = match change {
+                Change::Added(name)
+                | Change::Removed(name)
+                | Change::AddedToList(name)
+                | Change::RemovedFromList(name)
+                | Change::Enabled(name)
+                | Change::Disabled(name) => name,
+                _ => return None,
+            };
+            Some((std::mem::discriminant(change), label.clone()))
+        }
+        let mut totals = HashMap::<_, (usize, usize)>::new();
+        for (change, source) in evidence {
+            if let Some(key) = diagnostic_key(change) {
+                let counts = totals.entry(key).or_default();
+                counts.0 += 1;
+                if source
+                    .as_ref()
+                    .is_some_and(|(lua, key)| !*lua && covered(change, key))
+                {
+                    counts.1 += 1;
+                }
+            }
+        }
+        let mut remaining = HashMap::<_, usize>::new();
+        for change in changes.iter() {
+            if let Some(key) = diagnostic_key(change) {
+                *remaining.entry(key).or_default() += 1;
+            }
+        }
+        changes.retain(|change| {
+            let Some(key) = diagnostic_key(change) else {
+                return true;
+            };
+            !totals.get(&key).is_some_and(|&(total, covered)| {
+                total == covered && remaining.get(&key) == Some(&total)
+            })
+        });
+    }
+
+    fn coalesce_group_toggles(
+        changes: &mut Vec<Change>,
+        before: &[SelectedMod],
+        after: &[SelectedMod],
+        a: &Snapshot,
+        b: &Snapshot,
+        candidates: &mut [Candidate],
+        evidence: &[SourcedChange],
+    ) {
+        use std::collections::HashSet;
+        let same_member = |x: &Member, y: &Member| {
+            x.attachment == y.attachment
+                && x.group == y.group
+                && x.id == y.id
+                && x.spec_key == y.spec_key
+        };
+        // Use the enabled side of the historical attachment, independently of
+        // the conservative suppression checks below. Already disabled members
+        // are excluded; overlapping individual changes remain separate.
+        for candidate in candidates.iter_mut() {
+            if let Edit::Field {
+                target,
+                field,
+                after,
+                ..
+            } = &candidate.action.edit
+                && field == "enabled"
+                && let Some(group) = target.group_id.as_deref()
+                && let Some(enabled) = after.as_bool()
+            {
+                let (names, keys) =
+                    affected_attachment_members(if enabled { b } else { a }, &target.id, group);
+                candidate.action.affected_mods = Some(names);
+                candidate.action.affected_keys = keys;
+            }
+        }
+        let mut deltas: HashMap<&str, (usize, usize)> = HashMap::new();
+        let mut blocked = HashSet::new();
+        for old in &a.members {
+            let mut matching = b.members.iter().filter(|new| same_member(old, new));
+            let Some(new) = matching.next() else {
+                blocked.insert(old.spec_key.as_str());
+                continue;
+            };
+            if matching.next().is_some() || old.enabled != new.enabled {
+                blocked.insert(old.spec_key.as_str());
+                continue;
+            }
+            if old.group_enabled == new.group_enabled || !old.enabled {
+                continue;
+            }
+            let group_action = candidates.iter().any(|c| matches!(
+                &c.action.edit,
+                Edit::Field { target, field, before, after, .. }
+                    if target.id == old.attachment && target.group_id.as_ref() == Some(&old.group)
+                    && field == "enabled" && before.as_bool() == Some(old.group_enabled)
+                    && after.as_bool() == Some(new.group_enabled)
+            ));
+            if !group_action {
+                blocked.insert(old.spec_key.as_str());
+                continue;
+            }
+            let delta = deltas.entry(old.spec_key.as_str()).or_default();
+            if new.group_enabled {
+                delta.1 += 1;
+            } else {
+                delta.0 += 1;
+            }
+        }
+        for new in &b.members {
+            if a.members.iter().filter(|old| same_member(old, new)).count() != 1 {
+                blocked.insert(new.spec_key.as_str());
+            }
+        }
+        // An independent standalone edit of the same source must remain visible.
+        let standalone = |snapshot: &Snapshot, key: &str| {
+            let mut rows = snapshot
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let value = row.value.as_ref()?;
+                    (config_key(row_spec(value)?) == key)
+                        .then(|| (row.id.clone(), field(value, "enabled")))
+                })
+                .collect::<Vec<_>>();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        let mut suppressed = HashMap::new();
+        for (key, (removed, added)) in deltas {
+            if blocked.contains(key)
+                || (removed > 0 && added > 0)
+                || standalone(a, key) != standalone(b, key)
+            {
+                continue;
+            }
+            let old_count = before
+                .iter()
+                .filter(|m| !m.lua && m.config_key == key)
+                .count();
+            let new_count = after
+                .iter()
+                .filter(|m| !m.lua && m.config_key == key)
+                .count();
+            let direction = if removed > 0 && old_count.checked_sub(new_count) == Some(removed) {
+                Some(false)
+            } else if added > 0 && new_count.checked_sub(old_count) == Some(added) {
+                Some(true)
+            } else {
+                None
+            };
+            if let Some(direction) = direction {
+                suppressed.insert(key, direction);
+            }
+        }
+        if !suppressed.is_empty() {
+            suppress_group_diagnostics(changes, evidence, |change, key| match change {
+                Change::Enabled(_) => suppressed.get(key) == Some(&true),
+                Change::Disabled(_) => suppressed.get(key) == Some(&false),
+                _ => false,
+            });
+        }
     }
 
     pub(super) fn enrich(
@@ -1087,6 +1534,14 @@ mod reversal {
             ));
         }
         list_changes(Scope::Lua, &a.lua, &b.lua, before, after, &mut candidates);
+        let evidence = if a.profile == b.profile {
+            sourced_differences(before, after, Some(old), Some(new))
+        } else {
+            Vec::new()
+        };
+        if a.profile == b.profile {
+            coalesce_group_toggles(changes, before, after, a, b, &mut candidates, &evidence);
+        }
         // Replace informational rows only when correspondence is unambiguous. Other
         // configuration changes (e.g. priority on a disabled mod) get their own row.
         let mut matched = std::collections::HashSet::new();
@@ -1120,6 +1575,321 @@ mod reversal {
                 .into_iter()
                 .map(|c| Change::Reversible(Box::new(c.action))),
         );
+        group_structure_changes(changes, before, after, old, new, a, b, &evidence);
+    }
+
+    // Structural group changes are keyed by stable attachment/group/member IDs.
+    // Never use a display label alone to decide which diagnostics can disappear.
+    #[allow(clippy::too_many_arguments)]
+    fn group_structure_changes(
+        changes: &mut Vec<Change>,
+        before: &[SelectedMod],
+        after: &[SelectedMod],
+        old: &Context,
+        new: &Context,
+        a: &Snapshot,
+        b: &Snapshot,
+        evidence: &[SourcedChange],
+    ) {
+        use std::collections::{BTreeMap, BTreeSet};
+        // A report may cover an entire shared group (including unattached members),
+        // or a single attachment in the active profile. Keep those scopes separate.
+        let mut events = Vec::<Change>::new();
+        let mut shared_events = BTreeMap::<String, usize>::new();
+        let mut shared_removed = BTreeSet::<String>::new();
+        let mut shared_member_deltas = BTreeSet::<(String, String, String, bool)>::new();
+        if let Some((old_catalog, new_catalog)) =
+            a.group_catalog.as_ref().zip(b.group_catalog.as_ref())
+        {
+            for previous in old_catalog {
+                if old_catalog.iter().filter(|g| g.id == previous.id).count() != 1 {
+                    continue;
+                }
+                let mut matches = new_catalog.iter().filter(|g| g.id == previous.id);
+                let current = matches.next();
+                if matches.next().is_some() {
+                    continue;
+                }
+                let mut details = Vec::new();
+                let mut keys = BTreeSet::new();
+                let summary = if let Some(current) = current {
+                    // A change of source under the same ID counts as removing the old
+                    // source and adding the new source. Reordering alone is not membership.
+                    for (left, right, added) in [
+                        (&previous.members, &current.members, false),
+                        (&current.members, &previous.members, true),
+                    ] {
+                        for member in left {
+                            if left.iter().filter(|m| m.id == member.id).count() != 1
+                                || right.iter().filter(|m| m.id == member.id).count() > 1
+                                || right
+                                    .iter()
+                                    .any(|m| m.id == member.id && m.key == member.key)
+                            {
+                                continue;
+                            }
+                            details.push(format!(
+                                "{}: {}",
+                                if added { "Added" } else { "Removed" },
+                                member.label
+                            ));
+                            keys.insert(member.key.clone());
+                            shared_member_deltas.insert((
+                                previous.id.clone(),
+                                member.id.clone(),
+                                member.key.clone(),
+                                added,
+                            ));
+                        }
+                    }
+                    format!("Updated: Group: {}", current.name)
+                } else {
+                    shared_removed.insert(previous.id.clone());
+                    for member in &previous.members {
+                        details.push(member.label.clone());
+                        keys.insert(member.key.clone());
+                    }
+                    format!("Deleted: Group: {}", previous.name)
+                };
+                if current.is_none() || !details.is_empty() {
+                    shared_events.insert(previous.id.clone(), events.len());
+                    events.push(Change::GroupReport {
+                        summary,
+                        affected_mods: details,
+                        affected_keys: keys.into_iter().collect(),
+                    });
+                }
+            }
+        }
+        // Profile switching does not imply attaching or removing groups. Shared
+        // definitions can still have changed between the two verified installations.
+        if a.profile != b.profile {
+            changes.extend(events);
+            return;
+        }
+        let mut attachments = BTreeMap::<(String, String, bool), usize>::new();
+        for (left, right, added) in [(&a.rows, &b.rows, false), (&b.rows, &a.rows, true)] {
+            let ids = left.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+            for (index, row) in left.iter().enumerate() {
+                let Some(group_id) = &row.group_id else {
+                    continue;
+                };
+                if left.iter().filter(|r| r.id == row.id).count() != 1
+                    || right.iter().filter(|r| r.id == row.id).count() > 1
+                    || right
+                        .iter()
+                        .any(|r| r.id == row.id && r.group_id.as_ref() == Some(group_id))
+                {
+                    continue;
+                }
+                // A shared deletion gets a single report, not another detach row.
+                if !added && shared_removed.contains(group_id) {
+                    continue;
+                }
+                let summary = format!("{}: {}", if added { "Added" } else { "Removed" }, row.label);
+                // Guard the full shared mod configuration, not just its name or
+                // visible members. A renamed group still has the same stable ID.
+                let find_digest = |snapshot: &Snapshot| -> Option<[u8; 32]> {
+                    let mut groups = snapshot
+                        .group_catalog
+                        .as_ref()?
+                        .iter()
+                        .filter(|g| &g.id == group_id);
+                    let digest = groups.next()?.mods_digest;
+                    groups.next().is_none().then_some(digest)
+                };
+                let digest =
+                    find_digest(b).filter(|digest| added || find_digest(a) == Some(*digest));
+                let target = Target {
+                    scope: Scope::Profile(b.profile.clone()),
+                    id: row.id.clone(),
+                    group_id: Some(group_id.clone()),
+                };
+                // The attachment existed on this side of the historical change.
+                // Capture all configured members, including disabled ones, even if
+                // the installed selection contains ambiguous or differently resolved sources.
+                let (affected_mods, affected_keys) =
+                    attachment_members(if added { b } else { a }, &row.id, group_id);
+                let change = if let Some(value) = &row.value
+                    && let Some(digest) = digest
+                    && !right.iter().any(|r| r.id == row.id)
+                {
+                    let edit = if added {
+                        Edit::Delete {
+                            target,
+                            expected: value.clone(),
+                        }
+                    } else {
+                        Edit::Restore {
+                            target,
+                            value: value.clone(),
+                            position: position(&ids, index),
+                        }
+                    };
+                    let mut action = candidate(
+                        if added { Kind::Added } else { Kind::Removed },
+                        vec![],
+                        summary,
+                        edit,
+                    )
+                    .action;
+                    action.affected_mods = Some(affected_mods);
+                    action.affected_keys = affected_keys;
+                    action.group_digest = Some(digest);
+                    Change::Reversible(Box::new(action))
+                } else {
+                    Change::GroupReport {
+                        summary,
+                        affected_mods,
+                        affected_keys,
+                    }
+                };
+                attachments.insert((row.id.clone(), group_id.clone(), added), events.len());
+                events.push(change);
+            }
+        }
+        // A structural edit changes configured occurrences even if the resolved
+        // file was already installed through another group (or remains disabled).
+        // Separately verify effective selection changes before folding them.
+        let same_member = |x: &Member, y: &Member| {
+            x.attachment == y.attachment
+                && x.group == y.group
+                && x.id == y.id
+                && x.spec_key == y.spec_key
+        };
+        let mut effects = Vec::<(&Member, bool)>::new();
+        let mut blocked = BTreeSet::new();
+        for (left, right, added) in [
+            (&a.members, &b.members, false),
+            (&b.members, &a.members, true),
+        ] {
+            for member in left {
+                let mut matching = right.iter().filter(|m| same_member(m, member));
+                if let Some(other) = matching.next() {
+                    if matching.next().is_some()
+                        || other.enabled != member.enabled
+                        || other.group_enabled != member.group_enabled
+                    {
+                        blocked.insert(member.spec_key.clone());
+                    }
+                    continue;
+                }
+                if left.iter().filter(|m| same_member(m, member)).count() != 1 {
+                    blocked.insert(member.spec_key.clone());
+                    continue;
+                }
+                let attachment = attachments
+                    .get(&(member.attachment.clone(), member.group.clone(), added))
+                    .copied();
+                let shared = if (!added && shared_removed.contains(&member.group))
+                    || shared_member_deltas.contains(&(
+                        member.group.clone(),
+                        member.id.clone(),
+                        member.spec_key.clone(),
+                        added,
+                    )) {
+                    shared_events.get(&member.group).copied()
+                } else {
+                    None
+                };
+                // An attachment takes precedence over a simultaneous membership edit.
+                if attachment.or(shared).is_some() {
+                    effects.push((member, added));
+                } else {
+                    blocked.insert(member.spec_key.clone());
+                }
+            }
+        }
+        let standalone = |snapshot: &Snapshot, key: &str| {
+            let mut rows = snapshot
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    let value = row.value.as_ref()?;
+                    (config_key(row_spec(value)?) == key).then(|| (row.id.clone(), value.clone()))
+                })
+                .collect::<Vec<_>>();
+            rows.sort_by(|x, y| x.0.cmp(&y.0));
+            rows
+        };
+        let mut deltas = BTreeMap::<String, (usize, usize, usize, usize)>::new();
+        for (member, added) in &effects {
+            let d = deltas.entry(member.spec_key.clone()).or_default();
+            let enabled = member.enabled && member.group_enabled;
+            if *added {
+                d.1 += 1;
+                d.3 += if enabled { 1 } else { 0 };
+            } else {
+                d.0 += 1;
+                d.2 += if enabled { 1 } else { 0 };
+            }
+        }
+        let mut confirmed_membership = BTreeMap::<String, bool>::new();
+        let mut confirmed_selection = BTreeMap::<String, bool>::new();
+        for (key, (removed, added, disabled, enabled)) in deltas {
+            if blocked.contains(&key)
+                || (removed > 0 && added > 0)
+                || standalone(a, &key) != standalone(b, &key)
+            {
+                continue;
+            }
+            let old_count = before
+                .iter()
+                .filter(|m| !m.lua && m.config_key == key)
+                .count();
+            let new_count = after
+                .iter()
+                .filter(|m| !m.lua && m.config_key == key)
+                .count();
+            let old_config = old
+                .configured
+                .iter()
+                .filter(|m| !m.lua && m.key == key)
+                .count();
+            let new_config = new
+                .configured
+                .iter()
+                .filter(|m| !m.lua && m.key == key)
+                .count();
+            if removed > 0
+                && old_config.checked_sub(new_config) == Some(removed)
+                && old_count
+                    .checked_sub(new_count)
+                    .is_some_and(|count| count <= disabled)
+            {
+                if old_count.checked_sub(new_count) == Some(disabled) {
+                    confirmed_selection.insert(key.clone(), false);
+                }
+                confirmed_membership.insert(key, false);
+            } else if added > 0
+                && new_config.checked_sub(old_config) == Some(added)
+                && new_count
+                    .checked_sub(old_count)
+                    .is_some_and(|count| count <= enabled)
+            {
+                if new_count.checked_sub(old_count) == Some(enabled) {
+                    confirmed_selection.insert(key.clone(), true);
+                }
+                confirmed_membership.insert(key, true);
+            }
+        }
+        if !confirmed_membership.is_empty() {
+            suppress_group_diagnostics(changes, evidence, |change, key| match change {
+                // AddedToList/RemovedFromList already consume exact configured
+                // occurrence deltas in sourced_differences. They do not require
+                // a corresponding increase/decrease in deduplicated PAK count.
+                Change::AddedToList(_) => confirmed_membership.get(key) == Some(&true),
+                Change::RemovedFromList(_) => confirmed_membership.get(key) == Some(&false),
+                Change::Added(_) | Change::Enabled(_) => {
+                    confirmed_selection.get(key) == Some(&true)
+                }
+                Change::Removed(_) | Change::Disabled(_) => {
+                    confirmed_selection.get(key) == Some(&false)
+                }
+                _ => false,
+            });
+        }
+        changes.extend(events);
     }
 
     fn unique_index(rows: &[Value], id: &str) -> Result<Option<usize>, String> {
@@ -1279,12 +2049,25 @@ mod reversal {
         let mut rows = current_rows(data, &target.scope)?;
         let index = unique_index(&rows, &target.id)?;
         if let Some(group_id) = &target.group_id {
-            let group = index
-                .and_then(|i| rows[i].get("group_name"))
-                .and_then(Value::as_str)
-                .and_then(|name| data.groups.get(name));
-            if group.is_none_or(|group| &group.id != group_id) {
-                return Err("Original group was replaced".into());
+            let mut matching = data
+                .groups
+                .iter()
+                .filter(|(_, group)| &group.id == group_id);
+            let (group_name, _) = matching
+                .next()
+                .ok_or("Original shared group no longer exists")?;
+            if matching.next().is_some() {
+                return Err("Duplicate shared group identity".into());
+            }
+            // A restore has no current attachment. All other operations must still
+            // refer to the original shared group (including after a group rename).
+            if !matches!(edit, Edit::Restore { .. })
+                && index
+                    .and_then(|i| rows[i].get("group_name"))
+                    .and_then(Value::as_str)
+                    != Some(group_name.as_str())
+            {
+                return Err("Original group attachment was replaced".into());
             }
         }
         match edit {
@@ -1321,7 +2104,8 @@ mod reversal {
             } => {
                 if index.is_some()
                     || row_id(value) != Some(target.id.as_str())
-                    || row_spec(value).is_none_or(|spec| !safe_spec(spec))
+                    || (target.group_id.is_none()
+                        && row_spec(value).is_none_or(|spec| !safe_spec(spec)))
                 {
                     return Err("Entry already exists or is not restorable".into());
                 }
@@ -1333,8 +2117,37 @@ mod reversal {
                 }) {
                     return Err("A matching mod already exists in this list".into());
                 }
+                let mut value = value.clone();
+                if let Some(group_id) = &target.group_id {
+                    let (name, group) = data
+                        .groups
+                        .iter()
+                        .find(|(_, group)| &group.id == group_id)
+                        .ok_or("Original shared group no longer exists")?;
+                    if !matches!(target.scope, Scope::Profile(_))
+                        || row_spec(&value).is_some()
+                        || value.get("group_name").and_then(Value::as_str).is_none()
+                        || rows.iter().any(|row| {
+                            row.get("group_name").and_then(Value::as_str) == Some(name.as_str())
+                        })
+                    {
+                        return Err("Group attachment already exists or is invalid".into());
+                    }
+                    if let Some(overrides) =
+                        value.get("member_overrides").and_then(Value::as_object)
+                        && overrides.keys().any(|id| {
+                            !group
+                                .mods
+                                .iter()
+                                .any(|mc| mc.member_id.as_ref() == Some(id))
+                        })
+                    {
+                        return Err("Group members changed; restore the attachment manually".into());
+                    }
+                    value["group_name"] = Value::from(name.clone());
+                }
                 let i = insertion_index(&rows, position)?;
-                rows.insert(i, value.clone());
+                rows.insert(i, value);
             }
             Edit::Delete { expected, .. } => {
                 let i = index.ok_or("Entry was already removed")?;
@@ -1362,6 +2175,17 @@ mod reversal {
     }
 
     impl RevertAction {
+        pub(super) fn changed_id(&self) -> Option<&str> {
+            match &self.edit {
+                Edit::Field { target, .. }
+                | Edit::Restore { target, .. }
+                | Edit::Delete { target, .. }
+                | Edit::Move { target, .. } => Some(&target.id),
+                Edit::Member { after, .. } => Some(&after.id),
+                Edit::Profile { .. } => None,
+            }
+        }
+
         pub(crate) fn apply(&self, state: &mut State) -> Result<(), String> {
             if self.reverted_at.is_some() {
                 return Err("This change has already been reverted".into());
@@ -1383,6 +2207,13 @@ mod reversal {
                 if matching.len() != 1 || &matching[0].version != version {
                     return Err("Installed version changed again or is ambiguous".into());
                 }
+            }
+            if let Some(expected) = &self.group_digest {
+                let target = match &self.edit {
+                    Edit::Restore { target, .. } | Edit::Delete { target, .. } => target,
+                    _ => return Err("Invalid group restoration data".into()),
+                };
+                validate_group_digest(&state.mod_data, target, expected)?;
             }
             let restore_spec = match &self.edit {
                 Edit::Restore { value, .. } => row_spec(value),
@@ -1613,6 +2444,9 @@ mod reversal {
                 summary: "Enabled: a.pak".into(),
                 edit,
                 reverted_at: None,
+                affected_mods: None,
+                affected_keys: Vec::new(),
+                group_digest: None,
             };
             let mut history = History::default();
             for unix_seconds in [10, 20] {
@@ -1620,6 +2454,7 @@ mod reversal {
                     unix_seconds,
                     mintfixed_version: "test".into(),
                     changes: vec![Change::Reversible(Box::new(action.clone()))],
+                    changed_keys: Vec::new(),
                 });
             }
             // Old JSON has no status field, and remains readable.
@@ -1638,6 +2473,605 @@ mod reversal {
                 assert_eq!(action.reverted_at, expected);
             }
             assert!(data.profiles["default"].mods.len() == 2);
+        }
+
+        #[test]
+        fn group_toggle_coalesces_only_its_own_selection_changes() {
+            let snapshot = |enabled| {
+                let mut attachment = row(
+                    serde_json::json!({
+                        "id": "attachment", "group_name": "Test", "enabled": enabled
+                    }),
+                    false,
+                )
+                .unwrap();
+                attachment.group_id = Some("group-id".into());
+                Snapshot {
+                    profile: "profile".into(),
+                    rows: vec![attachment],
+                    lua: vec![],
+                    group_catalog: None,
+                    members: ["a.pak", "b.pak"]
+                        .iter()
+                        .map(|spec| Member {
+                            attachment: "attachment".into(),
+                            group: "group-id".into(),
+                            id: (*spec).into(),
+                            spec_key: config_key(spec),
+                            label: (*spec).into(),
+                            group_label: "Test".into(),
+                            enabled: true,
+                            group_enabled: enabled,
+                        })
+                        .collect(),
+                }
+            };
+            let selected = vec![
+                SelectedMod::new("a.pak", None, None),
+                SelectedMod::new("b.pak", None, None),
+            ];
+            let context = |enabled| {
+                let mut context = Context::new(
+                    Some("profile"),
+                    vec![
+                        ConfiguredMod::new("a.pak", false),
+                        ConfiguredMod::new("b.pak", false),
+                    ],
+                    false,
+                );
+                context.reversal = Some(snapshot(enabled));
+                context
+            };
+            for enabled in [false, true] {
+                let (before, after) = if enabled {
+                    (&[][..], selected.as_slice())
+                } else {
+                    (selected.as_slice(), &[][..])
+                };
+                let old = context(!enabled);
+                let new = context(enabled);
+                let mut changes = contextual_differences(before, after, Some(&old), Some(&new));
+                assert_eq!(changes.len(), 2);
+                enrich(&mut changes, before, after, Some(&old), Some(&new));
+                assert_eq!(changes.len(), 1);
+                let Change::Reversible(action) = &changes[0] else {
+                    panic!("expected group toggle")
+                };
+                assert_eq!(
+                    action.summary,
+                    if enabled {
+                        "Enabled: Group: Test"
+                    } else {
+                        "Disabled: Group: Test"
+                    }
+                );
+                assert_eq!(
+                    action.affected_mods.as_deref(),
+                    Some(&["a.pak".to_owned(), "b.pak".to_owned()][..])
+                );
+                let encoded = serde_json::to_value(action).unwrap();
+                let restored: RevertAction = serde_json::from_value(encoded.clone()).unwrap();
+                assert_eq!(&restored, action.as_ref());
+                let mut legacy = encoded;
+                legacy.as_object_mut().unwrap().remove("affected_mods");
+                let legacy: RevertAction = serde_json::from_value(legacy).unwrap();
+                assert!(legacy.affected_mods.is_none());
+                assert_eq!(changed_selection_keys(before, after).len(), 2);
+            }
+            // A simultaneous independent member change must not be hidden.
+            let old = context(true);
+            let mut new = context(false);
+            new.reversal.as_mut().unwrap().members[0].enabled = false;
+            let mut changes = contextual_differences(&selected, &[], Some(&old), Some(&new));
+            enrich(&mut changes, &selected, &[], Some(&old), Some(&new));
+            assert!(changes.contains(&Change::Disabled("a.pak".into())));
+            assert!(!changes.contains(&Change::Disabled("b.pak".into())));
+            assert!(changes.iter().any(|change| matches!(change, Change::Reversible(action)
+                if action.summary == "Disabled: Group: Test"
+                    && action.affected_mods.as_deref() == Some(&["a.pak".to_owned(), "b.pak".to_owned()][..]))));
+            let old = context(true);
+            let new = context(false);
+            // A retained unrelated source with the same basename is unchanged.
+            let unrelated = SelectedMod::new("other/a.pak", None, None);
+            let mut all = selected.clone();
+            all.push(unrelated.clone());
+            let mut changes = contextual_differences(
+                &all,
+                std::slice::from_ref(&unrelated),
+                Some(&old),
+                Some(&new),
+            );
+            enrich(
+                &mut changes,
+                &all,
+                std::slice::from_ref(&unrelated),
+                Some(&old),
+                Some(&new),
+            );
+            assert!(
+                matches!(changes.as_slice(), [Change::Reversible(action)] if action.summary == "Disabled: Group: Test")
+            );
+            // A simultaneous removal of that unrelated source remains visible.
+            let mut changes = contextual_differences(&all, &[], Some(&old), Some(&new));
+            enrich(&mut changes, &all, &[], Some(&old), Some(&new));
+            assert!(changes.contains(&Change::Removed("a.pak".into())));
+        }
+
+        #[test]
+        fn group_details_exclude_members_that_were_already_disabled() {
+            let snapshot = |enabled| {
+                let mut attachment = row(
+                    serde_json::json!({
+                        "id": "attachment", "group_name": "Test", "enabled": enabled
+                    }),
+                    false,
+                )
+                .unwrap();
+                attachment.group_id = Some("group-id".into());
+                Snapshot {
+                    profile: "profile".into(),
+                    rows: vec![attachment],
+                    lua: vec![],
+                    group_catalog: None,
+                    members: [("a.pak", true), ("b.pak", false)]
+                        .into_iter()
+                        .map(|(spec, member_enabled)| Member {
+                            attachment: "attachment".into(),
+                            group: "group-id".into(),
+                            id: spec.into(),
+                            spec_key: config_key(spec),
+                            label: spec.into(),
+                            group_label: "Test".into(),
+                            enabled: member_enabled,
+                            group_enabled: enabled,
+                        })
+                        .collect(),
+                }
+            };
+            let context = |enabled| {
+                let mut context = Context::new(
+                    Some("profile"),
+                    vec![
+                        ConfiguredMod::new("a.pak", false),
+                        ConfiguredMod::new("b.pak", false),
+                    ],
+                    false,
+                );
+                context.reversal = Some(snapshot(enabled));
+                context
+            };
+            let before = [SelectedMod::new("a.pak", None, None)];
+            let old = context(true);
+            let new = context(false);
+            let mut changes = contextual_differences(&before, &[], Some(&old), Some(&new));
+            enrich(&mut changes, &before, &[], Some(&old), Some(&new));
+            let [Change::Reversible(action)] = changes.as_slice() else {
+                panic!("expected one group change")
+            };
+            assert_eq!(
+                action.affected_mods.as_deref(),
+                Some(&["a.pak".to_owned()][..])
+            );
+            // The recency index still includes the affected mod even though its separate row is gone.
+            let recent = recent_from_entries(&[Entry {
+                unix_seconds: 1,
+                mintfixed_version: "test".into(),
+                changes,
+                changed_keys: changed_selection_keys(&before, &[]),
+            }]);
+            assert_eq!(recent.rank("a", "a.pak"), Some(0));
+            assert_eq!(recent.rank("b", "b.pak"), None);
+        }
+
+        #[test]
+        fn group_attachment_reversal_checks_group_and_preserves_member_overrides() {
+            let (mut data, scope) = fixture();
+            let group = data.groups.get_mut("default").unwrap();
+            let mut member = mod_config("member-row", "member.pak", true);
+            member.member_id = Some("member-override".into());
+            group.mods = vec![member];
+            let digest = group_mods_digest(group).unwrap();
+            let target = Target {
+                scope: scope.clone(),
+                id: "attachment".into(),
+                group_id: Some(group.id.clone()),
+            };
+            let value = serde_json::json!({"id":"attachment", "group_name":"default", "enabled":true, "member_overrides":{"member-override":false}});
+            let edit = Edit::Restore {
+                target: target.clone(),
+                value: value.clone(),
+                position: Position {
+                    previous: Some("b".into()),
+                    next: None,
+                },
+            };
+            validate_group_digest(&data, &target, &digest).unwrap();
+            apply_edit(&mut data, &edit).unwrap();
+            assert_eq!(current_rows(&data, &scope).unwrap()[2], value);
+            assert!(apply_edit(&mut data, &edit).is_err());
+            let remove = Edit::Delete {
+                target: target.clone(),
+                expected: value,
+            };
+            apply_edit(&mut data, &remove).unwrap();
+            assert_eq!(current_rows(&data, &scope).unwrap().len(), 2);
+            data.groups.get_mut("default").unwrap().mods[0].enabled = false;
+            assert!(validate_group_digest(&data, &target, &digest).is_err());
+        }
+
+        #[test]
+        fn group_lifecycle_records_attach_detach_delete_and_membership() {
+            let catalog = |names: &[&str]| SharedGroup {
+                id: "group-id".into(),
+                name: "Test".into(),
+                mods_digest: [1; 32],
+                members: names
+                    .iter()
+                    .map(|name| SharedMember {
+                        id: (*name).into(),
+                        key: config_key(name),
+                        label: (*name).into(),
+                    })
+                    .collect(),
+            };
+            let ctx = |attached: bool, group: Option<SharedGroup>| {
+                let mut context = Context::new(
+                    Some("profile"),
+                    if attached {
+                        group
+                            .iter()
+                            .flat_map(|g| &g.members)
+                            .map(|m| ConfiguredMod::new(&m.label, false))
+                            .collect()
+                    } else {
+                        vec![]
+                    },
+                    false,
+                );
+                let mut rows = Vec::new();
+                let mut members = Vec::new();
+                if attached && let Some(group) = &group {
+                    let mut attachment = row(
+                        serde_json::json!({"id":"attachment", "group_name":"Test", "enabled":true}),
+                        false,
+                    )
+                    .unwrap();
+                    attachment.group_id = Some(group.id.clone());
+                    rows.push(attachment);
+                    members.extend(group.members.iter().map(|m| Member {
+                        attachment: "attachment".into(),
+                        group: group.id.clone(),
+                        id: m.id.clone(),
+                        spec_key: m.key.clone(),
+                        label: m.label.clone(),
+                        group_label: "Test".into(),
+                        enabled: m.label != "disabled.pak",
+                        group_enabled: true,
+                    }));
+                }
+                context.reversal = Some(Snapshot {
+                    profile: "profile".into(),
+                    rows,
+                    lua: vec![],
+                    members,
+                    group_catalog: Some(group.into_iter().collect()),
+                });
+                context
+            };
+            let full = catalog(&["a.pak", "disabled.pak"]);
+            let detached = ctx(false, Some(full.clone()));
+            let attached = ctx(true, Some(full.clone()));
+            let selected = vec![SelectedMod::new("a.pak", None, None)];
+            let diff = |a: &Context, b: &Context, before: &[SelectedMod], after: &[SelectedMod]| {
+                let mut changes = contextual_differences(before, after, Some(a), Some(b));
+                enrich(&mut changes, before, after, Some(a), Some(b));
+                changes
+            };
+            for (a, b, before, after, summary) in [
+                (
+                    &detached,
+                    &attached,
+                    &[][..],
+                    selected.as_slice(),
+                    "Added: Group: Test",
+                ),
+                (
+                    &attached,
+                    &detached,
+                    selected.as_slice(),
+                    &[][..],
+                    "Removed: Group: Test",
+                ),
+            ] {
+                let changes = diff(a, b, before, after);
+                let [Change::Reversible(action)] = changes.as_slice() else {
+                    panic!("expected a single attachment event: {changes:?}")
+                };
+                assert_eq!(action.summary, summary);
+                assert_eq!(
+                    action.affected_mods.as_deref(),
+                    Some(&["a.pak".to_owned(), "disabled.pak (disabled)".to_owned()][..])
+                );
+            }
+            let mut old_copy = detached.clone();
+            let mut new_copy = attached.clone();
+            for context in [&mut old_copy, &mut new_copy] {
+                context
+                    .configured
+                    .push(ConfiguredMod::new("disabled.pak", false));
+                context.reversal.as_mut().unwrap().rows.push(
+                    row(
+                        serde_json::to_value(mod_config(
+                            "existing-disabled",
+                            "disabled.pak",
+                            false,
+                        ))
+                        .unwrap(),
+                        false,
+                    )
+                    .unwrap(),
+                );
+            }
+            let changes = diff(&old_copy, &new_copy, &[], &selected);
+            let [Change::Reversible(action)] = changes.as_slice() else {
+                panic!(
+                    "expected one group addition even with a pre-existing disabled copy: {changes:?}"
+                );
+            };
+            assert_eq!(action.summary, "Added: Group: Test");
+            assert_eq!(
+                action.affected_mods.as_deref(),
+                Some(&["a.pak".to_owned(), "disabled.pak (disabled)".to_owned()][..])
+            );
+            // Reproduce two attached groups with the same disabled local PAK
+            // basename, possibly stored in different directories. The existing
+            // group also contains an already-installed duplicate of a.pak.
+            for duplicate_spec in ["disabled.pak", "other/disabled.pak"] {
+                let mut before_group = detached.clone();
+                let mut after_group = attached.clone();
+                for context in [&mut before_group, &mut after_group] {
+                    let snapshot = context.reversal.as_mut().unwrap();
+                    let mut existing = row(serde_json::json!({"id":"existing-attachment", "group_name":"Existing", "enabled":true}), false).unwrap();
+                    existing.group_id = Some("existing-group".into());
+                    snapshot.rows.push(existing);
+                    let other = SharedGroup {
+                        id: "existing-group".into(),
+                        name: "Existing".into(),
+                        mods_digest: [2; 32],
+                        members: ["a.pak", duplicate_spec]
+                            .iter()
+                            .map(|spec| SharedMember {
+                                id: (*spec).into(),
+                                key: config_key(spec),
+                                label: mod_label(spec),
+                            })
+                            .collect(),
+                    };
+                    for member in &other.members {
+                        snapshot.members.push(Member {
+                            attachment: "existing-attachment".into(),
+                            group: other.id.clone(),
+                            id: member.id.clone(),
+                            spec_key: member.key.clone(),
+                            label: member.label.clone(),
+                            group_label: other.name.clone(),
+                            enabled: member.id == "a.pak",
+                            group_enabled: true,
+                        });
+                        context
+                            .configured
+                            .push(ConfiguredMod::new(&member.id, false));
+                    }
+                    snapshot.group_catalog.as_mut().unwrap().push(other);
+                }
+                // Selection count is unchanged: the existing group's a.pak is
+                // already installed, and the same resolved file is deduplicated.
+                for (a, b, summary) in [
+                    (&before_group, &after_group, "Added: Group: Test"),
+                    (&after_group, &before_group, "Removed: Group: Test"),
+                ] {
+                    let changes = diff(a, b, &selected, &selected);
+                    let [Change::Reversible(action)] = changes.as_slice() else {
+                        panic!("expected one group action with {duplicate_spec}: {changes:?}");
+                    };
+                    assert_eq!(action.summary, summary);
+                    assert_eq!(
+                        action.affected_mods.as_deref(),
+                        Some(&["a.pak".to_owned(), "disabled.pak (disabled)".to_owned()][..])
+                    );
+                }
+            }
+            let mut independent = attached.clone();
+            independent
+                .configured
+                .push(ConfiguredMod::new("other/disabled.pak", false));
+            // Independent same-name source added outside the group, no reversal
+            // snapshot for it (e.g. unavailable restoration data).
+            let changes = diff(&detached, &independent, &[], &selected);
+            assert_eq!(changes.iter().filter(|change| matches!(change, Change::AddedToList(name) if name == "disabled.pak")).count(), 2);
+            let deleted = ctx(false, None);
+            let changes = diff(&attached, &deleted, &selected, &[]);
+            let [
+                Change::GroupReport {
+                    summary,
+                    affected_mods,
+                    ..
+                },
+            ] = changes.as_slice()
+            else {
+                panic!("expected deletion report: {changes:?}")
+            };
+            assert_eq!(summary, "Deleted: Group: Test");
+            assert_eq!(affected_mods.len(), 2);
+            let updated = ctx(true, Some(catalog(&["b.pak", "disabled.pak"])));
+            let changes = diff(
+                &attached,
+                &updated,
+                &selected,
+                &[SelectedMod::new("b.pak", None, None)],
+            );
+            let [
+                Change::GroupReport {
+                    summary,
+                    affected_mods,
+                    affected_keys,
+                },
+            ] = changes.as_slice()
+            else {
+                panic!("expected membership report: {changes:?}")
+            };
+            assert_eq!(summary, "Updated: Group: Test");
+            assert_eq!(
+                affected_mods,
+                &["Removed: a.pak".to_owned(), "Added: b.pak".to_owned()]
+            );
+            assert_eq!(affected_keys.len(), 2);
+            let entry = Entry {
+                unix_seconds: 1,
+                mintfixed_version: "test".into(),
+                changes,
+                changed_keys: vec![],
+            };
+            let recent = recent_from_entries(&[entry]);
+            assert_eq!(recent.rank("b", "b.pak"), Some(0));
+
+            // Shared changes are recorded even when the group is not attached.
+            let inactive_update = ctx(false, Some(catalog(&["b.pak", "disabled.pak"])));
+            let changes = diff(&detached, &inactive_update, &[], &[]);
+            assert!(
+                matches!(changes.as_slice(), [Change::GroupReport { summary, .. }] if summary == "Updated: Group: Test")
+            );
+            // Old baselines lack the catalog: no invented deletion of an unattached group.
+            let mut legacy = detached.clone();
+            legacy.reversal.as_mut().unwrap().group_catalog = None;
+            assert!(diff(&legacy, &deleted, &[], &[]).is_empty());
+            // An independently added standalone copy must not be hidden by the group.
+            let mut simultaneous = attached.clone();
+            simultaneous
+                .configured
+                .push(ConfiguredMod::new("a.pak", false));
+            simultaneous.reversal.as_mut().unwrap().rows.push(
+                row(
+                    serde_json::to_value(mod_config("standalone", "a.pak", true)).unwrap(),
+                    false,
+                )
+                .unwrap(),
+            );
+            let changes = diff(
+                &detached,
+                &simultaneous,
+                &[],
+                &[selected[0].clone(), selected[0].clone()],
+            );
+            assert!(
+                changes
+                    .iter()
+                    .any(|ch| matches!(ch, Change::AddedToList(name) if name == "a.pak"))
+            );
+            assert!(changes.iter().any(|ch| matches!(ch, Change::Reversible(action)
+                if action.summary == "Added: Group: Test"
+                    && action.affected_mods.as_deref() == Some(&["a.pak".to_owned(), "disabled.pak (disabled)".to_owned()][..]))));
+            // Different local source identities can have the same displayed filename.
+            // The group still lists the configured member, but the unverified
+            // individual row must remain. Disabled members are listed as configuration changes.
+            let different_source = [SelectedMod::new("other/a.pak", None, None)];
+            for (a, b, before, after, summary) in [
+                (
+                    &detached,
+                    &attached,
+                    &[][..],
+                    different_source.as_slice(),
+                    "Added: Group: Test",
+                ),
+                (
+                    &attached,
+                    &detached,
+                    different_source.as_slice(),
+                    &[][..],
+                    "Removed: Group: Test",
+                ),
+            ] {
+                let changes = diff(a, b, before, after);
+                let action = changes
+                    .iter()
+                    .find_map(|ch| match ch {
+                        Change::Reversible(action) if action.summary == summary => Some(action),
+                        _ => None,
+                    })
+                    .expect("group attachment action");
+                assert_eq!(
+                    action.affected_mods.as_deref(),
+                    Some(&["a.pak".to_owned(), "disabled.pak (disabled)".to_owned()][..])
+                );
+                assert!(changes.iter().any(|ch| matches!(ch,
+                    Change::Added(name) | Change::Removed(name)
+                    | Change::AddedToList(name) | Change::RemovedFromList(name) if name == "a.pak")));
+                let entry = Entry {
+                    unix_seconds: 1,
+                    mintfixed_version: "test".into(),
+                    changes,
+                    changed_keys: vec![],
+                };
+                let recent = recent_from_entries(&[entry]);
+                assert_eq!(recent.rank("unknown", "a.pak"), Some(0));
+                assert_eq!(recent.rank("unknown", "disabled.pak"), Some(0));
+            }
+        }
+
+        #[test]
+        fn group_attribution_tracks_actual_changed_source_occurrences() {
+            let old = Context::new(
+                Some("profile"),
+                vec![ConfiguredMod::new("other/logger.pak", false)],
+                false,
+            );
+            let new = Context::new(
+                Some("profile"),
+                vec![
+                    ConfiguredMod::new("other/logger.pak", false),
+                    ConfiguredMod::new("group/logger.pak", false),
+                ],
+                false,
+            );
+            let evidence = sourced_differences(&[], &[], Some(&old), Some(&new));
+            assert_eq!(
+                evidence,
+                vec![(
+                    Change::AddedToList("logger.pak".into()),
+                    Some((false, config_key("group/logger.pak")))
+                )]
+            );
+            let mut changes = contextual_differences(&[], &[], Some(&old), Some(&new));
+            let key = config_key("group/logger.pak");
+            suppress_group_diagnostics(&mut changes, &evidence, |_, source| source == key.as_str());
+            assert!(changes.is_empty());
+        }
+
+        #[test]
+        fn recent_history_uses_exact_keys_and_stable_ids() {
+            let a = SelectedMod::new("one/a.pak", None, None);
+            let b = SelectedMod::new("two/a.pak", None, None);
+            let c = SelectedMod::new("c.pak", None, None);
+            let keys = changed_selection_keys(&[a.clone(), b.clone()], std::slice::from_ref(&b));
+            assert_eq!(keys, vec![a.config_key.clone()]);
+            let entries = vec![
+                Entry {
+                    unix_seconds: 10,
+                    mintfixed_version: "test".into(),
+                    changes: vec![],
+                    changed_keys: keys,
+                },
+                Entry {
+                    unix_seconds: 10,
+                    mintfixed_version: "test".into(),
+                    changes: vec![],
+                    changed_keys: vec![c.config_key],
+                },
+            ];
+            let recent = recent_from_entries(&entries);
+            assert_eq!(recent.rank("unknown", "one/a.pak"), Some(0));
+            assert_eq!(recent.rank("unknown", "two/a.pak"), None);
+            assert_eq!(recent.rank("unknown", "c.pak"), Some(1));
         }
 
         #[test]
@@ -1718,18 +3152,27 @@ pub(crate) fn revert_change(
         .unwrap_or_default()
         .as_secs();
     mark_reverted(&mut history, location, action, now)?;
-    if serde_json::to_vec_pretty(&history)
-        .map_err(|error| error.to_string())?
-        .len()
-        > MAX_BYTES
-    {
+    let bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_BYTES {
         return Err("Installation history is full; cannot save the reverted status".into());
     }
+    let previous = (**state.mod_data).clone();
     action.apply(state)?;
-    let warning = super::config::write_atomic(&dir.join(FILE_NAME), &history)
-        .err()
-        .map(|error| format!("Change reverted, but history status could not be saved: {error}"));
-    Ok(warning)
+    if let Err(error) = write_history_bytes(&dir, &bytes) {
+        // If the marker fails, restore the original configuration when possible.
+        // A failed rollback is a partial success; keep the reverted in-memory data.
+        let reverted = std::mem::replace(&mut **state.mod_data, previous);
+        if let Err(rollback) = state.mod_data.save() {
+            **state.mod_data = reverted;
+            return Ok(Some(format!(
+                "Change reverted, but history status could not be saved: {error}; rollback failed: {rollback}"
+            )));
+        }
+        return Err(format!(
+            "Could not save reverted status; configuration restored: {error}"
+        ));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -121,6 +121,7 @@ impl App {
                                 self.install_state.cache_install_locations.clear();
                                 self.install_state.install_phase = message::InstallPhase::Resolving;
                                 let fsd_pak = self.state.config.drg_pak_path.as_ref().unwrap().clone();
+                                self.install_state.history_capture = crate::state::installation_state::HistoryCapture::capture(&self.state);
                                 self.start_integrate_job(ctx, mods, fsd_pak);
                                 self.status_state.problematic_mod_id = None;
                             }

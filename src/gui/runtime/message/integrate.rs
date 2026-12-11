@@ -61,12 +61,13 @@ impl Integrate {
 
     pub(super) fn receive(self, app: &mut App) {
         if Some(self.rid) == app.install_state.integrate_rid.as_ref().map(|r| r.rid) {
+            let capture = app.install_state.history_capture.take();
             match self.result {
                 Ok((report, record)) => {
                     let complete = app
                         .install_state
                         .installation_tracker
-                        .set_record(&app.state, record);
+                        .set_record_with_history(&app.state, record, capture);
                     app.installation_history
                         .refresh_if_open(&app.state.dirs.data_dir);
                     let mut action = if complete {

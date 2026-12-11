@@ -387,7 +387,72 @@ fn read_record(path: &Path) -> Option<Record> {
         .filter(|r| r.schema == SCHEMA)
 }
 
+/// Immutable profile context at the moment an installation is requested.
+pub(crate) struct HistoryCapture {
+    specifications: Vec<String>,
+    bitfix_enabled: bool,
+    context: super::installation_history::Context,
+}
+
+impl HistoryCapture {
+    pub(crate) fn capture(state: &State) -> Option<Self> {
+        use super::installation_history::{ConfiguredMod, Context};
+        if !state.config.installation_history_enabled {
+            return None;
+        }
+        let data = &state.mod_data;
+        let profile = &data.active_profile;
+        let bitfix_enabled = state.config.bitfix_enabled;
+        let specifications = data
+            .try_ordered_install_entries(profile)
+            .ok()?
+            .into_iter()
+            .filter(|entry| bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+            .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
+            .map(|entry| entry.spec.url)
+            .collect();
+        let mut configured = Vec::new();
+        data.for_each_mod(profile, |mc| {
+            if !crate::bitfix::is_patch_spec(&mc.spec)
+                && mint_lib::mod_replacements::removal_for(&mc.spec).is_none()
+            {
+                configured.push(ConfiguredMod::new(&mc.spec.url, false));
+            }
+        });
+        for mc in &data.bitfix_scripts {
+            if mint_lib::mod_replacements::removal_for(&mc.spec).is_none() {
+                configured.push(ConfiguredMod::new(&mc.spec.url, true));
+            }
+        }
+        let profile_id = data.profiles.get(profile)?.id.as_str();
+        Some(Self {
+            specifications,
+            bitfix_enabled,
+            context: Context::new(Some(profile_id), configured, bitfix_enabled)
+                .with_reversal(state),
+        })
+    }
+
+    fn matches(&self, desired: &Fingerprint) -> bool {
+        self.bitfix_enabled == desired.bitfix_enabled
+            && self.specifications.iter().map(String::as_str).eq(desired
+                .entries
+                .iter()
+                .map(|entry| entry.specification.as_str()))
+    }
+}
+
 pub(crate) fn persist(state: &State, record: &Option<Record>) -> bool {
+    // CLI callers hold an immutable State; GUI jobs supply the earlier snapshot.
+    let capture = record.as_ref().and_then(|_| HistoryCapture::capture(state));
+    persist_with_history(state, record, capture)
+}
+
+fn persist_with_history(
+    state: &State,
+    record: &Option<Record>,
+    capture: Option<HistoryCapture>,
+) -> bool {
     let path = state.dirs.data_dir.join(FILE_NAME);
     if let Err(error) = write_atomic(&path, record) {
         tracing::warn!(%error, path = %path.display(), "Could not persist installation state");
@@ -401,51 +466,15 @@ pub(crate) fn persist(state: &State, record: &Option<Record>) -> bool {
     // Record changes only after the installation verification record is saved.
     // Invalidations and failed/unverified installations never create entries.
     if let Some(record) = record {
-        use super::installation_history::{ConfiguredMod, Context, SelectedMod};
+        use super::installation_history::{Context, SelectedMod};
         let desired = &record.fingerprint;
         let (selection, context) = if state.config.installation_history_enabled {
-            let data = &state.mod_data;
-            let profile = &data.active_profile;
-            // CLI can install an explicit list, and GUI state may change during an install.
-            // Never infer enabled/disabled vs added/removed from unrelated configuration.
-            let matching_profile = state.config.bitfix_enabled == desired.bitfix_enabled
-                && data
-                    .try_ordered_install_entries(profile)
-                    .is_ok_and(|entries| {
-                        entries
-                            .iter()
-                            .filter(|entry| {
-                                desired.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec)
-                            })
-                            .filter(|entry| {
-                                mint_lib::mod_replacements::removal_for(&entry.spec).is_none()
-                            })
-                            .map(|entry| entry.spec.url.as_str())
-                            .eq(desired
-                                .entries
-                                .iter()
-                                .map(|entry| entry.specification.as_str()))
-                    });
-            let mut configured = Vec::new();
-            let profile_id = if matching_profile {
-                data.for_each_mod(profile, |mc| {
-                    if !crate::bitfix::is_patch_spec(&mc.spec)
-                        && mint_lib::mod_replacements::removal_for(&mc.spec).is_none()
-                    {
-                        configured.push(ConfiguredMod::new(&mc.spec.url, false));
-                    }
-                });
-                for mc in &data.bitfix_scripts {
-                    if mint_lib::mod_replacements::removal_for(&mc.spec).is_none() {
-                        configured.push(ConfiguredMod::new(&mc.spec.url, true));
-                    }
-                }
-                data.profiles.get(profile).map(|p| p.id.as_str())
-            } else {
-                None
-            };
-            let context =
-                Context::new(profile_id, configured, desired.bitfix_enabled).with_reversal(state);
+            // An unmatched or unavailable capture still records the actual verified
+            // selection, but must never fabricate configuration-specific reversions.
+            let context = capture
+                .filter(|capture| capture.matches(desired))
+                .map(|capture| capture.context)
+                .unwrap_or_else(|| Context::new(None, Vec::new(), desired.bitfix_enabled));
             let mods = desired
                 .entries
                 .iter()
@@ -668,10 +697,19 @@ impl Tracker {
     }
 
     pub(crate) fn set_record(&mut self, state: &State, record: Option<Record>) -> bool {
+        self.set_record_with_history(state, record, None)
+    }
+
+    pub(crate) fn set_record_with_history(
+        &mut self,
+        state: &State,
+        record: Option<Record>,
+        capture: Option<HistoryCapture>,
+    ) -> bool {
         self.record_path = Some(state.dirs.data_dir.join(FILE_NAME));
         self.last_checked = None;
         self.checking = None;
-        self.persistence_failed = !persist(state, &record);
+        self.persistence_failed = !persist_with_history(state, &record, capture);
         self.reasons = if self.persistence_failed {
             vec!["Could not save installation verification state".into()]
         } else if record.is_some() {
@@ -711,6 +749,29 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn installation_history_capture_matches_only_the_original_order_and_bitfix_state() {
+        let mut desired = fixture();
+        let capture = HistoryCapture {
+            specifications: vec!["first".into(), "second".into()],
+            bitfix_enabled: false,
+            context: super::super::installation_history::Context::new(
+                Some("profile"),
+                Vec::new(),
+                false,
+            ),
+        };
+        assert!(capture.matches(&desired));
+        desired.entries.swap(0, 1);
+        assert!(!capture.matches(&desired));
+        desired.entries.swap(0, 1);
+        desired.bitfix_enabled = true;
+        assert!(!capture.matches(&desired));
+        desired.bitfix_enabled = false;
+        desired.entries[0].specification = "another".into();
+        assert!(!capture.matches(&desired));
     }
 
     #[test]
