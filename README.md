@@ -36,17 +36,22 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 
 ### Native (DLL) mods — at your own risk
 
-> **⚠ A native mod is arbitrary code that runs with your full user rights. ⚠**
+> **A native mod is arbitrary code that runs with your full user rights.**
 > Nothing sandboxes it and nobody reviews it, not MINT and not mod.io. It can read, upload or delete
 > your files, steal saved logins, install software, crash the game or corrupt your saves. Only trust a
 > DLL you built yourself or would run as a program. **You use native mods at your own risk.**
 
+- Managed on their own **Native Mods** tab, apart from PAK mods and Bitfix: adding, enabling,
+  removing, trusting and revoking DLLs, their hashes and what the loader did at the last game start.
 - Off by default. A local `.dll` entry is only installed after you review it and trust it, per mod;
   the trust is tied to the file's SHA-256, so a changed file must be reviewed again. Revoking
-  trust removes the DLL from the game at once.
-- MINT warns again before every install that runs native code, and the game log warns at load.
+  trust stops the DLL from loading at once, even when the running game still holds its file.
+- MINT lists the DLLs and asks before every install that runs native code, and the game log warns
+  at load.
 - A DLL is only loaded if it implements MINT's versioned load API (`native/mint_native_mod.h`): MINT
-  hands it only logging, its name and a config folder; engine access is the mod's own. Design and author guide: [docs/native_mods.md](docs/native_mods.md); example:
+  hands it only logging, its name and a config folder; engine access is the mod's own. Windows runs
+  a DLL's `DllMain` before that check can ask its version, and any native mod can crash or hang the
+  game's start. Design and author guide: [docs/native_mods.md](docs/native_mods.md); example:
   [native/example](native/example).
 
 ### Performance & usability

@@ -1,6 +1,6 @@
 # Native (DLL) mods
 
-> ## ⚠ A NATIVE MOD IS ARBITRARY CODE WITH YOUR FULL USER RIGHTS ⚠
+> ## A NATIVE MOD IS ARBITRARY CODE WITH YOUR FULL USER RIGHTS
 >
 > A `.dll` mod is not a pak. Nothing sandboxes it, nothing reviews it, and mod.io's approval does not
 > cover it. Once DRG loads it, it can read, change, upload or delete anything your Windows account can:
@@ -23,41 +23,67 @@ export the entry points is never loaded: that is checked from the file's bytes, 
 it.
 
 Nothing can stop what a loaded DLL does. Windows runs its `DllMain` the moment it is mapped, before
-MINT can ask its API version, and that `DllMain` can start threads or do anything else; a mod
-refused for its version has already run that much and stays mapped. MINT loads mods outside the
-loader lock (from the game's `WinMain`, not from the hook's own `DllMain`) so that a well-behaved
-mod's `DllMain` does nothing and the defined entry point is where it starts work.
+MINT can ask its API version: the version check keeps MINT from calling an entry point built for
+another API, not from running the DLL's code. That `DllMain` can start threads or do anything else;
+a mod refused for its version has already run that much and stays mapped. MINT loads mods outside
+the loader lock (from the game's `WinMain`, not from the hook's own `DllMain`) so that a
+well-behaved mod's `DllMain` does nothing and the defined entry point is where it starts work.
+
+A native mod can also crash or hang the game's start, in `DllMain` or in `mint_mod_load`. MINT
+logs each step to `mint_hook.log` before it runs it, so the last line names the DLL, but it cannot
+keep a native mod from stopping DRG from starting. Disable the DLL on the Native Mods tab and
+install again.
 
 ## Lifecycle
 
-1. **Adding.** A profile entry whose local path ends in `.dll` is a native mod. It starts
-   **untrusted**: the mod list marks it in red, and integration skips it.
-2. **Opt-in, per mod.** The user opens the review dialog (it opens on its own when a DLL is added,
-   or from the red badge), reads the warning, ticks the acknowledgement and clicks *Trust*. MINT
-   records the file's path **and SHA-256**. If the file changes, its hash no longer matches and the
-   mod is untrusted again until reviewed again.
-3. **Before every install** with a trusted native mod enabled, MINT shows a second warning listing
-   each DLL and asks to continue.
-4. **Integration** copies each trusted, enabled DLL into `FSD/Binaries/Win64/mint_native/` as
-   `mintmod_<name>.dll` (so it can never take the name of a system or engine DLL) and writes
-   `mint_installed.txt`: one `sha256<TAB>installed name<TAB>source path` line per DLL, in load
-   order. The DLLs are copied after `mods_P.pak` is written, so a failed pak build leaves the old
-   DLL set with the old meta. Untrusted DLLs are skipped with a warning in the install report. A DLL
-   that is no longer enabled is removed; files MINT did not place are never touched (a manifest name
-   that is not a plain file name is ignored). Uninstall removes MINT's copies. Native mods are listed
-   in the server-list mod string (as Sandbox), so the lobby is tagged `[MODDED]` and other players
-   can see them. The installed DLL set and the trust records are part of the install fingerprint, so
-   a change to either marks the install out of date.
-5. **Revoking.** *Don't trust it*, *Revoke all* and turning the expert switch off remove the
-   affected DLLs from the game folder at once, and the install shows as out of date. A running
-   game keeps running a DLL it has already loaded (its copy is renamed `.revoked` and deleted at the
-   next install) until DRG is restarted.
-6. **Game start.** In the `WinMain` detour, before the engine starts, the hook reads the manifest
-   and for each line:
+1. **Adding.** Native mods live on the **Native Mods** tab, next to Help: *Add .dll files…* adds
+   local DLLs to the active profile. They are profile entries like any mod (a profile imported with
+   DLLs in it shows them there too), but the Mods list does not show them and does not accept
+   them, and PAK mods and Bitfix scripts never appear on this tab. A new DLL starts **untrusted**.
+2. **Opt-in, per file.** The review dialog opens on its own for every newly added untrusted DLL,
+   one after another, or from *Review…* on the tab. The user reads the warning, ticks the
+   acknowledgement and clicks *Trust this DLL*. MINT records the file's path **and SHA-256**. If
+   the file changes, its hash no longer matches and the DLL is untrusted until reviewed again.
+   There is no switch that trusts by path alone or skips any warning.
+3. **Before every install** that would run a trusted DLL, MINT lists each DLL with its hash and
+   asks to continue.
+4. **Integration** is ordered so that no DLL can run with a pak or lobby meta that does not list
+   it:
+   - First, before the pak or anything else changes, it removes `mint_native/mint_installed.txt`,
+     the hook's execution allowlist. From here until the end, no native mod loads.
+   - Untrusted DLLs are skipped with a warning in the install report. Trusted ones are listed in
+     the pak's meta (as Sandbox), so the lobby is tagged `[MODDED]` and other players see them.
+   - Last, once `mods_P.pak` (written or kept unchanged) and the crash context are in place, it
+     copies each trusted, enabled DLL into `FSD/Binaries/Win64/mint_native/` as
+     `mintmod_<name>.dll` (so it can never take the name of a system or engine DLL), re-hashes
+     each copy and refuses any that differs from the hash the user trusted, checks the trust again
+     against what the app holds now (a revoke during the install fails it), and only then writes
+     the allowlist, atomically (temporary file, then rename).
+
+   A failed, cancelled or interrupted install therefore leaves native loading off rather than an
+   old DLL set beside new metadata. The copies MINT placed are tracked in a separate list,
+   `mint_owned.txt`, written before the first copy, so the next install removes stale ones even
+   after an interruption; files MINT did not place are never touched. Uninstall removes MINT's
+   copies and both lists. The trust records and the installed DLL set are part of the install
+   fingerprint, so a change to either marks the install out of date.
+5. **Revoking.** *Don't trust it* and *Revoke all trust* rewrite the allowlist first, so the DLL
+   cannot load at the next game start even if its file cannot be deleted (a running game holds
+   it). Then the copy is deleted, or renamed `.revoked` and deleted at the next install; it stays
+   in the ownership list until it is gone. If the allowlist cannot be rewritten, or the trust
+   cannot be saved, MINT says so instead of reporting a successful revoke. A running game keeps
+   running a DLL it has already loaded until DRG exits. Trust cannot change while an install or
+   cache update runs.
+6. **Game start.** In the `WinMain` detour, before the engine starts, the hook reads the
+   allowlist with the integrator's own parser (`mint_lib::native_manifest`). The file must start
+   with its header, and every line must have a 64-digit lowercase SHA-256, a safe installed name
+   and the trusted source path; a name is safe only as one `mintmod_*.dll` file name without
+   separators, `:`, characters Windows refuses, a trailing dot or space, or a reserved device name
+   (CON, NUL, COM1…). **If any line fails, or the file cannot be read, no native mod loads.** Then
+   for each line it:
    - logs a warning that it is about to run native code;
    - opens the file denying writers and keeps it open until it is mapped, so the bytes hashed are
      the bytes loaded;
-   - re-hashes the file and refuses it if the hash differs from the one trusted at integration;
+   - re-hashes the file and refuses it if the hash differs from the one in the allowlist;
    - parses the PE export table **from the file bytes** and refuses it unless it exports
      `mint_mod_api_version` and `mint_mod_load`;
    - `LoadLibraryExW`s it with its imports resolved from System32 and the game's folder only (not
@@ -66,15 +92,23 @@ mod's `DllMain` does nothing and the defined entry point is where it starts work
    - calls `mint_mod_api_version()` and, for a different major version, stops: `mint_mod_load` is
      not called, but the DLL stays mapped;
    - calls `mint_mod_load(api, mod)`. A non-zero return is logged and the mod is not unloaded at
-   exit; the DLL stays mapped.
+     exit; the DLL stays mapped.
+
+   Each outcome goes to `mint_hook.log` and to `mint_native/mint_load_status.txt`
+   (`name<TAB>sha256<TAB>outcome`), which the Native Mods tab and Diagnostics show.
 7. **Exit.** When `WinMain` returns, the hook calls each loaded mod's optional `mint_mod_unload()`.
 
-### The expert switch
+## Diagnostics
 
-Settings → *Native mods* has a switch hidden behind three escalating warnings. It turns off the
-pre-install warning and keeps a mod trusted when its hash changes (trust is then by path only).
-The per-mod first opt-in, the red badge and the log warnings stay. It is off by default and meant
-for people who rebuild their own DLL many times a day.
+- The Native Mods tab shows each DLL's trust state, hash, whether it is installed, and what the
+  loader did with it at the last game start.
+- Diagnostics → Files → *Game & integration* lists `mint_installed.txt` and
+  `mint_load_status.txt`.
+- `crash_context.json`, read by BP-Crash-Reporter, lists the installed DLLs by file name and
+  SHA-256 (`native_mods`), never by the user's path. Package ownership cannot attribute a crash
+  in native code, so this list is how a report shows native mods were present. The loader's
+  outcomes are not in the crash context (they are only known once the game runs); they are in
+  `mint_hook.log` and `mint_load_status.txt`.
 
 ## ABI
 
@@ -135,8 +169,12 @@ its DLL:
 
 | Part | Where |
 |---|---|
-| `.dll` detection, trust check, sync into the game | `src/native_mods.rs` |
-| Trust records, expert switch | `src/state/config.rs` (`native_mods_trusted`, `native_mods_expert`) |
-| Review dialog, pre-install warning, red badge, settings switch | `src/gui/native_mods.rs` |
-| Loader and API table | `hook/src/native_mods.rs` |
+| Manifest format and the file name rule (shared by integrator and hook) | `crates/mint_lib/src/native_manifest.rs` |
+| `.dll` detection, trust check, disable/publish/prune, ownership list | `src/native_mods.rs` |
+| Install order (disable first, publish last) | `src/integrate/orchestration.rs` |
+| Trust records | `src/state/config.rs` (`native_mods_trusted`) |
+| Native Mods tab, review dialog, install confirmation | `src/gui/native_mods.rs` |
+| DLL names and hashes in the crash context | `src/crash_context/mod.rs` (`native_mods`) |
+| Loader, API table, load status | `crates/hook/src/native_mods.rs` |
+| Loader tests (fixture DLLs built with `rustc`) | `crates/hook/tests/fixtures/native_mod.rs` |
 | Header, example | `native/` |
