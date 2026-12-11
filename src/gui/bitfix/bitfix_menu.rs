@@ -298,15 +298,7 @@ impl App {
 
     // Bitfix tab migration: shared status and installation controls.
     fn bitfix_busy(&self) -> bool {
-        self.consolidation.is_some()
-            || self.pak_fix_downloading()
-            || self.install_state.integrate_rid.is_some()
-            || self.install_state.update_rid.is_some()
-            || self.resolve_state.resolve_mod_rid.is_some()
-            || self.lint_state.lint_rid.is_some()
-            || self.update_state.self_update_rid.is_some()
-            || self.pending_group_files != 0
-            || self.bitfix_menu.pending_conflict.is_some()
+        self.diagnostics_busy()
     }
 
     pub(in crate::gui) fn reset_bitfix_page(&mut self) {
@@ -911,6 +903,7 @@ impl App {
     }
 
     pub(in crate::gui) fn show_bitfix_conflict(&mut self, ctx: &egui::Context) {
+        let operation_busy = self.install_operation_busy() || self.provider_check_busy();
         if !self.state.config.bitfix_enabled {
             self.bitfix_menu.pending_conflict = None;
             return;
@@ -933,12 +926,13 @@ impl App {
                 ui.label("Deleting it may disable that tool. This cannot be undone by Mintfixed.");
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() { cancel = true; }
-                    if ui.button("Delete old DLL and install").clicked() { delete = true; }
+                    if ui.add_enabled(!operation_busy, egui::Button::new("Delete old DLL and install"))
+                        .on_disabled_hover_text("Wait for the current operation to finish.").clicked() { delete = true; }
                 });
             });
         if cancel {
             self.bitfix_menu.pending_conflict = None;
-        } else if delete {
+        } else if delete && !operation_busy {
             let result = match std::fs::read(path) {
                 Ok(now) if now == *original_bytes => std::fs::remove_file(path)
                     .map_err(|e| format!("Failed to delete conflicting d3d9.dll: {e}")),

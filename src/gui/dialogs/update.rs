@@ -6,6 +6,7 @@ impl App {
         if self.pak_fix_downloading() {
             return;
         }
+        let operation_busy = self.install_operation_busy() || self.provider_check_busy();
         if let (Some(update), Some(update_time)) = (
             self.update_state.available_update.as_ref(),
             self.update_state.show_update_time,
@@ -92,7 +93,13 @@ impl App {
                             egui::Layout::right_to_left(Align::Center),
                             |ui| {
                                 if ui
-                                    .add(crate::gui::mint_text_button("Install update"))
+                                    .add_enabled(
+                                        !operation_busy,
+                                        crate::gui::mint_text_button("Install update"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Wait for the current operation to finish.",
+                                    )
                                     .on_hover_text("Download and install the update.")
                                     .clicked()
                                 {

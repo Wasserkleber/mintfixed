@@ -2,6 +2,18 @@
 use crate::gui::*;
 
 impl App {
+    /// Update Cache hands off to integration in frame_begin before the UI is drawn.
+    pub(in crate::gui) fn install_operation_busy(&self) -> bool {
+        self.install_state.operation_busy()
+    }
+
+    /// Credential validation replaces a provider in the shared ModStore on success.
+    pub(in crate::gui) fn provider_check_busy(&self) -> bool {
+        self.window_provider_parameters
+            .as_ref()
+            .is_some_and(|window| window.check_rid.is_some())
+    }
+
     pub(in crate::gui) fn frame_overlays(&mut self, ctx: &egui::Context) {
         // begin draw
 
@@ -18,6 +30,7 @@ impl App {
         // Missing-file scans can relink paths automatically, without a click.
         if self.consolidation.is_none()
             && !self.pak_fix_downloading()
+            && !self.install_operation_busy()
             && missing_local_files::show(
                 ctx,
                 self.state.mod_data.deref_mut().deref_mut(),

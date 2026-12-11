@@ -424,13 +424,7 @@ impl CrashHistory {
 
 impl App {
     fn crash_reporter_busy(&self) -> bool {
-        self.consolidation.is_some()
-            || self.pak_fix_downloading()
-            || self.install_state.integrate_rid.is_some()
-            || self.install_state.update_rid.is_some()
-            || self.resolve_state.resolve_mod_rid.is_some()
-            || self.lint_state.lint_rid.is_some()
-            || self.update_state.self_update_rid.is_some()
+        self.diagnostics_busy()
     }
 
     fn crash_reporter_controls(&mut self, ui: &mut egui::Ui) {

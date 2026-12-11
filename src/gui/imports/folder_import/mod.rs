@@ -254,6 +254,7 @@ pub(in crate::gui) fn tick(app: &mut App, _ctx: &egui::Context) {
 }
 
 pub(in crate::gui) fn show_preview(app: &mut App, ctx: &egui::Context) {
+    let operation_busy = app.install_operation_busy();
     let Some(mut preview) = app.folder_import.preview.take() else {
         return;
     };
@@ -274,6 +275,10 @@ pub(in crate::gui) fn show_preview(app: &mut App, ctx: &egui::Context) {
         .min_width(610.0)
         .resizable(true)
         .show(ctx, |ui| {
+            if operation_busy {
+                ui.weak("Wait for the current operation to finish.");
+                ui.disable();
+            }
             ui.label(format!("{} new mod(s) found in the default mod directory configured under Settings -> Local mods folder.", preview.mods.len()));
             ui.small("Select mods to import. Only explicitly excluded mods are hidden.");
             // Includes the old Exclusions manager; no second popup window.
@@ -322,6 +327,12 @@ pub(in crate::gui) fn show_preview(app: &mut App, ctx: &egui::Context) {
             });
         });
     let mut close = !open;
+    if operation_busy {
+        if !close {
+            app.folder_import.preview = Some(preview);
+        }
+        return;
+    }
     match action {
         Action::None => (),
         Action::Cancel => close = true,

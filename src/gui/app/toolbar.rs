@@ -37,11 +37,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // Keep launching DRG next to the Crash Logger on the left.
                 ui.add_enabled_ui(
-                    !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
-                        && self.install_state.update_rid.is_none()
-                        && self.lint_state.lint_rid.is_none()
-                        && self.update_state.self_update_rid.is_none()
-                        && self.state.config.drg_pak_path.is_some(),
+                    !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
                     |ui| {
                         if ui
                             .add(crate::gui::mint_text_button("Start DRG"))
@@ -63,11 +59,7 @@ impl App {
                 super::help_window::toolbar_button(ui);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(
-                    !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
-                        && self.install_state.update_rid.is_none()
-                        && self.lint_state.lint_rid.is_none()
-                        && self.update_state.self_update_rid.is_none()
-                        && self.state.config.drg_pak_path.is_some(),
+                    !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
                     |ui| {
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
                             let install_button = if pending_installation {
@@ -211,13 +203,7 @@ impl App {
 
         // Show only on an explicit launch request; never interrupt normal edits.
         if confirm_launch {
-            let can_launch = self.consolidation.is_none()
-                && !self.pak_fix_downloading()
-                && self.install_state.integrate_rid.is_none()
-                && self.install_state.update_rid.is_none()
-                && self.lint_state.lint_rid.is_none()
-                && self.update_state.self_update_rid.is_none()
-                && self.state.config.drg_pak_path.is_some();
+            let can_launch = !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some();
             let modal = egui::Modal::new(launch_dialog_id).show(ctx, |ui| {
                 ui.set_max_width(300.0);
                 ui.heading(

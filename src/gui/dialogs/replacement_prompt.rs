@@ -11,6 +11,10 @@ enum Choice {
 
 impl App {
     pub(in crate::gui) fn show_replacement_prompt(&mut self, ctx: &egui::Context) {
+        // Preserve the pending decision until it is safe to modify the profile.
+        if self.install_operation_busy() {
+            return;
+        }
         let Some(mut pending) = self.resolve_state.pending_replacement_addition.take() else {
             return;
         };

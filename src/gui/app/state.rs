@@ -55,6 +55,12 @@ pub(in crate::gui) struct InstallUiState {
     pub(in crate::gui) update_rid: Option<MessageHandle<()>>,
 }
 
+impl InstallUiState {
+    pub(in crate::gui) fn operation_busy(&self) -> bool {
+        self.integrate_rid.is_some() || self.update_rid.is_some()
+    }
+}
+
 impl Default for InstallUiState {
     fn default() -> Self {
         Self {
@@ -114,6 +120,43 @@ pub(in crate::gui) struct ResolveUiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn operation_lock_tracks_cache_and_install_until_completion_or_cancel() {
+        let mut state = InstallUiState::default();
+        let mut requests = crate::gui::request_counter::RequestCounter::default();
+        assert!(!state.operation_busy());
+
+        state.update_rid = Some(MessageHandle {
+            rid: requests.next(),
+            handle: tokio::spawn(std::future::pending::<()>()),
+            state: (),
+        });
+        assert!(state.operation_busy());
+
+        // The automatic integration starts before the next UI frame.
+        state.update_rid.take().unwrap().handle.abort();
+        state.integrate_rid = Some(MessageHandle {
+            rid: requests.next(),
+            handle: tokio::spawn(std::future::pending::<()>()),
+            state: HashMap::new(),
+        });
+        state.cache_install_rid = state.integrate_rid.as_ref().map(|job| job.rid);
+        assert!(state.operation_busy());
+        state.integrate_rid.take().unwrap().handle.abort();
+        assert!(!state.operation_busy());
+        state.cache_install_rid = None;
+
+        // An independent manual install uses the same lock.
+        state.integrate_rid = Some(MessageHandle {
+            rid: requests.next(),
+            handle: tokio::spawn(std::future::pending::<()>()),
+            state: HashMap::new(),
+        });
+        assert!(state.operation_busy());
+        state.integrate_rid.take().unwrap().handle.abort();
+        assert!(!state.operation_busy());
+    }
 
     #[test]
     fn transient_states_start_idle() {

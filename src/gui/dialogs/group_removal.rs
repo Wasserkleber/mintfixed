@@ -19,6 +19,9 @@ impl GroupRemovalMode {
 
 impl App {
     pub(in crate::gui) fn show_group_mod_removal_confirmation(&mut self, ctx: &egui::Context) {
+        if self.install_operation_busy() {
+            return;
+        }
         let Some(pending) = &self.pending_group_mod_removal else {
             return;
         };

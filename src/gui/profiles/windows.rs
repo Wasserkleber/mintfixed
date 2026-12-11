@@ -9,7 +9,7 @@ impl App {
             egui::Window::new(format!("Profile \"{profile}\""))
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    if self.consolidation.is_some() {
+                    if self.consolidation.is_some() || self.install_operation_busy() {
                         ui.disable();
                     }
                     self.ui_profile(ui, profile);

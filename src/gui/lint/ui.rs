@@ -18,16 +18,19 @@ impl App {
     pub(in crate::gui) fn show_lints_toggle(&mut self, ctx: &egui::Context) {
         if self.lint_state.lints_toggle_window.is_some() {
             let available_mods = self.enabled_lint_specs();
+            let operation_busy = self.install_operation_busy();
             let mut open = true;
 
             egui::Window::new("Lint mods")
                 .open(&mut open)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        self.show_lint_scope(ui, &available_mods);
-                        ui.separator();
-                        self.show_lint_checks(ui);
+                    ui.add_enabled_ui(!operation_busy, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            self.show_lint_scope(ui, &available_mods);
+                            ui.separator();
+                            self.show_lint_checks(ui);
+                        });
                     });
 
                     self.show_lint_actions(ui, ctx, &available_mods, false);

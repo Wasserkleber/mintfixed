@@ -30,6 +30,7 @@ impl App {
     }
 
     pub(in crate::gui) fn show_provider_parameters(&mut self, ctx: &egui::Context) {
+        let operation_busy = self.install_operation_busy();
         let Some(window) = &mut self.window_provider_parameters else {
             return;
         };
@@ -69,7 +70,10 @@ impl App {
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.add_enabled_ui(window.check_rid.is_none(), |ui| {
+                if operation_busy {
+                    ui.weak("Wait for the current operation to finish.");
+                }
+                ui.add_enabled_ui(!operation_busy && window.check_rid.is_none(), |ui| {
                     egui::Grid::new("grid").num_columns(2).show(ui, |ui| {
                         for p in window.factory.parameters {
                             if let Some(link) = p.link {
@@ -125,7 +129,7 @@ impl App {
                     }
                 });
             });
-        if check {
+        if check && !operation_busy && window.check_rid.is_none() {
             window.check_error = None;
             let tx = window.tx.clone();
             let ctx = ctx.clone();
@@ -139,7 +143,7 @@ impl App {
                 ctx.request_repaint();
             });
             window.check_rid = Some((rid, handle));
-        } else if !open {
+        } else if !open && window.check_rid.is_none() {
             self.window_provider_parameters = None;
         }
     }
@@ -153,6 +157,8 @@ impl App {
         let mut consolidate = false;
         let can_consolidate = super::consolidation::can_start(self);
         let moving = self.consolidation.is_some();
+        let operation_busy = self.install_operation_busy();
+        let provider_busy = self.provider_check_busy();
         if let Some(window) = &mut self.settings_window {
             let mut open = true;
             let mut try_save = false;
@@ -164,19 +170,21 @@ impl App {
                     egui::Grid::new("grid").num_columns(2).striped(true).show(ui, |ui| {
                         ui.label("DRG pak").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                         ui.horizontal(|ui| {
-                            let res = ui.add(
+                            let res = ui.add_enabled(
+                                !operation_busy,
                                 egui::TextEdit::singleline(
                                     &mut window.drg_pak_path
                                 )
                                 .desired_width(200.0),
-                            );
+                            ).on_disabled_hover_text("Wait for the current operation to finish.");
                             if res.changed() {
                                 window.drg_pak_path_err = None;
                             }
-                            if res.lost_focus() {
+                            if !operation_busy && res.lost_focus() {
                                 try_save = true;
                             }
-                            if ui.add(crate::gui::mint_text_button("Browse")).clicked()
+                            if ui.add_enabled(!operation_busy, crate::gui::mint_text_button("Browse"))
+                                .on_disabled_hover_text("Wait for the current operation to finish.").clicked()
                                 && let Some(fsd_pak) = rfd::FileDialog::new()
                                     .add_filter("DRG Pak", &["pak"])
                                     .pick_file()
@@ -191,17 +199,19 @@ impl App {
                         ui.label("Local mods folder:")
                             .on_hover_text("Choose a local mods folder. Use Import .pak/.zip beside Add mod to scan it; only explicit exclusions stay hidden.");
                         ui.horizontal(|ui| {
-                            let res = ui.add(egui::TextEdit::singleline(&mut window.local_mod_folder)
+                            let res = ui.add_enabled(!operation_busy, egui::TextEdit::singleline(&mut window.local_mod_folder)
                                 .desired_width(200.0)
-                                .hint_text("Choose a mods folder..."));
+                                .hint_text("Choose a mods folder..."))
+                                .on_disabled_hover_text("Wait for the current operation to finish.");
                             if res.changed() {
                                 window.local_mod_folder_err = None;
                                 auto_save_local_folder = Some((window.local_mod_folder.clone(), false));
                             }
-                            if is_committed(&res) {
+                            if !operation_busy && is_committed(&res) {
                                 auto_save_local_folder = Some((window.local_mod_folder.clone(), true));
                             }
-                            if ui.add(crate::gui::mint_text_button("Browse")).clicked()
+                            if ui.add_enabled(!operation_busy, crate::gui::mint_text_button("Browse"))
+                                .on_disabled_hover_text("Wait for the current operation to finish.").clicked()
                                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
                             {
                                 window.local_mod_folder = folder.display().to_string();
@@ -222,12 +232,14 @@ impl App {
                             && (self.update_state.self_update_rid.is_none()
                                 || self.update_state.original_exe_path.is_some())
                             && self.window_provider_parameters.as_ref().is_none_or(|window| window.check_rid.is_none());
-                        appdata_location_settings(
-                            ui,
-                            &self.state.dirs,
-                            restart_available,
-                            self.update_state.original_exe_path.as_deref(),
-                        );
+                        ui.add_enabled_ui(!operation_busy, |ui| {
+                            appdata_location_settings(
+                                ui,
+                                &self.state.dirs,
+                                restart_available,
+                                self.update_state.original_exe_path.as_deref(),
+                            );
+                        }).response.on_disabled_hover_text("Wait for the current operation to finish.");
                         ui.end_row();
                         ui.label("Shared MINT configuration:");
                         if ui.add(crate::gui::mint_text_button("Manage…"))
@@ -262,10 +274,11 @@ impl App {
                                 .tint(ui.visuals().text_color());
                             if ui
                                 .add_enabled(
-                                    !provider_factory.parameters.is_empty(),
+                                    !operation_busy && !provider_busy && !provider_factory.parameters.is_empty(),
                                     egui::Button::image(settings_icon),
                                 )
                                 .on_hover_text("Configure mod.io access token")
+                                .on_disabled_hover_text("Wait for the current operation to finish.")
                                 .clicked()
                             {
                                 self.window_provider_parameters = Some(
@@ -373,10 +386,10 @@ impl App {
                         ui.label("Integration metadata cache:");
                         let cache_root = &self.state.dirs.cache_dir;
                         let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
-                        let installing = self.install_state.integrate_rid.is_some();
-                        ui.add_enabled_ui(!installing, |ui| {
+                        ui.add_enabled_ui(!operation_busy, |ui| {
                             ui.horizontal(|ui| {
                                 if ui.add(toggle_switch(&mut enabled))
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
                                     .on_hover_text("Reuse parsed Blueprint and package metadata when rebuilding an installation with unchanged mod archives. On by default. Uses up to 32 MiB of disposable cache; no downloaded mods are duplicated. Cache misses use normal parsing. Clear removes only this metadata.")
                                     .changed()
                                 {
@@ -386,6 +399,7 @@ impl App {
                                     });
                                 }
                                 if ui.add(crate::gui::mint_text_button("Clear"))
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
                                     .on_hover_text("Delete only disposable integration metadata, not downloaded mods or settings.")
                                     .clicked()
                                 {
@@ -401,7 +415,8 @@ impl App {
                         ui.label("Stop Update cache on mod errors:");
                         let config = &mut self.state.config;
                         if ui
-                            .add(toggle_switch(&mut config.strict_cache_update))
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.strict_cache_update))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
                             .on_hover_text("When a mod can't be refreshed (network, rate limit, auth), stop Update cache with an error. Off: warn and keep using the cached version. Mods removed from mod.io never stop it.")
                             .changed()
                         {
@@ -413,7 +428,8 @@ impl App {
                         ui.label("Archive unused mods on Update cache:");
                         let config = &mut self.state.config;
                         if ui
-                            .add(toggle_switch(&mut config.archive_unused_on_update))
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
                             .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
                             .changed()
                         {
@@ -424,7 +440,8 @@ impl App {
                         let config = &mut self.state.config;
                         let previous = config.installation_history_enabled;
                         if ui
-                            .add(toggle_switch(&mut config.installation_history_enabled))
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.installation_history_enabled))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
                             .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Open Diagnostics → Installation history to inspect or revert supported changes, then Install mods to apply. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
                             .changed()
                             && let Err(error) = config.save()
@@ -436,7 +453,8 @@ impl App {
                         ui.label("Elytras PAK fix recommendations:");
                         let config = &mut self.state.config;
                         if ui
-                            .add(toggle_switch(&mut config.elytras_pak_fix_recommendations))
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.elytras_pak_fix_recommendations))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
                             .on_hover_text("Automatically recommends compatible PAK fixes from Elytras for mods in your active profile. Fixes are only downloaded and added with your approval.")
                             .changed()
                         {
@@ -458,7 +476,7 @@ impl App {
                     });
 
                 });
-            if try_save && !moving {
+            if try_save && !moving && !operation_busy {
                 let folder_text = window.local_mod_folder.trim();
                 let folder_result: std::io::Result<Option<PathBuf>> = if folder_text.is_empty() {
                     Ok(None)
@@ -493,7 +511,10 @@ impl App {
         }
         // Folder selection is independent of the DRG pak Save button.
         // Save immediately for valid paths (or clearing the field), and on Browse.
-        if !moving && let Some((folder, committed)) = auto_save_local_folder {
+        if !moving
+            && !operation_busy
+            && let Some((folder, committed)) = auto_save_local_folder
+        {
             if folder.trim().is_empty() || PathBuf::from(folder.trim()).is_dir() {
                 match folder_import::save_folder_setting(&mut self.state, &folder) {
                     Ok(changed) => {

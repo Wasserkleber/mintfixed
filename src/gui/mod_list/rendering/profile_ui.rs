@@ -316,7 +316,8 @@ impl App {
                 // Treat all visible empty space below the last row as a top-level
                 // insertion target. A single label only provided one row of hit area,
                 // making it difficult to drag a mod out of the last expanded group.
-                if sorting_config.is_none()
+                if ui.is_enabled()
+                    && sorting_config.is_none()
                     && ctx.drag.is_none()
                     && let Some(source) = egui::DragAndDrop::payload::<Drag>(ui.ctx())
                 {
@@ -404,7 +405,9 @@ impl App {
             }
         }
 
-        if let Some((source, dest)) = ctx.drag {
+        if ui.is_enabled()
+            && let Some((source, dest)) = ctx.drag
+        {
             let before = self.state.mod_data.deref().deref().clone();
             let destination_group = dest.group.clone();
             let selected_ids = Drag::dragged_mod_ids(ui.ctx(), &source);
