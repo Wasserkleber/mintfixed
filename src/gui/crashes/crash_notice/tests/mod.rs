@@ -506,3 +506,171 @@ fn crash_notice_keeps_all_static_names_and_reports_upstream_omissions() {
     body.push_str("symbol_match.omitted : 2\n");
     assert!(parse_static_evidence(&body).report_omitted);
 }
+
+// Minimal, de-identified fixture retaining the actual 1.8.1 report fields from
+// the 2026-12-11 03:29:26 StayInMyHands crash. No local paths are needed.
+const STAY_IN_MY_HANDS_REPORT: &str = concat!(
+    "=== BPCrashHandler report ===\n",
+    "reason  : first-chance exception #1\n",
+    "version : 1.8.1\n",
+    "--- native context ---\n",
+    "assert : Failed to find function Client_SetStatusEffectIcon in BP_GunnerCharacter_C\n",
+    "--- mintfixed mod attribution (bpcrash.exe) ---\n",
+    "ownership.status : verified_current_installation\n",
+    "context.schema_version : 2\n",
+    "context.installed_mods : 143\n",
+    "ranked_mods.total : 0\n",
+    "result.source_pak_hits : 0\n",
+    "result.snapshot_crash_match : installed_pak_size_and_mtime_match\n",
+    "--- blueprint function compatibility (mintfixed) ---\n",
+    "failure.function : Client_SetStatusEffectIcon\n",
+    "mod_evidence.total : 0\n",
+    "verification.causation : not_established\n",
+    "--- blueprint compatibility (bpcrash.exe, from the paks) ---\n",
+    "failure.function : Client_SetStatusEffectIcon\n",
+    "failure.target_class : BP_GunnerCharacter_C\n",
+    "stale_copy.detected : 1\n",
+    "stale_copy[1].package : fsd/content/character/bp_playercharacter\n",
+    "stale_copy[1].relation : named_by_target_class\n",
+    "stale_copy[1].ownership : effective\n",
+    "stale_copy[1].mod[1] : StayInMyHands!.pak\n",
+    "stale_copy[1].additional_source.total : 0\n",
+    "verdict : stale_copy\n",
+    "--- static Blueprint symbol evidence (bpcrash.exe) ---\n",
+    "analysis.ownership : verified_current_installation\n",
+    "static_mod_evidence.coverage : collected_package_evidence\n",
+    "static_mod_evidence.resolved_import[1].mod : No HUD Hide on Down (integration_order=20)\n",
+    "static_mod_evidence.resolved_import[2].mod : Status Effect Duration Indicator (integration_order=105)\n",
+    "symbol_match[1].ownership : effective\n",
+    "symbol_match[1].mod : Status Effect Duration Indicator\n",
+    "symbol_match[2].ownership : effective\n",
+    "symbol_match[2].mod : No HUD Hide on Down\n",
+    "symbol_match[3].ownership : effective\n",
+    "symbol_match[3].mod : Better Spectator\n",
+    "verification.causation : not_established\n",
+);
+
+#[test]
+fn modern_stale_copy_names_are_not_lost_and_static_evidence_is_separate() {
+    let body = STAY_IN_MY_HANDS_REPORT;
+    assert_eq!(
+        parse_mod_attribution(body),
+        ModAttribution::Candidates(vec!["StayInMyHands!.pak".into()])
+    );
+    let info = parse_report_info(body);
+    assert_eq!(info.version.as_deref(), Some("1.8.1"));
+    assert_eq!(info.stale_copies.len(), 1);
+    let finding = &info.stale_copies[0];
+    assert_eq!(finding.name, "StayInMyHands!.pak");
+    assert_eq!(finding.package, "fsd/content/character/bp_playercharacter");
+    assert_eq!(finding.missing_function, "Client_SetStatusEffectIcon");
+    assert!(finding.target_related && !finding.probable);
+    assert_eq!(
+        info.static_evidence.imports,
+        ["No HUD Hide on Down", "Status Effect Duration Indicator"]
+    );
+    assert!(
+        info.static_evidence
+            .owners
+            .iter()
+            .any(|name| name == "Better Spectator")
+    );
+}
+
+#[test]
+fn modern_stale_copy_requires_verified_effective_ownership_and_verdict() {
+    for (old, new) in [
+        (
+            "ownership.status : verified_current_installation",
+            "ownership.status : stale",
+        ),
+        (
+            "ownership.status : verified_current_installation",
+            "ownership.status : invalid",
+        ),
+        ("ownership.status : verified_current_installation", ""),
+        (
+            "result.snapshot_crash_match : installed_pak_size_and_mtime_match",
+            "",
+        ),
+        (
+            "stale_copy[1].ownership : effective",
+            "stale_copy[1].ownership : overwritten",
+        ),
+        ("stale_copy[1].ownership : effective", ""),
+        ("verdict : stale_copy", ""),
+        ("verdict : stale_copy", "verdict : no_stale_copy_found"),
+    ] {
+        let report = STAY_IN_MY_HANDS_REPORT.replace(old, new);
+        assert!(parse_report_info(&report).stale_copies.is_empty(), "{new}");
+        assert!(
+            !matches!(
+                parse_mod_attribution(&report),
+                ModAttribution::Candidates(_)
+            ),
+            "{new}"
+        );
+    }
+}
+
+#[test]
+fn modern_stale_copy_supports_legacy_suffix_and_probable_or_indirect_findings() {
+    let report = STAY_IN_MY_HANDS_REPORT.replace(
+        "StayInMyHands!.pak\n",
+        "StayInMyHands!.pak (integration_order 42)\n",
+    );
+    assert_eq!(
+        parse_report_info(&report).stale_copies[0].name,
+        "StayInMyHands!.pak"
+    );
+    assert_eq!(
+        parse_mod_attribution(&report),
+        ModAttribution::Candidates(vec!["StayInMyHands!.pak".into()])
+    );
+    for ownership in ["overwritten", ""] {
+        let invalid = report.replace(
+            "stale_copy[1].ownership : effective",
+            &format!("stale_copy[1].ownership : {ownership}"),
+        );
+        assert!(parse_report_info(&invalid).stale_copies.is_empty());
+        assert!(!matches!(
+            parse_mod_attribution(&invalid),
+            ModAttribution::Candidates(_)
+        ));
+    }
+    let report =
+        STAY_IN_MY_HANDS_REPORT.replace("verdict : stale_copy", "verdict : probable_stale_copy");
+    assert!(parse_report_info(&report).stale_copies[0].probable);
+    let report =
+        STAY_IN_MY_HANDS_REPORT.replace("named_by_target_class", "not_named_by_target_class");
+    assert!(!parse_report_info(&report).stale_copies[0].target_related);
+    assert_eq!(
+        parse_mod_attribution(&report),
+        ModAttribution::Candidates(vec!["StayInMyHands!.pak".into()])
+    );
+}
+
+#[test]
+fn modern_stale_copy_updates_existing_popup_after_triage() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("bpcrash_20261211_032926_27284_03_t28732.txt");
+    let seen = dir.path().join("seen");
+    let (header, triage) = STAY_IN_MY_HANDS_REPORT
+        .split_once(ATTRIBUTION_MARKER)
+        .unwrap();
+    std::fs::write(&path, header).unwrap();
+    let crash = find_latest_unseen_report(dir.path(), &seen).unwrap();
+    assert_eq!(crash.attribution, ModAttribution::Pending);
+    let mut watched = vec![(crash, report_stamp(&path))];
+    std::fs::write(&path, format!("{header}{ATTRIBUTION_MARKER}{triage}")).unwrap();
+    let mut events = Vec::new();
+    refresh_attributions(&mut watched, |event| events.push(event));
+    assert!(events.iter().any(|event| matches!(event,
+        CrashEvent::Attribution(_, ModAttribution::Candidates(names)) if names.as_slice() == ["StayInMyHands!.pak"]
+    )));
+    assert!(events.iter().any(|event| matches!(event,
+        CrashEvent::Info(_, info) if info.stale_copies.len() == 1 && info.stale_copies[0].target_related
+    )));
+}

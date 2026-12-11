@@ -30,6 +30,7 @@ struct ReportInfo {
     version: Option<String>,
     detail: Option<String>,
     compatibility: Vec<String>,
+    stale_copies: Vec<VerifiedStaleCopy>,
     static_evidence: StaticEvidence,
 }
 
@@ -315,6 +316,7 @@ fn parse_report_info(body: &str) -> ReportInfo {
     let mut info = ReportInfo {
         detail: parse_crash_detail(body),
         static_evidence: parse_static_evidence(body),
+        stale_copies: parse_verified_stale_copies(body),
         ..ReportInfo::default()
     };
     if body.starts_with("=== BPCrashHandler report ===") {
@@ -409,6 +411,128 @@ fn compatibility_mod_name(value: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+// Modern reporter records carry effective ownership explicitly, instead of
+// appending an integration-order suffix to the mod name. Treat those names as
+// candidates only when the crashed installation and package ownership agree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedStaleCopy {
+    name: String,
+    package: String,
+    missing_function: String,
+    target_related: bool,
+    probable: bool,
+}
+
+fn parse_verified_stale_copies(body: &str) -> Vec<VerifiedStaleCopy> {
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Record<'a> {
+        package: Option<&'a str>,
+        ownership: Option<&'a str>,
+        relation: Option<&'a str>,
+        mods: BTreeMap<usize, &'a str>,
+    }
+
+    let mut records: BTreeMap<usize, Record<'_>> = BTreeMap::new();
+    let mut section = "";
+    let mut ownership = None;
+    let mut status = None;
+    let mut snapshot = false;
+    let mut verdict = None;
+    let mut function = None;
+    for line in body.lines().map(str::trim) {
+        if line.starts_with("---") {
+            section = line;
+            if section == PAK_COMPAT_MARKER {
+                records.clear();
+                verdict = None;
+                function = None;
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if value.is_empty() || value.len() > 4096 {
+            continue;
+        }
+        if section == ATTRIBUTION_MARKER {
+            match key {
+                "ownership.status" => ownership = Some(value),
+                "status" => status = Some(value),
+                "result.snapshot_crash_match" => {
+                    snapshot = value == "installed_pak_size_and_mtime_match";
+                }
+                _ => {}
+            }
+        } else if section == PAK_COMPAT_MARKER {
+            match key {
+                "verdict" => verdict = Some(value),
+                "failure.function" => function = Some(value),
+                _ => {
+                    let Some(rest) = key.strip_prefix("stale_copy[") else {
+                        continue;
+                    };
+                    let Some((index, field)) = rest.split_once("].") else {
+                        continue;
+                    };
+                    let Ok(index) = index.parse::<usize>() else {
+                        continue;
+                    };
+                    if index == 0 {
+                        continue;
+                    }
+                    let record = records.entry(index).or_default();
+                    match field {
+                        "package" => record.package = Some(value),
+                        "ownership" => record.ownership = Some(value),
+                        "relation" => record.relation = Some(value),
+                        _ => {
+                            if let Some(index) = indexed_key(field, "mod[", "]") {
+                                record.mods.insert(index, value);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ownership != Some("verified_current_installation")
+        || !snapshot
+        || status.is_some_and(|s| s != "no_recognized_assets_or_missing_functions")
+        || !matches!(verdict, Some("stale_copy" | "probable_stale_copy"))
+    {
+        return Vec::new();
+    }
+    let mut findings = Vec::new();
+    for record in records.into_values() {
+        if record.ownership != Some("effective") {
+            continue;
+        }
+        let target_related = matches!(
+            record.relation,
+            Some("target_class" | "named_by_target_class")
+        );
+        for value in record.mods.into_values() {
+            let name = compatibility_mod_name(value).unwrap_or(value);
+            let finding = VerifiedStaleCopy {
+                name: name.to_owned(),
+                package: record.package.unwrap_or_default().to_owned(),
+                missing_function: function.unwrap_or_default().to_owned(),
+                target_related,
+                probable: verdict == Some("probable_stale_copy"),
+            };
+            if !findings.contains(&finding) {
+                findings.push(finding);
+            }
+        }
+    }
+    findings.sort_by_key(|finding| !finding.target_related);
+    findings
+}
+
 // Parse all recognized report sections, not only the first attribution block.
 // Never trust arbitrary stack text or an explicitly stale/invalid context.
 fn parse_mod_attribution(body: &str) -> ModAttribution {
@@ -425,10 +549,12 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
     let mut section = Section::Other;
     let mut status = None;
     let mut snapshot_matches = false;
+    let mut manifest_ownership = None;
     let mut ranked = BTreeMap::new();
     let mut blueprint = BTreeMap::new();
     let mut stale = BTreeMap::new();
     let mut relations = BTreeMap::new();
+    let mut explicit_stale_ownership = BTreeMap::new();
     let mut children = BTreeMap::new();
     let mut parents = BTreeMap::new();
     let mut stale_verdict = false;
@@ -458,6 +584,7 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
         match section {
             Section::Attribution => match key {
                 "status" => status = Some(value),
+                "ownership.status" => manifest_ownership = Some(value),
                 "result.snapshot_crash_match" => {
                     snapshot_matches = value == "installed_pak_size_and_mtime_match";
                 }
@@ -481,6 +608,8 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
                         "parent_package_present" => parent_verdict = Some(true),
                         _ => {}
                     }
+                } else if let Some(index) = indexed_key(key, "stale_copy[", "].ownership") {
+                    explicit_stale_ownership.insert(index, value);
                 } else if let Some(index) = indexed_key(key, "stale_copy[", "].relation") {
                     relations.insert(index, value);
                 } else if let Some((package, mod_index)) = key.split_once(".mod[")
@@ -517,6 +646,15 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
             names.push(name.to_owned());
         }
     };
+    // Prefer verified compatibility evidence tied to the failing class.
+    let verified = parse_verified_stale_copies(body);
+    for finding in verified.iter().filter(|finding| finding.target_related) {
+        add(&finding.name);
+    }
+    // Legacy records have no explicit ownership field.
+    stale.retain(|(package, _), _| {
+        manifest_ownership.is_none() && !explicit_stale_ownership.contains_key(package)
+    });
     // Prefer compatibility evidence tied to the failing class over broad overlap.
     if stale_verdict {
         for (&(package, _), &name) in &stale {
@@ -537,6 +675,9 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
         for name in ranked.into_values().chain(blueprint.into_values()) {
             add(name);
         }
+    }
+    for finding in verified.iter().filter(|finding| !finding.target_related) {
+        add(&finding.name);
     }
     if stale_verdict {
         for name in stale.into_values() {
@@ -616,6 +757,56 @@ fn crash_notice_section(
         });
 }
 
+// Static relationships are deliberately separate from culprit attribution.
+fn show_static_evidence(ui: &mut egui::Ui, evidence: &StaticEvidence) {
+    if !evidence.analysis_seen {
+        return;
+    }
+    crash_notice_section(ui, egui::RichText::new("Static Blueprint evidence"), |ui| {
+        if !evidence.analysis_verified {
+            ui.label("Static evidence ownership is not verified for this installation.");
+            return;
+        }
+        let mut shown = false;
+        for (heading, names) in [
+            ("Blueprint definitions", &evidence.exports),
+            ("Related Blueprint writes", &evidence.writes),
+            ("Resolved Blueprint imports", &evidence.imports),
+        ] {
+            if !names.is_empty() {
+                shown = true;
+                ui.label(egui::RichText::new(heading).strong());
+                for name in names {
+                    ui.add(egui::Label::new(format!("• {name}")).wrap());
+                }
+            }
+        }
+        let other: Vec<_> = evidence
+            .owners
+            .iter()
+            .filter(|name| {
+                !evidence.exports.contains(name)
+                    && !evidence.writes.contains(name)
+                    && !evidence.imports.contains(name)
+            })
+            .collect();
+        if !other.is_empty() {
+            shown = true;
+            ui.label(egui::RichText::new("Other related package owners").strong());
+            for name in other {
+                ui.add(egui::Label::new(format!("• {name}")).wrap());
+            }
+        }
+        if !shown {
+            ui.label("No verified static mod relationships reported.");
+        }
+        if evidence.report_omitted {
+            ui.label("The reporter omitted some evidence; see the full report.");
+        }
+        ui.label("Static relationships do not prove execution or causation.");
+    });
+}
+
 pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>) {
     let Some(crash) = recent.as_mut() else {
         return;
@@ -670,40 +861,96 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                         ui.add(egui::Label::new(detail.as_str()).wrap());
                     });
                 }
-                crash_notice_section(ui, egui::RichText::new("Possible culprit PAK mods"), |ui| {
-                    match &crash.attribution {
-                        ModAttribution::Candidates(names) => {
-                            ui.label(format!("{} candidate(s)", names.len()));
-                            for name in names {
-                                ui.add(egui::Label::new(format!("• {name}")).wrap());
+                let direct: Vec<_> = crash
+                    .info
+                    .stale_copies
+                    .iter()
+                    .filter(|finding| finding.target_related)
+                    .collect();
+                for finding in &direct {
+                    let heading = if finding.probable {
+                        "Potential incompatible mod"
+                    } else {
+                        "Detected incompatible mod"
+                    };
+                    crash_notice_section(ui, egui::RichText::new(heading), |ui| {
+                        ui.label(egui::RichText::new(&finding.name).strong());
+                        ui.label(if finding.probable {
+                            "Potential outdated Blueprint replacement"
+                        } else {
+                            "Outdated Blueprint replacement"
+                        });
+                        if !finding.package.is_empty() {
+                            ui.add(egui::Label::new(format!("Package: {}", finding.package)).wrap());
+                        }
+                        if !finding.missing_function.is_empty() {
+                            ui.add(egui::Label::new(format!(
+                                "Missing function: {}",
+                                finding.missing_function
+                            )).wrap());
+                        }
+                        ui.label("Verified effective package ownership");
+                        ui.label("Update or remove this mod and reinstall.");
+                        ui.label("Strong compatibility evidence; not a confirmed runtime cause.");
+                    });
+                }
+                let other_candidates: Vec<_> = match &crash.attribution {
+                    ModAttribution::Candidates(names) => names
+                        .iter()
+                        .filter(|name| !direct.iter().any(|finding| &finding.name == *name))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if direct.is_empty() || !other_candidates.is_empty() {
+                    crash_notice_section(ui, egui::RichText::new("Possible culprit PAK mods"), |ui| {
+                        match &crash.attribution {
+                            ModAttribution::Candidates(_) => {
+                                ui.label(format!("{} candidate(s)", other_candidates.len()));
+                                for name in &other_candidates {
+                                    ui.add(egui::Label::new(format!("• {name}")).wrap());
+                                }
+                                ui.label("Based on crash evidence; not a confirmed cause.");
                             }
-                            ui.label("Based on crash evidence; not a confirmed cause.");
+                            ModAttribution::Pending => {
+                                ui.label(
+                                    "Attribution not available yet (analysis runs after game exit).",
+                                );
+                            }
+                            ModAttribution::Unavailable => {
+                                ui.label("PAK mod attribution unavailable for this report.");
+                            }
+                            ModAttribution::NoMatch => {
+                                ui.label("No matching PAK mod reported so far.");
+                            }
                         }
-                        ModAttribution::Pending => {
-                            ui.label(
-                                "Attribution not available yet (analysis runs after game exit).",
-                            );
-                        }
-                        ModAttribution::Unavailable => {
-                            ui.label("PAK mod attribution unavailable for this report.");
-                        }
-                        ModAttribution::NoMatch => {
-                            ui.label("No matching PAK mod reported so far.");
-                        }
-                    }
-                });
-                if !crash.info.compatibility.is_empty() {
+                    });
+                }
+                let compatibility: Vec<_> = crash
+                    .info
+                    .compatibility
+                    .iter()
+                    .filter(|finding| {
+                        direct.is_empty()
+                            || !matches!(
+                                finding.as_str(),
+                                "Outdated Blueprint replacement detected."
+                                    | "Potential outdated Blueprint replacement."
+                            )
+                    })
+                    .collect();
+                if !compatibility.is_empty() {
                     crash_notice_section(
                         ui,
                         egui::RichText::new("Detected compatibility issues"),
                         |ui| {
-                            for finding in &crash.info.compatibility {
+                            for finding in &compatibility {
                                 ui.add(egui::Label::new(finding.as_str()).wrap());
                             }
                             ui.label("Reported by BP-Crash-Reporter; not a confirmed cause.");
                         },
                     );
                 }
+                show_static_evidence(ui, &crash.info.static_evidence);
                 if crash.bitfix.len() == 1
                     && crash.bitfix[0]
                         .trim()
