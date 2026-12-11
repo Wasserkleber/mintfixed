@@ -4,11 +4,11 @@ Thank you for contributing. Please describe the change, how it was tested and an
 
 ## Licensing contributions
 
-Read [LICENSING.md](LICENSING.md) before publishing code.
+Read [LICENSING.md](docs/licensing/LICENSING.md) before publishing code.
 
 ### Standing MLTL contributions
 
-Before your first covered public upload (including a public fork or PR), enter into a separate written standing authorization with the maintainer using the terms in [MLTL-AUTHORIZATIONS.md](MLTL-AUTHORIZATIONS.md). Maintainers licensing their own contributions must also make an express written standing declaration. Record the authorization reference, scope, effective date, rights holder and any necessary consent. The authorization is for eligible future contributions within its scope, not a relicensing of past work. This separate arrangement addresses GitHub's default contribution-license rule; do not assume a PR checkbox, Git identity or silence establishes agreement.
+Before your first covered public upload (including a public fork or PR), enter into a separate written standing authorization with the maintainer using the terms in [MLTL-AUTHORIZATIONS.md](docs/licensing/MLTL-AUTHORIZATIONS.md). Maintainers licensing their own contributions must also make an express written standing declaration. Record the authorization reference, scope, effective date, rights holder and any necessary consent. The authorization is for eligible future contributions within its scope, not a relicensing of past work. This separate arrangement addresses GitHub's default contribution-license rule; do not assume a PR checkbox, Git identity or silence establishes agreement.
 
 After authorization, eligible original contributions are designated under MLTL-1.0 by the standing repository notice. No repeated agreement, commit message, inventory entry or license header is needed for routine changes within scope. Preserve inherited notices and record exceptions or ambiguous boundaries. Disclose imported, previously licensed, co-authored or otherwise restricted material before publishing; do not submit material without authority. If your authority, consent or authorization changes, resolve it before further covered publication. Obtain legal review where necessary.
 

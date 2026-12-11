@@ -1,5 +1,5 @@
 /target
-/hook/target
+/crates/*/target
 /.idea
 /result
 /.vs/

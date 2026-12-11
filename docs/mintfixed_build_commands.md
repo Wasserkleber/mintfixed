@@ -139,7 +139,7 @@ This checks that the tag points to `HEAD`, that the checkout is clean, and that 
 
 ## Optional: verify version-number stamping
 
-`scripts/verify/verify_version_rebuild.ps1` is **not** a second Mintfixed builder. It is a standalone smoke test for `mint_lib/build/version.rs`. It creates a small temporary Rust project and checks that the embedded version string changes correctly after adding tags, modifying files, making commits, and switching branches. It does not build Mintfixed itself, and the normal `build.cmd` workflow does not invoke it.
+`scripts/verify/verify_version_rebuild.ps1` is **not** a second Mintfixed builder. It is a standalone smoke test for `crates/mint_lib/build/version.rs`. It creates a small temporary Rust project and checks that the embedded version string changes correctly after adding tags, modifying files, making commits, and switching branches. It does not build Mintfixed itself, and the normal `build.cmd` workflow does not invoke it.
 
 To run this version-stamping check separately (requires Git and the Rust **stable** toolchain):
 

@@ -42,7 +42,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Check rustfmt
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Check clippy
         run: cargo clippy --all-features --all-targets -- -D warnings
@@ -50,5 +50,32 @@ jobs:
       - name: Test modded lobby identification
         run: cargo test -p mint_lib modded_tag_tests --locked
 
+      - name: Test relocated lint fixtures and version metadata
+        run: |
+          cargo test --test tests lint:: --locked
+          cargo test -p mint_lib --test build_version --locked
+
       - name: Test application launcher registration
         run: cargo test --bin mint launcher_ --locked
+
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install repository-pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $toolchain = python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])'
+          rustup toolchain install $toolchain --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Check Windows build
+        run: cargo check --locked --all-targets
+      - name: Test relocated lint fixtures and version metadata
+        shell: pwsh
+        run: |
+          cargo test --test tests lint:: --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p mint_lib --test build_version --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
