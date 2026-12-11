@@ -7,6 +7,7 @@ use self::bundle_writer::ModBundleWriter;
 #[path = "assets/paths.rs"]
 mod asset_paths;
 mod assets;
+pub(crate) mod metadata_cache;
 mod mod_inputs;
 mod orchestration;
 #[path = "pak/reader.rs"]

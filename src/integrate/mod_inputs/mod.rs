@@ -13,7 +13,9 @@ use uasset_utils::paths::{PakPathBuf, pak_path_to_game_path};
 use unreal_asset::reader::ArchiveTrait as _;
 
 use super::blueprint_guard::{self, BlueprintScan};
+use super::metadata_cache::ModCache;
 use super::pak_reader::PakSource;
+use super::unchanged::FingerprintedMod;
 use super::*;
 
 pub(super) struct ModPak<'a> {
@@ -25,8 +27,11 @@ pub(super) struct ModPak<'a> {
     pub(super) files: HashMap<PakPathBuf, String>,
     /// Every `.uasset`/`.umap` that has its `.uexp`, keyed like `files`; `Err` is the parser's message.
     pub(super) packages: HashMap<PakPathBuf, Result<Package, String>>,
+    pub(super) cache_hit: bool,
+    fingerprint: Option<FingerprintedMod>,
 }
 
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Package {
     pub(super) scan: BlueprintScan,
     /// The registry row's root export name and class, or the reason `populate` would fail.
@@ -34,11 +39,27 @@ pub(super) struct Package {
 }
 
 impl<'a> ModPak<'a> {
-    pub(super) fn open(info: &'a ModInfo, path: &Path) -> Result<Self, IntegrationError> {
-        let file = fs::File::open(path).with_context(|_| CtxtIoSnafu {
-            mod_info: info.clone(),
-        })?;
-        let source = PakSource::open(file).map_err(|e| match e {
+    fn open(
+        info: &'a ModInfo,
+        path: &Path,
+        fingerprint: Option<FingerprintedMod>,
+        cache: Option<&ModCache>,
+    ) -> Result<Self, IntegrationError> {
+        let source = if let Some(fingerprint) = &fingerprint {
+            fingerprint.verify(path).with_context(|_| CtxtIoSnafu {
+                mod_info: info.clone(),
+            })?;
+            let file = fingerprint.file.try_clone().with_context(|_| CtxtIoSnafu {
+                mod_info: info.clone(),
+            })?;
+            PakSource::open_std(file)
+        } else {
+            let file = fs::File::open(path).with_context(|_| CtxtIoSnafu {
+                mod_info: info.clone(),
+            })?;
+            PakSource::open(file)
+        }
+        .map_err(|e| match e {
             IntegrationError::IoError { source } => IntegrationError::CtxtIoError {
                 source,
                 mod_info: info.clone().into(),
@@ -68,30 +89,59 @@ impl<'a> ModPak<'a> {
             })
             .collect::<Result<HashMap<_, _>, _>>()?;
 
-        let packages = files
-            .par_iter()
-            .filter(|(normalized, _)| {
-                matches!(normalized.extension(), Some("uasset" | "umap"))
-                    && files.contains_key(&normalized.with_extension("uexp"))
-            })
-            .map(|(normalized, pak_path)| -> Result<_, IntegrationError> {
-                let uasset = pak
-                    .get(pak_path, &mut std::io::BufReader::new(source.reader()))
-                    .with_context(|_| CtxtRepakSnafu {
-                        mod_info: info.clone(),
-                    })?;
-                Ok((normalized.clone(), parse(&uasset)))
-            })
-            .collect::<Result<HashMap<_, _>, _>>()?;
+        let cached = cache
+            .zip(fingerprint.as_ref())
+            .and_then(|(cache, fingerprint)| cache.load(&fingerprint.hash))
+            .and_then(|rows| restore_packages(&files, rows));
+        let cache_hit = cached.is_some();
+        let packages = match cached {
+            Some(packages) => packages,
+            None => files
+                .par_iter()
+                .filter(|(normalized, _)| is_package(normalized, &files))
+                .map(|(normalized, pak_path)| -> Result<_, IntegrationError> {
+                    let uasset = pak
+                        .get(pak_path, &mut std::io::BufReader::new(source.reader()))
+                        .with_context(|_| CtxtRepakSnafu {
+                            mod_info: info.clone(),
+                        })?;
+                    Ok((normalized.clone(), parse(&uasset)))
+                })
+                .collect::<Result<HashMap<_, _>, _>>()?,
+        };
 
-        Ok(Self {
+        let result = Self {
             info,
             source,
             mount_point: pak.mount_point().to_string(),
             pak,
             files,
             packages,
-        })
+            cache_hit,
+            fingerprint,
+        };
+        result.verify_source(path)?;
+        Ok(result)
+    }
+
+    pub(super) fn source_hash(&self) -> Option<&[u8; 32]> {
+        self.fingerprint
+            .as_ref()
+            .map(|fingerprint| &fingerprint.hash)
+    }
+
+    // Release ZIP/PAK data but keep the original file handle until publication.
+    pub(super) fn into_fingerprint(self) -> Option<FingerprintedMod> {
+        self.fingerprint
+    }
+
+    pub(super) fn verify_source(&self, path: &Path) -> Result<(), IntegrationError> {
+        if let Some(fingerprint) = &self.fingerprint {
+            fingerprint.verify(path).with_context(|_| CtxtIoSnafu {
+                mod_info: self.info.clone(),
+            })?;
+        }
+        Ok(())
     }
 
     /// Buffered: repak reads an entry's header field by field, and unbuffered each field of a file-backed pak would
@@ -105,13 +155,170 @@ impl<'a> ModPak<'a> {
     }
 }
 
+fn is_package(path: &PakPathBuf, files: &HashMap<PakPathBuf, String>) -> bool {
+    matches!(path.extension(), Some("uasset" | "umap"))
+        && files.contains_key(&path.with_extension("uexp"))
+}
+
+// Validate the full package set against the actual archive index. Missing,
+// duplicate, unexpected or unparseable rows fall back to the original prepass.
+fn restore_packages(
+    files: &HashMap<PakPathBuf, String>,
+    rows: Vec<(String, Package)>,
+) -> Option<HashMap<PakPathBuf, Result<Package, String>>> {
+    let count = rows.len();
+    let mut rows: HashMap<_, _> = rows.into_iter().collect();
+    if rows.len() != count {
+        return None;
+    }
+    let mut packages = HashMap::new();
+    for path in files.keys().filter(|path| is_package(path, files)) {
+        let package = rows.remove(path.as_str())?;
+        if package.row.is_err() {
+            return None;
+        }
+        packages.insert(path.clone(), Ok(package));
+    }
+    rows.is_empty().then_some(packages)
+}
+
 /// Opens every mod in parallel; on failure, the error of the first failing mod in install order.
-pub(super) fn open_all(mods: &[(ModInfo, PathBuf)]) -> Result<Vec<ModPak<'_>>, IntegrationError> {
+pub(super) fn open_all<'a>(
+    mods: &'a [(ModInfo, PathBuf)],
+    fingerprints: Option<Vec<FingerprintedMod>>,
+    cache: Option<&ModCache>,
+) -> Result<Vec<ModPak<'a>>, IntegrationError> {
+    let fingerprints = match fingerprints {
+        Some(sources) if sources.len() == mods.len() => sources.into_iter().map(Some).collect(),
+        Some(_) => {
+            return Err(IntegrationError::GenericError {
+                msg: "Integration source fingerprint count mismatch".into(),
+            });
+        }
+        None => (0..mods.len()).map(|_| None).collect::<Vec<_>>(),
+    };
     mods.par_iter()
-        .map(|(info, path)| ModPak::open(info, path))
+        .zip(fingerprints.into_par_iter())
+        .map(|((info, path), fingerprint)| ModPak::open(info, path, fingerprint, cache))
         .collect::<Vec<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod cache_set_tests {
+    use super::*;
+
+    #[test]
+    fn restored_metadata_must_match_exact_package_set() {
+        let path = "FSD/Content/Test.uasset";
+        let files = HashMap::from([
+            (PakPath::new(path).to_path_buf(), "a".into()),
+            (
+                PakPath::new("FSD/Content/Test.uexp").to_path_buf(),
+                "b".into(),
+            ),
+        ]);
+        let package = || Package {
+            scan: BlueprintScan::default(),
+            row: Ok(("Test".into(), "Class".into())),
+        };
+        assert!(restore_packages(&files, vec![(path.into(), package())]).is_some());
+        assert!(restore_packages(&files, vec![]).is_none());
+        assert!(restore_packages(&files, vec![("wrong".into(), package())]).is_none());
+        assert!(
+            restore_packages(
+                &files,
+                vec![(path.into(), package()), (path.into(), package())]
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn warm_real_pak_prepass_matches_uncached_and_changed_archive_misses() {
+        use crate::providers::{ModResolution, ModSpecification};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.pak");
+        let write_pak = |changed: bool| {
+            let mut file = fs::File::create(&path).unwrap();
+            let mut bundle = ModBundleWriter::new(&mut file, &[]).unwrap();
+            bundle
+                .write_file(
+                    include_bytes!("../../../assets/integration/FSD/Content/_mint/BPL_MINT.uasset"),
+                    "FSD/Content/_mint/BPL_MINT.uasset",
+                )
+                .unwrap();
+            bundle
+                .write_file(
+                    include_bytes!("../../../assets/integration/FSD/Content/_mint/BPL_MINT.uexp"),
+                    "FSD/Content/_mint/BPL_MINT.uexp",
+                )
+                .unwrap();
+            if changed {
+                bundle
+                    .write_file(b"new archive content", "FSD/Content/fixture.txt")
+                    .unwrap();
+            }
+            bundle.finish().unwrap();
+        };
+        let info = ModInfo {
+            provider: "file",
+            name: "Fixture".into(),
+            spec: ModSpecification::new("fixture.pak".into()),
+            resolution: ModResolution::resolvable("fixture.pak".to_owned().into()),
+            versions: vec![],
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: None,
+        };
+        write_pak(false);
+        let cache = ModCache::new(dir.path(), [1; 32]);
+        let uncached = ModPak::open(&info, &path, None, None).unwrap();
+        assert_eq!(uncached.packages.len(), 1);
+        assert!(
+            uncached
+                .packages
+                .values()
+                .all(|package| package.as_ref().is_ok_and(|package| package.row.is_ok()))
+        );
+        let cold = ModPak::open(
+            &info,
+            &path,
+            Some(FingerprintedMod::open(&path).unwrap()),
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(!cold.cache_hit);
+        cache.finish(std::slice::from_ref(&cold));
+        let warm = ModPak::open(
+            &info,
+            &path,
+            Some(FingerprintedMod::open(&path).unwrap()),
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(warm.cache_hit);
+        assert!(warm.packages == uncached.packages);
+        assert_eq!(warm.files, uncached.files);
+        drop((uncached, cold, warm));
+        write_pak(true);
+        let changed = ModPak::open(
+            &info,
+            &path,
+            Some(FingerprintedMod::open(&path).unwrap()),
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(!changed.cache_hit);
+        assert!(
+            changed
+                .files
+                .keys()
+                .any(|path| path.as_str() == "FSD/Content/fixture.txt")
+        );
+    }
 }
 
 /// Parses the package summary, name, import and export maps, which all live in the `.uasset`. With `skip_data`

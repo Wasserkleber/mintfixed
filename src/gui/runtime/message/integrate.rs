@@ -67,6 +67,8 @@ impl Integrate {
                         .install_state
                         .installation_tracker
                         .set_record(&app.state, record);
+                    app.installation_history
+                        .refresh_if_open(&app.state.dirs.data_dir);
                     let mut action = if complete {
                         LastAction::success(report.summary())
                     } else {
@@ -182,6 +184,7 @@ async fn integrate_async(
             selection.mods.into_iter().zip(paths).collect(),
             selection.locations,
             selection.skipped,
+            Some(store.cache_dir()),
         )?;
         let record = if report.diagnostics_errors.is_empty() {
             fingerprint.and_then(Record::capture)

@@ -162,6 +162,7 @@ async fn resolve_selection_and_integrate<P: AsRef<Path>>(
         to_integrate.into_iter().zip(paths).collect(),
         selection.locations,
         selection.skipped,
+        Some(&state.dirs.cache_dir),
     )?;
     let record = if report.diagnostics_errors.is_empty() {
         fingerprint.and_then(Record::capture)

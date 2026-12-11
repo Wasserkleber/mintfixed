@@ -12,7 +12,7 @@ pub fn integrate<P: AsRef<Path>>(
     config: MetaConfig,
     mods: Vec<(ModInfo, PathBuf)>,
 ) -> Result<(), IntegrationError> {
-    integrate_with_report(path_pak, config, mods, Vec::new(), Vec::new()).map(|_| ())
+    integrate_with_report(path_pak, config, mods, Vec::new(), Vec::new(), None).map(|_| ())
 }
 
 #[tracing::instrument(skip_all)]
@@ -22,6 +22,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     mods: Vec<(ModInfo, PathBuf)>,
     locations: Vec<String>,
     skipped: Vec<crate::installation::report::SkippedMod>,
+    cache_dir: Option<&Path>,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
     let mintfixed_crash_vanilla_pak = path_pak.as_ref().to_path_buf();
     let mut report = crate::installation::report::InstallReport {
@@ -170,13 +171,39 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     // Keep the installed mods_P.pak when nothing that goes into it changed. Every mod file
     // is still hashed; a failure to hash only means the pak is rebuilt.
     let meta = bundle_writer::meta_bytes(config, bitfix_active, &mods);
-    let key = match unchanged::key(&meta, path_pak.as_ref(), &mods) {
-        Ok(key) => Some(key),
+    let cache_root = cache_dir.filter(|root| metadata_cache::enabled(root));
+    let fingerprint_started = std::time::Instant::now();
+    let fingerprint_result = match unchanged::key(
+        &meta,
+        path_pak.as_ref(),
+        &mods,
+        cache_root.is_some(),
+    ) {
+        Err(err) if cache_root.is_some() => {
+            warn!(
+                "cannot retain verified mod handles ({err}); retrying the ordinary uncached fingerprint"
+            );
+            unchanged::key(&meta, path_pak.as_ref(), &mods, false)
+        }
+        result => result,
+    };
+    let (key, cache_build, fingerprints) = match fingerprint_result {
+        Ok(fingerprints) => (
+            Some(fingerprints.key),
+            fingerprints.sources.as_ref().map(|_| fingerprints.build),
+            fingerprints.sources,
+        ),
         Err(err) => {
-            warn!("cannot fingerprint the mod set ({err}); rebuilding mods_P.pak");
-            None
+            warn!(
+                "cannot fingerprint the mod set ({err}); rebuilding mods_P.pak without metadata cache"
+            );
+            (None, None, None)
         }
     };
+    info!(
+        elapsed_ms = fingerprint_started.elapsed().as_millis() as u64,
+        "Integration fingerprint timing"
+    );
     #[cfg(feature = "hook")]
     let ownership_requested = bundled_crash_reporter;
     #[cfg(not(feature = "hook"))]
@@ -197,6 +224,11 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &ownership_reuse,
         crate::crash_context::OwnershipReuse::Rebuild
     ) {
+        if let Some(sources) = &fingerprints {
+            for (source, (_, path)) in sources.iter().zip(&mods) {
+                source.verify(path)?;
+            }
+        }
         info!("mods_P.pak is up to date (same MINT, game pak, settings and mod files): kept");
         return finish_install(
             &installation,
@@ -225,9 +257,27 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mut init_spacerig_assets = HashSet::new();
     let mut init_cave_assets = HashSet::new();
 
-    // Open every mod and parse each of its packages once, in parallel. The guard and the
-    // registry rows below both read that one parse.
-    let paks = mod_inputs::open_all(&mods)?;
+    // Reuse the pre-existing whole-archive hashes for metadata lookups, but
+    // always rebuild the actual PAK index and current conflict decisions.
+    let cache = cache_root
+        .zip(cache_build)
+        .map(|(root, build)| metadata_cache::ModCache::new(root, build));
+    let prepass_started = std::time::Instant::now();
+    let paks = mod_inputs::open_all(&mods, fingerprints, cache.as_ref())?;
+    let hits = paks.iter().filter(|pak| pak.cache_hit).count();
+    let misses = paks
+        .iter()
+        .filter(|pak| pak.source_hash().is_some() && !pak.cache_hit)
+        .count();
+    info!(
+        cache_enabled = cache.is_some(),
+        hits,
+        misses,
+        mods = paks.len(),
+        elapsed_ms = prepass_started.elapsed().as_millis() as u64,
+        "Integration metadata prepass timing"
+    );
+    let assembly_started = std::time::Instant::now();
     // Capture the exact files and ZIP member that the integration reader opened.
     // No second archive probe or directory scan on a rebuilt mods_P.pak.
     let crash_indexes: Vec<crate::crash_context::PreparedModIndex> = paks
@@ -557,7 +607,22 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         }
         Ok(())
     })?;
-    drop(paks);
+    // Every archive used by the cache must still be the same source after the
+    // last archive read. Do not publish a mixed-version output or cache it.
+    for (pak, (_, path)) in paks.iter().zip(&mods) {
+        pak.verify_source(path)?;
+    }
+    let verified_sources = if let Some(cache) = &cache {
+        cache.finish(&paks);
+        Some(
+            paks.into_iter()
+                .map(mod_inputs::ModPak::into_fingerprint)
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        drop(paks);
+        None
+    };
 
     {
         let mut pcb_asset = deferred_assets[&pcb_path].parse()?;
@@ -649,7 +714,18 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     // publishing the completed archive. Any earlier error drops the temp file.
     writer.flush()?;
     drop(writer);
+    if let Some(sources) = &verified_sources {
+        for (source, (_, path)) in sources.iter().zip(&mods) {
+            if let Some(source) = source {
+                source.verify(path)?;
+            }
+        }
+    }
     output.commit()?;
+    info!(
+        elapsed_ms = assembly_started.elapsed().as_millis() as u64,
+        "Integration assembly timing (includes cache persistence)"
+    );
     if !rejected_blueprints.is_empty() {
         warn!(
             "Blueprint dependency guard: excluded {} conflicting vanilla package(s) from mods_P.pak",

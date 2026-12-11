@@ -163,6 +163,9 @@ pub struct Config {
     /// Opt-in recommendations for external Elytras PAK fixes only.
     #[serde(default)]
     pub elytras_pak_fix_recommendations: bool,
+    /// Keep a bounded, local history of changes between verified installations.
+    #[serde(default = "default_true")]
+    pub installation_history_enabled: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -247,6 +250,7 @@ impl Default for Config!["0.0.0"] {
             strict_cache_update: false,
             archive_unused_on_update: false,
             elytras_pak_fix_recommendations: false,
+            installation_history_enabled: true,
         }
     }
 }
@@ -286,6 +290,23 @@ mod state_config_save_failure_tests {
         let loaded: VersionAnnotatedConfig =
             serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
         assert!(loaded.show_startup_console);
+    }
+
+    #[test]
+    fn installation_history_defaults_on_and_respects_explicit_opt_out() {
+        let mut config = VersionAnnotatedConfig::default();
+        assert!(config.installation_history_enabled);
+        let mut legacy = serde_json::to_value(&config).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("installation_history_enabled");
+        let loaded: VersionAnnotatedConfig = serde_json::from_value(legacy).unwrap();
+        assert!(loaded.installation_history_enabled);
+        config.installation_history_enabled = false;
+        let loaded: VersionAnnotatedConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert!(!loaded.installation_history_enabled);
     }
 
     #[test]

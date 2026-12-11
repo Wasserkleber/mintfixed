@@ -13,7 +13,7 @@ use unreal_asset::AssetBuilder;
 use unreal_asset::engine_version::EngineVersion;
 use unreal_asset::exports::ExportBaseTrait;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum RequiredSymbol {
     Class(String),
     Function { owner: String, function: String },
@@ -28,14 +28,14 @@ impl RequiredSymbol {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) struct Dependency {
     /// Lower-case `FSD/Content/...` package path, no extension.
     pub(super) target: String,
     pub(super) symbol: RequiredSymbol,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct BlueprintScan {
     classes: HashSet<String>,
     functions: HashSet<(String, String)>,

@@ -468,6 +468,34 @@ impl App {
                         }
                         ui.end_row();
 
+                        ui.label("Integration metadata cache:");
+                        let cache_root = &self.state.dirs.cache_dir;
+                        let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
+                        let installing = self.install_state.integrate_rid.is_some();
+                        ui.add_enabled_ui(!installing, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.add(toggle_switch(&mut enabled))
+                                    .on_hover_text("Experimental: reuse parsed mod metadata across installations. Off by default until benchmarked; maximum 32 MiB. No downloaded mods are duplicated.")
+                                    .changed()
+                                {
+                                    self.status_state.last_action = Some(match crate::integrate::metadata_cache::set_enabled(cache_root, enabled) {
+                                        Ok(()) => LastAction::success(if enabled { "Integration metadata cache enabled".into() } else { "Integration metadata cache disabled".into() }),
+                                        Err(error) => LastAction::failure(format!("Could not change integration metadata cache: {error}")),
+                                    });
+                                }
+                                if ui.add(crate::gui::mint_text_button("Clear"))
+                                    .on_hover_text("Delete only disposable integration metadata, not downloaded mods or settings.")
+                                    .clicked()
+                                {
+                                    self.status_state.last_action = Some(match crate::integrate::metadata_cache::clear(cache_root) {
+                                        Ok(()) => LastAction::success("Integration metadata cache cleared".into()),
+                                        Err(error) => LastAction::failure(format!("Could not clear integration metadata cache: {error}")),
+                                    });
+                                }
+                            });
+                        });
+                        ui.end_row();
+
                         ui.label("Stop Update cache on mod errors:");
                         let config = &mut self.state.config;
                         if ui
@@ -488,6 +516,19 @@ impl App {
                             .changed()
                         {
                             config.save().unwrap();
+                        }
+                        ui.end_row();
+                        ui.label("Installation history:");
+                        let config = &mut self.state.config;
+                        let previous = config.installation_history_enabled;
+                        if ui
+                            .add(toggle_switch(&mut config.installation_history_enabled))
+                            .on_hover_text("Keep changes from the last 50 changed, verified installations locally. Off stops recording; existing history remains available.")
+                            .changed()
+                            && let Err(error) = config.save()
+                        {
+                            config.installation_history_enabled = previous;
+                            self.status_state.last_action = Some(LastAction::failure(format!("Could not save installation history setting: {error}")));
                         }
                         ui.end_row();
                         ui.label("Elytras PAK fix recommendations:");
@@ -630,6 +671,18 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
         .num_columns(2)
         .show(ui, |ui| {
             path_menu_entry(ui, "mint.log", &data_dir.join("mint.log"), false);
+            path_menu_entry(
+                ui,
+                "installation_state.json",
+                &data_dir.join("installation_state.json"),
+                false,
+            );
+            path_menu_entry(
+                ui,
+                "installation_history.json",
+                &data_dir.join("installation_history.json"),
+                false,
+            );
             if let Some(installation) = &installation {
                 let bin = installation.binaries_directory();
                 let logs = installation.root.join("Saved").join("Logs");

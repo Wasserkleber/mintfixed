@@ -57,6 +57,16 @@ impl App {
         crash_notice::show(ctx, &mut self.recent_crash);
 
         self.crash_history.show(ctx, &self.state);
+        let history_busy = self.consolidation.is_some()
+            || self.pak_fix_downloading()
+            || self.install_state.integrate_rid.is_some()
+            || self.install_state.update_rid.is_some()
+            || self.lint_state.lint_rid.is_some()
+            || self.resolve_state.resolve_mod_rid.is_some()
+            || self.update_state.self_update_rid.is_some()
+            || self.pending_group_files != 0;
+        self.installation_history
+            .show(ctx, &mut self.state, history_busy);
         if self.consolidation.is_none() {
             self.show_bitfix_menu(ctx);
             self.show_bitfix_conflict(ctx);

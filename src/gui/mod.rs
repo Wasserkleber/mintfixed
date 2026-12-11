@@ -16,6 +16,7 @@ mod imports;
 use imports::folder_import;
 mod crashes;
 mod dialogs;
+mod installation_history;
 use crashes::crash_history;
 use crashes::crash_notice;
 #[cfg(all(feature = "hook", target_os = "windows"))]
@@ -267,6 +268,7 @@ pub struct App {
     #[cfg(windows)]
     title_bar_icon: title_bar_icon::TitleBarIcon,
     crash_history: crash_history::CrashHistory,
+    installation_history: installation_history::HistoryWindow,
     bitfix_menu: bitfix_menu::BitfixMenu,
     args: Option<Vec<String>>,
     tx: Sender<message::Message>,
@@ -445,6 +447,7 @@ impl App {
             #[cfg(windows)]
             title_bar_icon: Default::default(),
             crash_history: crash_history::CrashHistory::default(),
+            installation_history: Default::default(),
             bitfix_menu: bitfix_menu::BitfixMenu::default(),
             args,
             tx,

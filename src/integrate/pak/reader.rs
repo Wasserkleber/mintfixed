@@ -13,7 +13,11 @@ pub(crate) enum PakSource {
 }
 
 impl PakSource {
-    pub(crate) fn open(mut file: fs::File) -> Result<Self, IntegrationError> {
+    pub(crate) fn open(file: fs::File) -> Result<Self, IntegrationError> {
+        Self::open_std(file.into_parts().0)
+    }
+
+    pub(super) fn open_std(mut file: std::fs::File) -> Result<Self, IntegrationError> {
         // Check for a pak first: its footer and index are a few reads at the end of the file. The zip reader,
         // given a file that is not a zip, searches all of it for a zip directory, a full read of a large pak.
         // Anything that is not a pak goes to the zip reader as before, zips with leading data included.
@@ -26,7 +30,7 @@ impl PakSource {
             .flatten();
         let Some(mut archive) = archive else {
             let len = file.metadata()?.len();
-            return Ok(Self::File(Arc::new(file.into_parts().0), len));
+            return Ok(Self::File(Arc::new(file), len));
         };
         for i in 0..archive.len() {
             let mut entry = archive

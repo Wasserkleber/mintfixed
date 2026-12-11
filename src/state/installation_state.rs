@@ -398,6 +398,121 @@ pub(crate) fn persist(state: &State, record: &Option<Record>) -> bool {
         }
         return false;
     }
+    // Record changes only after the installation verification record is saved.
+    // Invalidations and failed/unverified installations never create entries.
+    if let Some(record) = record {
+        use super::installation_history::{ConfiguredMod, Context, SelectedMod};
+        let desired = &record.fingerprint;
+        let (selection, context) = if state.config.installation_history_enabled {
+            let data = &state.mod_data;
+            let profile = &data.active_profile;
+            // CLI can install an explicit list, and GUI state may change during an install.
+            // Never infer enabled/disabled vs added/removed from unrelated configuration.
+            let matching_profile = state.config.bitfix_enabled == desired.bitfix_enabled
+                && data
+                    .try_ordered_install_entries(profile)
+                    .is_ok_and(|entries| {
+                        entries
+                            .iter()
+                            .filter(|entry| {
+                                desired.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec)
+                            })
+                            .filter(|entry| {
+                                mint_lib::mod_replacements::removal_for(&entry.spec).is_none()
+                            })
+                            .map(|entry| entry.spec.url.as_str())
+                            .eq(desired
+                                .entries
+                                .iter()
+                                .map(|entry| entry.specification.as_str()))
+                    });
+            let mut configured = Vec::new();
+            let profile_id = if matching_profile {
+                data.for_each_mod(profile, |mc| {
+                    if !crate::bitfix::is_patch_spec(&mc.spec)
+                        && mint_lib::mod_replacements::removal_for(&mc.spec).is_none()
+                    {
+                        configured.push(ConfiguredMod::new(&mc.spec.url, false));
+                    }
+                });
+                for mc in &data.bitfix_scripts {
+                    if mint_lib::mod_replacements::removal_for(&mc.spec).is_none() {
+                        configured.push(ConfiguredMod::new(&mc.spec.url, true));
+                    }
+                }
+                data.profiles.get(profile).map(|p| p.id.as_str())
+            } else {
+                None
+            };
+            let context =
+                Context::new(profile_id, configured, desired.bitfix_enabled).with_reversal(state);
+            let mods = desired
+                .entries
+                .iter()
+                .map(|entry| {
+                    let spec = ModSpecification::new(entry.specification.clone());
+                    let selected = SelectedMod::new(
+                        &entry.specification,
+                        entry.resolved.as_deref(),
+                        entry.local_digest,
+                    );
+                    if crate::bitfix::is_patch_spec(&spec) {
+                        // The verifier already hashes installed Lua files. Compare that digest,
+                        // even if a remote script's URL is unchanged. Do not read files again.
+                        let name = state
+                            .store
+                            .get_mod_info(&spec)
+                            .map(|info| info.name)
+                            .or_else(|| {
+                                let source =
+                                    entry.resolved.as_deref().unwrap_or(&entry.specification);
+                                let path = if source.contains("://") {
+                                    source.split(['?', '#']).next().unwrap_or(source)
+                                } else {
+                                    source
+                                };
+                                path.rsplit(['/', '\\']).next().map(str::to_owned)
+                            });
+                        let digest = name.as_deref().and_then(|name| {
+                            // Only accept a unique exact installed script name, not unrelated files.
+                            let mut matches = record.components.iter().filter(|(path, _)| {
+                                path.parent()
+                                    .and_then(Path::file_name)
+                                    .is_some_and(|parent| parent == "bitfix")
+                                    && path.file_name().and_then(|n| n.to_str()) == Some(name)
+                                    && path
+                                        .extension()
+                                        .and_then(|n| n.to_str())
+                                        .is_some_and(|n| n.eq_ignore_ascii_case("lua"))
+                            });
+                            let digest = matches.next()?.1.as_ref()?.digest;
+                            if matches.next().is_some() {
+                                None
+                            } else {
+                                digest
+                            }
+                        });
+                        selected.with_lua(digest)
+                    } else {
+                        selected
+                    }
+                })
+                .collect();
+            (
+                Some((desired.mintfixed_version.as_str(), mods)),
+                Some(context),
+            )
+        } else {
+            (None, None)
+        };
+        if let Err(error) = super::installation_history::record_with_context(
+            &state.dirs.data_dir,
+            selection,
+            context,
+        ) {
+            tracing::warn!(%error, "Could not save installation history");
+        }
+    }
     true
 }
 

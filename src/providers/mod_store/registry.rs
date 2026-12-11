@@ -4,6 +4,10 @@ use snafu::prelude::*;
 use std::path::Path;
 
 impl ModStore {
+    pub(crate) fn cache_dir(&self) -> &Path {
+        &self.cache_path
+    }
+
     pub fn new<P: AsRef<Path>>(
         cache_path: P,
         parameters: &HashMap<String, HashMap<String, String>>,

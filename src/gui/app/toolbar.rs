@@ -251,6 +251,13 @@ impl App {
                     self.lint_state.lint_filter.clear();
                     self.lint_state.lints_toggle_window = Some(WindowLintsToggle);
                 }
+                if ui
+                    .add(crate::gui::mint_text_button("History"))
+                    .on_hover_text("View mod installation history")
+                    .clicked()
+                {
+                    self.installation_history.open(&self.state.dirs.data_dir);
+                }
                 let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))
                     .fit_to_exact_size(egui::vec2(14.0, 14.0))
                     .tint(ui.visuals().text_color());
