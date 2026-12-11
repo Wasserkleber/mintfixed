@@ -6,17 +6,17 @@ const MIN_TAB_HEIGHT: f32 = 24.0;
 const HEADER_MARGIN_X: i8 = 5;
 const HEADER_MARGIN_TOP: i8 = 2;
 const TAB_TOP_ACCENT_HEIGHT: f32 = 2.0;
-const TAB_ICON_SIZE: f32 = 14.0;
+const TAB_ICON_SIZE: f32 = 16.0;
 const TAB_ICON_GAP: f32 = 5.0;
 const TAB_GAP: f32 = 2.0;
 const TAB_HORIZONTAL_PADDING: f32 = 11.0;
 const TAB_HOVER_SECONDS: f32 = 0.1;
 
-// Reserve the same accent band for every tab, so selecting one never moves its contents.
+// Center content in the full tab, independent of the selected accent strip.
 fn tab_content_rects(rect: egui::Rect, text_size: egui::Vec2) -> (egui::Rect, egui::Pos2) {
     let content_width = TAB_ICON_SIZE + TAB_ICON_GAP + text_size.x;
     let x = rect.center().x - content_width * 0.5;
-    let y = rect.center().y + TAB_TOP_ACCENT_HEIGHT * 0.5;
+    let y = rect.center().y;
     let icon_rect = egui::Rect::from_min_size(
         egui::pos2(x, y - TAB_ICON_SIZE * 0.5),
         egui::Vec2::splat(TAB_ICON_SIZE),
@@ -66,7 +66,7 @@ fn navigation_foreground(visuals: &egui::Visuals, selected: bool, enabled: bool)
         crate::gui::widget_style::blend(
             visuals.text_color(),
             contrast,
-            if selected { 55 } else { 30 },
+            if selected { 72 } else { 45 },
         )
     } else {
         crate::gui::widget_style::blend(visuals.text_color(), navigation_strip_fill(visuals), 55)
@@ -97,7 +97,6 @@ fn navigation_background(visuals: &egui::Visuals, selected: bool, hover: f32) ->
 
 fn navigation_tab(
     ui: &mut egui::Ui,
-    tab: MainTab,
     selected: bool,
     label: &str,
     icon: egui::Image<'_>,
@@ -106,15 +105,20 @@ fn navigation_tab(
     let foreground = navigation_foreground(ui.visuals(), selected, enabled);
     let accent = navigation_accent(ui.visuals().dark_mode);
     let icon_color = if selected && enabled {
-        crate::gui::widget_style::blend(foreground, accent, 55)
+        crate::gui::widget_style::blend(foreground, accent, 22)
     } else {
         foreground
     };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::TextStyle::Button.resolve(ui.style()),
-        foreground,
-    );
+    let mut font = egui::TextStyle::Button.resolve(ui.style());
+    font.size = font.size.max(13.5);
+    // Use the same capital-height reference for all labels. This preserves a
+    // common baseline while aligning the visible glyphs with the SVG centers.
+    let reference = ui
+        .painter()
+        .layout_no_wrap("H".to_owned(), font.clone(), foreground);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, foreground);
     let text_size = galley.size();
     let width = TAB_ICON_SIZE + TAB_ICON_GAP + text_size.x + 2.0 * TAB_HORIZONTAL_PADDING;
     let height = ui.spacing().interact_size.y.max(MIN_TAB_HEIGHT);
@@ -165,19 +169,16 @@ fn navigation_tab(
             accent,
         );
     }
-    // Center the icon and text as one unit, below the reserved accent band.
-    // Paint after the tab background; neither selection nor hover affects geometry.
-    let (icon_rect, text_pos) = tab_content_rects(rect, text_size);
+    // Align the actual SVG and capital-height center, not the font line box.
+    // Keep a shared baseline and avoid shifting geometry on selection or hover.
+    let (icon_rect, mut text_pos) = tab_content_rects(rect, text_size);
+    let rect_for_icon =
+        crate::gui::widget_style::pixel_icon_rect(icon_rect, ui.ctx().pixels_per_point());
+    text_pos.y = rect_for_icon.center().y - reference.mesh_bounds.center().y;
     if ui.is_rect_visible(rect) {
-        if tab == MainTab::Help {
-            crate::gui::widget_style::paint_help_mark(ui, icon_rect, icon_color);
-        } else if tab == MainTab::History {
-            crate::gui::widget_style::paint_history_mark(ui, icon_rect, icon_color);
-        } else {
-            let rect =
-                crate::gui::widget_style::pixel_icon_rect(icon_rect, ui.ctx().pixels_per_point());
-            icon.tint(icon_color).paint_at(ui, rect);
-        }
+        icon.fit_to_exact_size(rect_for_icon.size())
+            .tint(icon_color)
+            .paint_at(ui, rect_for_icon);
         ui.painter().galley(text_pos, galley, foreground);
     }
     if response.has_focus() && ui.is_enabled() && !selected {
@@ -226,7 +227,7 @@ fn navigation_header(
                     // Keep selection visuals consistent during the entire row draw.
                     let mut draw_tab =
                         |ui: &mut egui::Ui, tab: MainTab, label: &str, icon: egui::Image<'_>| {
-                            let response = navigation_tab(ui, tab, previous == tab, label, icon);
+                            let response = navigation_tab(ui, previous == tab, label, icon);
                             if response.clicked() {
                                 next = tab;
                                 ui.ctx().request_repaint();
@@ -261,7 +262,9 @@ fn navigation_header(
                         ui,
                         MainTab::Bitfix,
                         "Bitfix",
-                        egui::Image::new(egui::include_image!("../../../assets/icons/bitfix.svg")),
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/navigation_bitfix.svg"
+                        )),
                     );
                     let crash_reporter = draw_tab(
                         ui,
@@ -285,10 +288,7 @@ fn navigation_header(
                 // new crash nor acknowledgement changes tab widths or positions.
                 let rect = rects[4];
                 ui.painter().circle_filled(
-                    egui::pos2(
-                        rect.right() - 5.0,
-                        rect.center().y + TAB_TOP_ACCENT_HEIGHT * 0.5,
-                    ),
+                    egui::pos2(rect.right() - 5.0, rect.center().y),
                     2.5,
                     ui.visuals().error_fg_color,
                 );
@@ -439,14 +439,24 @@ mod tests {
     }
 
     #[test]
-    fn navigation_content_is_centered_in_the_area_below_the_accent() {
+    fn navigation_icons_fit_below_the_accent() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, MIN_TAB_HEIGHT));
+        let (icon, _) = tab_content_rects(rect, egui::vec2(30.0, 15.0));
+        assert_eq!(icon.size(), egui::Vec2::splat(16.0));
+        assert!(icon.top() >= rect.top() + TAB_TOP_ACCENT_HEIGHT);
+        assert!(icon.bottom() <= rect.bottom());
+        assert_eq!(icon.center().y, rect.center().y);
+    }
+
+    #[test]
+    fn navigation_content_is_centered_in_the_full_tab() {
         for text_width in [25.0, 70.0, 110.0] {
             let text_size = egui::vec2(text_width, 13.0);
             let width = TAB_ICON_SIZE + TAB_ICON_GAP + text_width + 2.0 * TAB_HORIZONTAL_PADDING;
             let rect =
                 egui::Rect::from_min_size(egui::pos2(20.0, 3.0), egui::vec2(width, MIN_TAB_HEIGHT));
             let (icon, text) = tab_content_rects(rect, text_size);
-            let y = rect.center().y + TAB_TOP_ACCENT_HEIGHT * 0.5;
+            let y = rect.center().y;
             assert_eq!(icon.left() - rect.left(), TAB_HORIZONTAL_PADDING);
             assert_eq!(rect.right() - (text.x + text_width), TAB_HORIZONTAL_PADDING);
             assert_eq!(text.x - icon.right(), TAB_ICON_GAP);
