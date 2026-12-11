@@ -1028,12 +1028,12 @@ impl App {
         else {
             return false;
         };
-        if !self
+        if self
             .state
             .mod_data
             .profiles
             .get(&self.state.mod_data.active_profile)
-            .is_some_and(|profile| profile.id == profile_id)
+            .is_none_or(|profile| profile.id != profile_id)
         {
             return false;
         }
