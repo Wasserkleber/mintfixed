@@ -1,6 +1,6 @@
 //! Profile-scoped recommendations for direct additions and imported groups/profiles.
 use super::pak_fix_identity::{
-    FixVersion, Identities, PakFixScan, Revision, git_blob, scan as scan_identities,
+    FixVersion, Identities, IdentityKey, PakFixScan, Revision, git_blob, scan as scan_identities,
     version as fix_version,
 };
 use crate::gui::*;
@@ -38,6 +38,41 @@ type LocalFixes = HashMap<String, PathBuf>;
 struct AvailableFixes {
     upstream: UpstreamFiles,
     local: Arc<LocalFixes>,
+}
+
+#[derive(Clone)]
+struct VerifiedReview {
+    scan: Scan,
+    available: AvailableFixes,
+}
+
+enum ReviewUpdate {
+    Checking,
+    Failed(String),
+    Ready(Option<VerifiedReview>),
+}
+
+// Keep all checking/review transitions in a single fixed-height toolbar
+// control instead of inserting and removing rows above the mod list.
+fn pak_fix_status_button(
+    ui: &mut Ui,
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+) -> Option<egui::Response> {
+    let width = ui.available_width().min(120.0);
+    if width < 48.0 {
+        return None;
+    }
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    Some(
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.add_sized(size, mint_text_button(label.to_owned()).truncate())
+        })
+        .inner
+        .on_hover_text(tooltip)
+        .on_disabled_hover_text(tooltip),
+    )
 }
 
 #[derive(Clone)]
@@ -171,7 +206,7 @@ fn available_fixes(
     ui: &mut Ui,
     generation: RequestID,
     folder: Option<&PathBuf>,
-) -> Option<AvailableFixes> {
+) -> Result<Option<AvailableFixes>, String> {
     let key = upstream_check_key();
     let check = ui
         .data(|data| data.get_temp::<UpstreamCheck>(key))
@@ -216,21 +251,10 @@ fn available_fixes(
         Some(Ok(files)) => {
             ui.ctx()
                 .request_repaint_after(UPSTREAM_MAX_AGE.saturating_sub(check.started.elapsed()));
-            Some(files.clone())
+            Ok(Some(files.clone()))
         }
-        Some(Err(error)) => {
-            ui.label("Could not verify local or upstream PAK fixes.")
-                .on_hover_text(error.as_str());
-            if ui.button("Retry PAK check").clicked() {
-                clear_upstream_check(ui);
-                ui.ctx().request_repaint();
-            }
-            None
-        }
-        None => {
-            ui.weak("Checking local and upstream PAK fixes...");
-            None
-        }
+        Some(Err(error)) => Err(error.clone()),
+        None => Ok(None),
     }
 }
 
@@ -844,48 +868,53 @@ impl App {
         show_pak_fix_confirmation(ctx);
     }
 
-    pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
-        let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
-            return;
-        };
-        let profile_id = profile.id.clone();
-        let key = ui.make_persistent_id(("pak-fix-recommendations", &profile_id));
-        if !self.state.config.elytras_pak_fix_recommendations {
-            clear_upstream_check(ui);
-            self.install_state.pak_fix_identities = None;
-            ui.data_mut(|d| d.insert_temp(key.with("open"), false));
-            return;
+    fn refresh_pak_fix_review(
+        &mut self,
+        ui: &mut Ui,
+        profile_name: &str,
+        profile_id: &str,
+        key: egui::Id,
+        folder: Option<&PathBuf>,
+    ) -> ReviewUpdate {
+        // Do not launch workers for intermediate metadata revisions while the
+        // cache is being updated. Retained results are display-only.
+        if self.install_state.update_rid.is_some() {
+            return ReviewUpdate::Checking;
         }
         let revision = (
             self.state.mod_data.revision(),
             self.state.store.metadata_revision(),
         );
+        let identity_key_id = egui::Id::new("pak-fix-identity-inputs");
+        let identity_key = ui
+            .data(|d| d.get_temp::<(Revision, IdentityKey)>(identity_key_id))
+            .filter(|(cached_revision, _)| *cached_revision == revision)
+            .map(|(_, key)| key)
+            .unwrap_or_else(|| {
+                let specs = crate::mod_identity::all_specs(&self.state.mod_data);
+                let key = IdentityKey::new(&specs, revision.1);
+                ui.data_mut(|d| d.insert_temp(identity_key_id, (revision, key.clone())));
+                key
+            });
         if self
             .install_state
             .pak_fix_identities
             .as_ref()
-            .is_none_or(|snapshot| snapshot.revision != revision)
+            .is_none_or(|snapshot| snapshot.key != identity_key)
         {
             if self.consolidation.is_none()
                 && self.install_state.pak_fix_scan.is_none()
                 && !self.pak_fix_downloading()
             {
-                PakFixScan::send(self, ui.ctx(), revision);
+                PakFixScan::send(self, ui.ctx(), identity_key);
             }
-            ui.weak("Checking PAK fixes...");
-            return;
+            return ReviewUpdate::Checking;
         }
         let snapshot = self.install_state.pak_fix_identities.as_ref().unwrap();
         let generation = snapshot.rid;
         let identities = match &snapshot.result {
             Ok(ids) => ids,
-            Err(error) => {
-                ui.label(error);
-                if ui.button("Retry PAK check").clicked() {
-                    self.install_state.pak_fix_identities = None;
-                }
-                return;
-            }
+            Err(error) => return ReviewUpdate::Failed(error.clone()),
         };
         let scan = ui
             .data(|d| d.get_temp::<Scan>(key.with("scan")))
@@ -898,7 +927,7 @@ impl App {
                 let scan = Scan {
                     revision,
                     generation,
-                    profile_id: profile_id.clone(),
+                    profile_id: profile_id.to_owned(),
                     items: collect(
                         &self.state.mod_data,
                         profile_name,
@@ -910,31 +939,115 @@ impl App {
                 scan
             });
         if scan.items.is_empty() {
-            ui.data_mut(|d| d.insert_temp(key.with("open"), false));
-            return;
+            return ReviewUpdate::Ready(None);
         }
-        let folder = self.state.config.local_mod_folder.clone();
-        let Some(available) = available_fixes(ui, generation, folder.as_ref()) else {
-            return;
+        let available = match available_fixes(ui, generation, folder) {
+            Ok(Some(available)) => available,
+            Ok(None) => return ReviewUpdate::Checking,
+            Err(error) => return ReviewUpdate::Failed(error),
         };
         let mut scan = scan;
         scan.items
             .retain(|item| upstream_has_fix(item.rule, &available.upstream));
         if scan.items.is_empty() {
-            ui.data_mut(|d| d.insert_temp(key.with("open"), false));
+            return ReviewUpdate::Ready(None);
+        }
+        ReviewUpdate::Ready(Some(VerifiedReview { scan, available }))
+    }
+
+    fn reset_pak_fix_review(&mut self, ui: &Ui) {
+        clear_upstream_check(ui);
+        self.install_state.pak_fix_identities = None;
+        if let Some(job) = self.install_state.pak_fix_scan.take() {
+            job.handle.abort();
+        }
+        ui.ctx().request_repaint();
+    }
+
+    pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
+        let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
+            return;
+        };
+        let profile_id = profile.id.clone();
+        let setting_key = egui::Id::new("pak-fix-review-setting");
+        let enabled = self.state.config.elytras_pak_fix_recommendations;
+        let (was_enabled, mut epoch) = ui
+            .data(|d| d.get_temp::<(bool, u64)>(setting_key))
+            .unwrap_or((enabled, 0));
+        if was_enabled != enabled {
+            epoch = epoch.wrapping_add(1);
+            self.reset_pak_fix_review(ui);
+        }
+        ui.data_mut(|d| d.insert_temp(setting_key, (enabled, epoch)));
+        if !enabled {
             return;
         }
+        let key = egui::Id::new(("pak-fix-recommendations", &profile_id, epoch));
+        let folder = self.state.config.local_mod_folder.clone();
+        let update =
+            self.refresh_pak_fix_review(ui, profile_name, &profile_id, key, folder.as_ref());
+        let (verified, failed, status) = match update {
+            ReviewUpdate::Ready(Some(review)) => {
+                let count = review.scan.items.len();
+                ui.data_mut(|d| d.insert_temp(key.with("verified"), review));
+                (true, false, format!("{count} verified optional PAK fixes available."))
+            }
+            ReviewUpdate::Ready(None) => {
+                ui.data_mut(|d| {
+                    d.remove::<VerifiedReview>(key.with("verified"));
+                    d.insert_temp(key.with("open"), false);
+                });
+                (true, false, "No applicable PAK fixes found.".to_owned())
+            }
+            ReviewUpdate::Checking => (
+                false,
+                false,
+                "Checking local and upstream PAK fixes...".to_owned(),
+            ),
+            ReviewUpdate::Failed(error) => (
+                false,
+                true,
+                format!("Could not verify PAK fixes: {error}"),
+            ),
+        };
+        let review = ui.data(|d| d.get_temp::<VerifiedReview>(key.with("verified")));
+        let count = review.as_ref().map_or(0, |review| review.scan.items.len());
+        let label = if failed {
+            "PAK check failed".to_owned()
+        } else if !verified {
+            if count > 0 {
+                format!("Fixes ({count}) ...")
+            } else {
+                "PAK check...".to_owned()
+            }
+        } else if count > 0 {
+            format!("Review fixes ({count})")
+        } else {
+            "PAK fixes".to_owned()
+        };
         let mut open = ui
             .data(|d| d.get_temp::<bool>(key.with("open")))
             .unwrap_or(false);
-        let count = scan.items.len();
-        if ui
-            .add(mint_text_button(format!("Review mod fixes ({count})")))
-            .on_hover_text("Review optional, version-specific PAK fixes from Elytras")
-            .clicked()
-        {
-            open = true;
+        let tooltip = if failed && count == 0 {
+            format!("{status}\nClick to retry.")
+        } else {
+            status.clone()
+        };
+        let clicked = pak_fix_status_button(ui, &label, &tooltip, count > 0 || failed)
+            .is_some_and(|response| response.clicked());
+        if clicked {
+            if count > 0 {
+                open = true;
+            } else if failed {
+                self.reset_pak_fix_review(ui);
+                return;
+            }
         }
+        let Some(VerifiedReview { scan, available }) = review else {
+            return;
+        };
+        // Stale data is display-only, including after a folder change or
+        // failed upstream refresh. Only the current verified snapshot can apply.
         // Rendering must not probe the filesystem. The download worker
         // canonicalizes and validates this directory before network I/O.
         let downloading = self.pak_fix_downloading();
@@ -951,6 +1064,10 @@ impl App {
                 .show(ui.ctx(), |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     ui.label("Optional fixes for the installed versions of your mods.");
+                    if !verified {
+                        ui.weak(&status);
+                        ui.weak("Previously verified results; actions are disabled until rechecked.");
+                    }
                     if folder.is_none() {
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
@@ -1027,7 +1144,7 @@ impl App {
                                                 .wrap(),
                                             );
                                             ui.horizontal_wrapped(|ui| {
-                                                let can_add = folder.is_some() && self.can_start_pak_fix_download();
+                                                let can_add = verified && folder.is_some() && self.can_start_pak_fix_download();
                                                 let response = ui
                                                     .add_enabled(can_add, mint_text_button(action));
                                                 let response =
@@ -1041,7 +1158,7 @@ impl App {
                                                 if response.clicked() {
                                                     selected = Some(index);
                                                 }
-                                                if ui.add(mint_text_button("Copy URL")).clicked() {
+                                                if ui.add_enabled(verified, mint_text_button("Copy URL")).clicked() {
                                                     ui.ctx().copy_text(rule.replacement.clone());
                                                 }
                                             });
@@ -1055,9 +1172,7 @@ impl App {
             d.insert_temp(key.with("open"), open);
         });
         if recheck && selected.is_none() {
-            clear_upstream_check(ui);
-            self.install_state.pak_fix_identities = None;
-            ui.ctx().request_repaint();
+            self.reset_pak_fix_review(ui);
             return;
         }
         if let Some(index) = selected {
@@ -1065,9 +1180,17 @@ impl App {
             let Some(folder) = folder else {
                 return;
             };
-            if !self.can_start_pak_fix_download() {
+            if !verified || !self.can_start_pak_fix_download() {
                 return;
             }
+            let Some(identities) = self
+                .install_state
+                .pak_fix_identities
+                .as_ref()
+                .and_then(|snapshot| snapshot.result.as_ref().ok())
+            else {
+                return;
+            };
             let fresh = collect(
                 &self.state.mod_data,
                 profile_name,
@@ -1137,6 +1260,53 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pak_fix_status_transitions_keep_central_panel_geometry_stable() {
+        let ctx = egui::Context::default();
+        let mut baseline = None;
+        for (label, enabled) in [
+            ("PAK fixes", false),
+            ("PAK fixes", false),
+            ("PAK check...", false),
+            ("Review fixes (12)", true),
+            ("Fixes (12) ...", true),
+            ("PAK check failed", true),
+            ("PAK fixes", false),
+        ] {
+            let mut geometry = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::TopBottomPanel::bottom("test-status").show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Existing toolbar");
+                            let button = pak_fix_status_button(ui, label, label, enabled).unwrap();
+                            assert_eq!(button.enabled(), enabled);
+                        });
+                    });
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        geometry = Some(ui.available_rect_before_wrap());
+                    });
+                },
+            );
+            let rect = geometry.unwrap();
+            if let Some(previous) = baseline {
+                assert_eq!(
+                    previous, rect,
+                    "status transition changed list geometry: {label}"
+                );
+            } else {
+                baseline = Some(rect);
+            }
+        }
+    }
 
     #[test]
     fn upstream_listing_only_accepts_existing_exact_paths() {

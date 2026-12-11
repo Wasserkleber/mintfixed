@@ -8,6 +8,37 @@ use std::path::Path;
 pub(super) type Identities = HashMap<String, String>;
 pub(super) type Revision = (u64, (u64, u64));
 
+// A change to enabled flags, ordering or remote mod membership does not
+// change the set of local PAKs whose identities must be checked.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct IdentityKey {
+    paths: Vec<String>,
+    metadata_revision: (u64, u64),
+}
+
+impl IdentityKey {
+    pub(super) fn new(specs: &[ModSpecification], metadata_revision: (u64, u64)) -> Self {
+        let mut paths: Vec<_> = specs
+            .iter()
+            .filter(|spec| {
+                !spec.url.starts_with("http://")
+                    && !spec.url.starts_with("https://")
+                    && Path::new(&spec.url)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+            })
+            .map(|spec| spec.url.clone())
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        Self {
+            paths,
+            metadata_revision,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FixVersion {
     Current,
@@ -156,20 +187,25 @@ pub(super) fn version(
 
 pub(in crate::gui) struct IdentitySnapshot {
     pub(super) rid: RequestID,
-    pub(super) revision: Revision,
+    pub(super) key: IdentityKey,
     pub(super) result: Result<Identities, String>,
 }
 
 #[derive(Debug)]
 pub struct PakFixScan {
     rid: RequestID,
-    revision: Revision,
+    key: IdentityKey,
     result: Result<Identities, String>,
 }
 
 impl PakFixScan {
-    pub(super) fn send(app: &mut App, ctx: &egui::Context, revision: Revision) {
-        let specs = crate::mod_identity::all_specs(&app.state.mod_data);
+    pub(super) fn send(app: &mut App, ctx: &egui::Context, key: IdentityKey) {
+        let specs: Vec<_> = key
+            .paths
+            .iter()
+            .cloned()
+            .map(ModSpecification::new)
+            .collect();
         let rid = app.request_counter.next();
         let tx = app.tx.clone();
         let ctx = ctx.clone();
@@ -180,7 +216,7 @@ impl PakFixScan {
             let _ = tx
                 .send(message::Message::PakFixScan(Self {
                     rid,
-                    revision,
+                    key,
                     result,
                 }))
                 .await;
@@ -203,7 +239,7 @@ impl PakFixScan {
             app.install_state.pak_fix_scan = None;
             app.install_state.pak_fix_identities = Some(IdentitySnapshot {
                 rid: self.rid,
-                revision: self.revision,
+                key: self.key,
                 result: self.result,
             });
         }
@@ -213,6 +249,26 @@ impl PakFixScan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_key_ignores_order_duplicates_and_remote_specs() {
+        let a = ModSpecification::new("/mods/a.PAK".into());
+        let b = ModSpecification::new("/mods/b.pak".into());
+        let remote = ModSpecification::new("https://example.com/fix.pak".into());
+        let zip = ModSpecification::new("/mods/archive.zip".into());
+        assert_eq!(
+            IdentityKey::new(&[a.clone(), b.clone()], (1, 2)),
+            IdentityKey::new(&[b.clone(), remote, a.clone(), zip, a.clone()], (1, 2)),
+        );
+        assert_ne!(
+            IdentityKey::new(&[a.clone(), b], (1, 2)),
+            IdentityKey::new(std::slice::from_ref(&a), (1, 2)),
+        );
+        assert_ne!(
+            IdentityKey::new(std::slice::from_ref(&a), (1, 2)),
+            IdentityKey::new(&[a], (1, 3)),
+        );
+    }
+
     #[test]
     fn computes_git_blob_object_id_not_plain_sha1() {
         let dir = tempfile::tempdir().unwrap();
