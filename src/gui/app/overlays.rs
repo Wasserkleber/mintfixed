@@ -54,9 +54,12 @@ impl App {
         if let Some(monitor) = &mut self.crash_monitor {
             monitor.poll(&mut self.recent_crash);
         }
-        crash_notice::show(ctx, &mut self.recent_crash);
-
-        self.crash_history.show(ctx, &self.state);
+        if let Some(path) =
+            crash_notice::show(ctx, &mut self.recent_crash, self.consolidation.is_none())
+        {
+            self.main_tab = MainTab::CrashReporter;
+            self.crash_history.select(&self.state, path);
+        }
         let history_busy = self.consolidation.is_some()
             || self.pak_fix_downloading()
             || self.install_state.integrate_rid.is_some()

@@ -16,6 +16,8 @@ impl App {
             ctx.data_mut(|data| data.remove::<bool>(launch_dialog_id));
             if self.main_tab == MainTab::Bitfix {
                 self.frame_bitfix_toolbar(ctx, pending_installation);
+            } else if self.main_tab == MainTab::CrashReporter {
+                self.frame_crash_reporter_toolbar(ctx, pending_installation);
             }
             return;
         }
@@ -57,9 +59,6 @@ impl App {
                     },
                 );
                 super::help_window::toolbar_button(ui);
-                if crash_history::toolbar_button(ui) {
-                    self.crash_history.open(&self.state);
-                }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(
                     !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()

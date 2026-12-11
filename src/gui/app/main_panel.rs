@@ -286,7 +286,7 @@ impl App {
                 ],
                 egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
             );
-            ui.add_space(6.0);
+            ui.add_space(Self::PAGE_HEADER_GAP);
 
             Drag::cancel_if_invalid(ctx, &profile, self.get_sorting_config().is_none());
             self.unavailable_overview_button(ui);

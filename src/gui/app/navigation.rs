@@ -1,4 +1,4 @@
-//! Top-level navigation. Diagnostics and Crash Reporter are reserved for later migration.
+//! Top-level navigation. Diagnostics is reserved for later migration.
 use crate::gui::App;
 use eframe::egui;
 
@@ -180,7 +180,12 @@ fn navigation_tab(
     response
 }
 
-fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -> [egui::Rect; 4] {
+fn navigation_header(
+    ctx: &egui::Context,
+    active: &mut MainTab,
+    enabled: bool,
+    unread_crash: bool,
+) -> [egui::Rect; 4] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
     let header_height = tab_height + f32::from(HEADER_MARGIN_TOP);
@@ -248,6 +253,19 @@ fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -
                     [mods, diagnostics, bitfix, crash_reporter]
                 })
                 .inner;
+            if unread_crash {
+                // The existing right padding reserves room for a dot. Neither a
+                // new crash nor acknowledgement changes tab widths or positions.
+                let rect = rects[3];
+                ui.painter().circle_filled(
+                    egui::pos2(
+                        rect.right() - 5.0,
+                        rect.center().y + TAB_TOP_ACCENT_HEIGHT * 0.5,
+                    ),
+                    2.5,
+                    ui.visuals().error_fg_color,
+                );
+            }
             let selected_index = match previous {
                 MainTab::Mods => 0,
                 MainTab::Diagnostics => 1,
@@ -282,6 +300,8 @@ fn navigation_header(ctx: &egui::Context, active: &mut MainTab, enabled: bool) -
 }
 
 impl App {
+    pub(in crate::gui) const PAGE_HEADER_GAP: f32 = 3.0;
+
     // Keep the gap below the shared navigation compact on every page.
     pub(in crate::gui) fn navigation_page_panel(ctx: &egui::Context) -> egui::CentralPanel {
         let mut frame = egui::Frame::central_panel(&ctx.style());
@@ -290,14 +310,24 @@ impl App {
     }
 
     pub(in crate::gui) fn frame_navigation(&mut self, ctx: &egui::Context) {
-        let _ = navigation_header(ctx, &mut self.main_tab, self.consolidation.is_none());
+        let shortcut = egui::Id::new("mintfixed_open_crash_reporter_tab");
+        let requested = ctx.data_mut(|data| {
+            let requested = data.get_temp::<bool>(shortcut).unwrap_or(false);
+            data.remove::<bool>(shortcut);
+            requested
+        });
+        if requested && self.consolidation.is_none() {
+            self.main_tab = MainTab::CrashReporter;
+        }
+        let _ = navigation_header(
+            ctx,
+            &mut self.main_tab,
+            self.consolidation.is_none(),
+            self.recent_crash.is_some(),
+        );
     }
 
     pub(in crate::gui) fn frame_diagnostics_placeholder(&self, ctx: &egui::Context) {
-        Self::navigation_page_panel(ctx).show(ctx, |_ui| {});
-    }
-
-    pub(in crate::gui) fn frame_crash_reporter_placeholder(&self, ctx: &egui::Context) {
         Self::navigation_page_panel(ctx).show(ctx, |_ui| {});
     }
 }
@@ -329,7 +359,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                rects = Some(navigation_header(ctx, active, enabled));
+                rects = Some(navigation_header(ctx, active, enabled, false));
             },
         );
         rects.unwrap()
@@ -474,5 +504,26 @@ mod tests {
                 assert_eq!(before, after);
             }
         }
+    }
+
+    #[test]
+    fn navigation_unread_crash_does_not_change_tab_geometry() {
+        let ctx = test_context();
+        let mut active = MainTab::Mods;
+        let before = draw(&ctx, &mut active, true, vec![]);
+        let mut after = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                after = Some(navigation_header(ctx, &mut active, true, true));
+            },
+        );
+        assert_eq!(before, after.unwrap());
     }
 }

@@ -228,3 +228,160 @@ fn malformed_timestamps_are_excluded() {
         Some("2026-11-07 11:53:33")
     );
 }
+
+#[test]
+fn history_search_preserves_report_reason_across_cached_scans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = "bpcrash_20261107_090400_1_01_t1.txt";
+    write_report(tmp.path(), name, "UE fatal crash");
+    let first = scan_reports(tmp.path(), &ReportCache::new()).unwrap();
+    assert_eq!(first.reports[0].reason, "UE fatal crash");
+    let second = scan_reports(tmp.path(), &first.cache).unwrap();
+    assert_eq!(second.reports[0].reason, "UE fatal crash");
+}
+
+#[test]
+fn history_selection_clears_pending_delete_confirmation() {
+    let mut history = CrashHistory::default();
+    let first = PathBuf::from("first.txt");
+    history.set_selection(Some(first.clone()));
+    history.delete_confirmation = Some(history.key_for(&first));
+    history.set_selection(Some(PathBuf::from("second.txt")));
+    assert!(history.delete_confirmation.is_none());
+    assert!(history.detail.is_none());
+    assert!(history.detail_pending.is_none());
+}
+
+#[test]
+fn history_refresh_invalidates_delete_confirmation_when_report_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let name = "bpcrash_20261107_090400_1_03_t1.txt";
+    write_report(tmp.path(), name, "UE fatal crash");
+    let path = tmp.path().join(name);
+    let first = scan_reports(tmp.path(), &ReportCache::new()).unwrap();
+    let mut history = CrashHistory {
+        reports: first.reports,
+        cache: first.cache,
+        ..Default::default()
+    };
+    history.set_selection(Some(path.clone()));
+    history.delete_confirmation = Some(history.key_for(&path));
+    write_report(tmp.path(), name, "UE fatal crash with appended analysis");
+    let next = scan_reports(tmp.path(), &history.cache).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    assert!(sender.send(Ok(next)).is_ok());
+    history.pending = Some(receiver);
+    history.poll_refresh();
+    assert_eq!(history.selected.as_ref(), Some(&path));
+    assert!(history.delete_confirmation.is_none());
+}
+
+#[test]
+fn history_scan_failure_preserves_existing_reports_and_marks_status_stale() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_report(
+        tmp.path(),
+        "bpcrash_20261107_090400_1_03_t1.txt",
+        "UE fatal crash",
+    );
+    let first = scan_reports(tmp.path(), &ReportCache::new()).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    assert!(sender.send(Err("Permission denied".into())).is_ok());
+    let mut history = CrashHistory {
+        reports: first.reports,
+        cache: first.cache,
+        pending: Some(receiver),
+        ..Default::default()
+    };
+    history.poll_refresh();
+    assert!(history.scan_failed);
+    assert_eq!(history.error.as_deref(), Some("Permission denied"));
+    assert_eq!(history.reports.len(), 1);
+}
+
+#[test]
+fn history_summary_replaces_generic_exception_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bpcrash_20261211_140533_1_03_t1.txt");
+    for (fields, expected) in [
+        ("code : 0xC0000005 ACCESS_VIOLATION\n", "Access violation"),
+        ("code : 0xC00000FD\n", "Stack overflow"),
+        ("assert : Something failed\n", "Assertion failure"),
+        (
+            "assert : Failed to find function Client_SetStatusEffectIcon\n",
+            "Blueprint incompatibility",
+        ),
+        ("", "Unknown exception"),
+    ] {
+        fs::write(&path, format!("=== BPCrashHandler report ===\nreason  : first-chance exception #1\n--- native context ---\n{fields}")).unwrap();
+        let scanned = scan_reports(tmp.path(), &ReportCache::new()).unwrap();
+        let summary = scanned.reports[0].summary.as_ref().unwrap();
+        assert_eq!(summary.label(), expected);
+        let cached = scan_reports(tmp.path(), &scanned.cache).unwrap();
+        assert_eq!(cached.reports[0].summary.as_ref(), Some(summary));
+    }
+}
+
+#[test]
+fn history_summary_refreshes_and_searches_appended_attribution() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bpcrash_20261211_140533_1_03_t1.txt");
+    let header = "=== BPCrashHandler report ===\nreason  : first-chance exception #1\n--- native context ---\ncode : 0xC0000005 ACCESS_VIOLATION\n";
+    fs::write(&path, header).unwrap();
+    let first = scan_reports(tmp.path(), &ReportCache::new()).unwrap();
+    assert_eq!(
+        first.reports[0].summary.as_ref().unwrap().label(),
+        "Access violation"
+    );
+    let triage = concat!(
+        "--- mintfixed mod attribution (bpcrash.exe) ---\n",
+        "result.snapshot_crash_match : installed_pak_size_and_mtime_match\n",
+        "rank[1].mod : DRGLib\n",
+        "rank[2].mod : Another Mod\n",
+        "--- static Blueprint symbol evidence (bpcrash.exe) ---\n",
+        "analysis.ownership : verified_current_installation\n",
+        "static_mod_evidence.resolved_import[1].mod : Static Only (integration_order=7)\n",
+    );
+    fs::write(&path, format!("{header}{triage}")).unwrap();
+    let next = scan_reports(tmp.path(), &first.cache).unwrap();
+    let summary = next.reports[0].summary.as_ref().unwrap();
+    assert_eq!(summary.label(), "Suspected: DRGLib (+1)");
+    assert!(summary.matches("another mod"));
+    assert!(!summary.matches("static only"));
+}
+
+#[test]
+fn history_summary_prioritizes_verified_incompatible_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("bpcrash_20261211_140533_1_03_t1.txt");
+    let body = concat!(
+        "=== BPCrashHandler report ===\nreason  : first-chance exception #1\n",
+        "--- native context ---\nassert : Failed to find function Client_SetStatusEffectIcon\n",
+        "--- mintfixed mod attribution (bpcrash.exe) ---\n",
+        "ownership.status : verified_current_installation\n",
+        "result.snapshot_crash_match : installed_pak_size_and_mtime_match\n",
+        "rank[1].mod : Broad Candidate\n",
+        "--- blueprint compatibility (bpcrash.exe, from the paks) ---\n",
+        "failure.function : Client_SetStatusEffectIcon\n",
+        "stale_copy[1].package : fsd/content/character/bp_playercharacter\n",
+        "stale_copy[1].relation : named_by_target_class\n",
+        "stale_copy[1].ownership : effective\n",
+        "stale_copy[1].mod[1] : StayInMyHands!.pak\n",
+        "verdict : stale_copy\n",
+    );
+    fs::write(&path, body).unwrap();
+    let first = scan_reports(tmp.path(), &ReportCache::new()).unwrap();
+    let summary = first.reports[0].summary.as_ref().unwrap();
+    assert_eq!(summary.label(), "Incompatible: StayInMyHands!.pak");
+    assert!(summary.matches("broad candidate"));
+    fs::write(
+        &path,
+        body.replace("verdict : stale_copy", "verdict : probable_stale_copy"),
+    )
+    .unwrap();
+    let next = scan_reports(tmp.path(), &first.cache).unwrap();
+    assert_eq!(
+        next.reports[0].summary.as_ref().unwrap().label(),
+        "Potential incompatibility: StayInMyHands!.pak"
+    );
+}

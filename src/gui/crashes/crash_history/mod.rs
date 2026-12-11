@@ -1,4 +1,4 @@
-//! Crash report history menu for Mintfixed's bottom toolbar.
+//! Crash Reporter page, history scanning and report retention.
 //! Independent of report installation and the one-time startup notification.
 
 use std::{
@@ -7,13 +7,16 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::mpsc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use eframe::egui;
 use mint_lib::DRGInstallation;
 
+use super::crash_notice::{HistorySummary, RecentCrash, read_history_summary};
 use crate::state::State;
+
+mod page;
 
 const HEADER_BYTES: u64 = 2048;
 const MAX_RETAINED_CRASHES: usize = 50;
@@ -23,7 +26,15 @@ const MIN_CLEANUP_AGE: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(in crate::gui) struct CrashHistory {
-    open: bool,
+    search: String,
+    selected: Option<PathBuf>,
+    detail: Option<(ReportKey, LoadedReport)>,
+    detail_pending: Option<(ReportKey, mpsc::Receiver<Result<LoadedReport, String>>)>,
+    detail_error: Option<String>,
+    delete_confirmation: Option<ReportKey>,
+    last_scan: Option<Instant>,
+    scan_failed: bool,
+    reporter_status: Option<ReporterStatus>,
     reports: Vec<CrashReport>,
     error: Option<String>,
     directory: Option<PathBuf>,
@@ -37,6 +48,37 @@ struct CrashReport {
     name: String,
     timestamp: String,
     path: PathBuf,
+    reason: String,
+    summary: Option<HistorySummary>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReportKey {
+    path: PathBuf,
+    stamp: Option<FileStamp>,
+}
+
+struct LoadedReport {
+    report: RecentCrash,
+    excerpt: String,
+}
+
+struct ReporterStatus {
+    static_analysis: Result<bool, String>,
+}
+
+impl ReporterStatus {
+    fn read(directory: &Path) -> Self {
+        Self {
+            static_analysis: directory
+                .parent()
+                .ok_or_else(|| "Missing binaries directory".to_owned())
+                .and_then(|bin| {
+                    crate::crash_reporter::static_analysis_enabled(bin)
+                        .map_err(|error| format!("{error:#}"))
+                }),
+        }
+    }
 }
 
 type ReportCache = HashMap<PathBuf, CachedReport>;
@@ -47,10 +89,12 @@ struct FileStamp {
     len: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CachedReport {
     stamp: FileStamp,
     kind: ReportKind,
+    reason: String,
+    summary: Option<HistorySummary>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,31 +108,45 @@ struct ScanResult {
     reports: Vec<CrashReport>,
     cache: ReportCache,
     cleanup_warning: Option<String>,
+    reporter_status: Option<ReporterStatus>,
 }
 
 // Same size, padding and tinting as the Settings cogwheel in the footer.
-pub(in crate::gui) fn toolbar_button(ui: &mut egui::Ui) -> bool {
-    let icon = egui::Image::new(egui::include_image!("../../../../assets/icons/crash.svg"))
-        .fit_to_exact_size(egui::vec2(14.0, 14.0))
-        .tint(ui.visuals().text_color());
-    ui.add(egui::Button::image(icon))
-        .on_hover_text("Crash history")
-        .clicked()
-}
 
 impl CrashHistory {
-    pub(in crate::gui) fn open(&mut self, state: &State) {
+    pub(in crate::gui) fn select(&mut self, state: &State, path: PathBuf) {
         self.sync_directory(state);
-        self.open = true;
-        if self.pending.is_none() {
+        if self.directory.as_deref() == path.parent() && self.directory.is_some() {
+            self.search.clear();
+            self.set_selection(Some(path));
             self.refresh_requested = true;
         }
+    }
+
+    fn set_selection(&mut self, path: Option<PathBuf>) {
+        if self.selected != path {
+            self.selected = path;
+            self.detail = None;
+            // Let an existing worker finish; poll_detail ignores its result if the
+            // selection changed. Rapid clicks must not spawn unbounded readers.
+            self.detail_error = None;
+            self.delete_confirmation = None;
+        }
+    }
+
+    fn clear_directory_state(&mut self) {
+        self.set_selection(None);
+        self.search.clear();
+        self.reporter_status = None;
+        self.last_scan = None;
+        self.scan_failed = false;
     }
 
     fn sync_directory(&mut self, state: &State) {
         match report_dir(state) {
             Ok(directory) => {
                 if self.directory.as_ref() != Some(&directory) {
+                    self.clear_directory_state();
                     self.directory = Some(directory);
                     self.reports.clear();
                     self.cache.clear();
@@ -100,6 +158,7 @@ impl CrashHistory {
                 }
             }
             Err(message) => {
+                self.clear_directory_state();
                 self.directory = None;
                 self.reports.clear();
                 self.cache.clear();
@@ -111,27 +170,31 @@ impl CrashHistory {
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
-        self.refresh_requested = false;
         if self.pending.is_some() {
             return;
         }
+        self.refresh_requested = false;
         let Some(directory) = self.directory.clone() else {
             return;
         };
-        let cache = std::mem::take(&mut self.cache);
+        let cache = self.cache.clone();
+        self.last_scan = Some(Instant::now());
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
-        self.error = None;
         match std::thread::Builder::new()
             .name("mintfixed-crash-history".to_owned())
             .spawn(move || {
-                let result = scan_reports(&directory, &cache);
+                let result = scan_reports(&directory, &cache).map(|mut result| {
+                    result.reporter_status = Some(ReporterStatus::read(&directory));
+                    result
+                });
                 if sender.send(result).is_ok() {
                     repaint.request_repaint();
                 }
             }) {
             Ok(_) => self.pending = Some(receiver),
             Err(error) => {
+                self.scan_failed = true;
                 self.error = Some(format!("Could not start crash history scan: {error}"));
             }
         }
@@ -145,135 +208,41 @@ impl CrashHistory {
             Ok(Ok(result)) => {
                 self.pending = None;
                 self.reports = result.reports;
+                if let Some(path) = self.selected.as_ref() {
+                    let old_stamp = self.cache.get(path).map(|entry| entry.stamp);
+                    let new_stamp = result.cache.get(path).map(|entry| entry.stamp);
+                    if old_stamp != new_stamp {
+                        self.detail_error = None;
+                        self.delete_confirmation = None;
+                    }
+                }
                 self.cache = result.cache;
+                self.reporter_status = result.reporter_status;
+                self.scan_failed = false;
                 self.error = result.cleanup_warning;
+                // A popup can request a report while an earlier scan is pending.
+                // Keep that selection until the requested follow-up scan finishes.
+                if !self.refresh_requested
+                    && self
+                        .selected
+                        .as_ref()
+                        .is_none_or(|path| !self.reports.iter().any(|report| &report.path == path))
+                {
+                    self.set_selection(self.reports.first().map(|report| report.path.clone()));
+                }
             }
             Ok(Err(message)) => {
                 self.pending = None;
+                self.scan_failed = true;
                 self.error = Some(message);
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
+                self.scan_failed = true;
                 self.error = Some("Crash history scan stopped unexpectedly.".to_owned());
             }
             Err(mpsc::TryRecvError::Empty) => {}
         }
-    }
-
-    pub(in crate::gui) fn show(&mut self, ctx: &egui::Context, state: &State) {
-        if self.open {
-            self.sync_directory(state);
-        }
-        self.poll_refresh();
-        if !self.open {
-            return;
-        }
-        if self.refresh_requested {
-            self.refresh(ctx);
-        }
-        let loading = self.pending.is_some();
-        if loading {
-            // Also recover from a disconnected worker that could not request repaint.
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
-        }
-        let mut open = self.open;
-        egui::Window::new("DRG crash history")
-            .id(egui::Id::new("mintfixed-crash-history-window"))
-            .open(&mut open)
-            .default_width(740.0)
-            // Keep horizontal resizing, but let the content determine the height.
-            .resizable([true, false])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Crash reports");
-                    if ui
-                        .add_enabled(
-                            !loading && self.directory.is_some(),
-                            egui::Button::new("Refresh"),
-                        )
-                        .on_hover_text("Rescan for new crash reports")
-                        .clicked()
-                    {
-                        self.refresh(ctx);
-                    }
-                    if self.pending.is_some() {
-                        ui.spinner();
-                        ui.label(if self.reports.is_empty() {
-                            "Loading crash reports…"
-                        } else {
-                            "Refreshing…"
-                        });
-                    }
-                });
-                ui.label(format!(
-                    "Keeps the newest {MAX_RETAINED_CRASHES} crashes and {MAX_RETAINED_SELF_TESTS} startup self-tests. Older reports are permanently deleted."
-                ));
-                ui.label(format!(
-                    "{} crash report(s) — newest first",
-                    self.reports.len()
-                ));
-                if self.reports.is_empty() && self.error.is_none() && self.pending.is_none() {
-                    ui.label("No crash reports found. Startup self-tests are excluded.");
-                } else if !self.reports.is_empty() {
-                    ui.separator();
-                    let row_height = ui
-                        .spacing()
-                        .interact_size
-                        .y
-                        .max(ui.text_style_height(&egui::TextStyle::Body))
-                        .max(
-                            ui.text_style_height(&egui::TextStyle::Button)
-                                + 2.0 * ui.spacing().button_padding.y,
-                        );
-                    egui::ScrollArea::vertical()
-                        .max_height(420.0)
-                        .auto_shrink([false, true])
-                        .show_rows(ui, row_height, self.reports.len(), |ui, rows| {
-                            for report in &self.reports[rows] {
-                                ui.push_id(&report.path, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::Label::new(report.timestamp.as_str()).extend(),
-                                        );
-                                        ui.add(egui::Label::new(report.name.as_str()).extend())
-                                            .on_hover_text(report.path.display().to_string());
-                                        // Keep actions aligned to the right of each row.
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .button("Copy path")
-                                                    .on_hover_text(
-                                                        "Copy the full local report path",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    ui.ctx().copy_text(
-                                                        report.path.display().to_string(),
-                                                    );
-                                                    crate::gui::LastAction::queue_success(ui.ctx(), "Crash report path copied to clipboard".into());
-                                                }
-                                                if ui.button("Open report").clicked()
-                                                    && let Err(error) = opener::open(&report.path)
-                                                {
-                                                    self.error = Some(format!(
-                                                        "Could not open {}: {error}",
-                                                        report.name
-                                                    ));
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                            }
-                        });
-                }
-                if let Some(message) = &self.error {
-                    // This also shows an error caused by pressing Open report.
-                    ui.colored_label(ui.visuals().error_fg_color, message);
-                }
-            });
-        self.open = open;
     }
 }
 
@@ -370,9 +339,9 @@ fn scan_reports(dir: &Path, previous: &ReportCache) -> Result<ScanResult, String
         let cached = previous
             .get(&path)
             .filter(|cached| stamp == Some(cached.stamp));
-        let Some(kind) = cached
-            .map(|cached| cached.kind)
-            .or_else(|| classify_report(&path))
+        let Some((kind, reason)) = cached
+            .map(|cached| (cached.kind, cached.reason.clone()))
+            .or_else(|| classify_report_header(&path))
         else {
             // Never delete unrelated, incomplete or unreadable files.
             continue;
@@ -382,6 +351,8 @@ fn scan_reports(dir: &Path, previous: &ReportCache) -> Result<ScanResult, String
                 name: name.to_owned(),
                 timestamp,
                 path,
+                reason,
+                summary: None,
             },
             stamp,
             kind,
@@ -396,7 +367,7 @@ fn scan_reports(dir: &Path, previous: &ReportCache) -> Result<ScanResult, String
     let mut first_error = None;
     let mut crashes = 0;
     let mut self_tests = 0;
-    for (report, stamp, kind) in candidates {
+    for (mut report, stamp, kind) in candidates {
         // Each class has its own newest-first retention budget. Clean game
         // launches must never consume slots reserved for actual crashes.
         let (count, limit) = match kind {
@@ -420,10 +391,25 @@ fn scan_reports(dir: &Path, previous: &ReportCache) -> Result<ScanResult, String
             }
         }
         // Preserve reports that could not safely be deleted; retry on refresh.
+        if kind == ReportKind::Crash {
+            report.summary = Some(
+                previous
+                    .get(&report.path)
+                    .filter(|cached| stamp == Some(cached.stamp))
+                    .and_then(|cached| cached.summary.clone())
+                    .unwrap_or_else(|| read_history_summary(&report.path, &report.reason)),
+            );
+        }
         if let Some(stamp) = stamp {
-            result
-                .cache
-                .insert(report.path.clone(), CachedReport { stamp, kind });
+            result.cache.insert(
+                report.path.clone(),
+                CachedReport {
+                    stamp,
+                    kind,
+                    reason: report.reason.clone(),
+                    summary: report.summary.clone(),
+                },
+            );
         }
         if kind == ReportKind::Crash {
             result.reports.push(report);
@@ -502,6 +488,10 @@ fn report_timestamp(name: &str) -> Option<String> {
 }
 
 fn classify_report(path: &Path) -> Option<ReportKind> {
+    classify_report_header(path).map(|(kind, _)| kind)
+}
+
+fn classify_report_header(path: &Path) -> Option<(ReportKind, String)> {
     let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(HEADER_BYTES).read_to_end(&mut bytes).ok()?;
@@ -513,12 +503,15 @@ fn classify_report(path: &Path) -> Option<ReportKind> {
         .lines()
         .take(8)
         .find_map(|line| line.trim().strip_prefix("reason  :"))?
-        .trim()
-        .to_ascii_lowercase();
-    if reason.contains("self test") || reason.contains("self-test") {
-        Some(ReportKind::SelfTest)
-    } else if reason.contains("exception") || reason.contains("fatal") || reason.contains("crash") {
-        Some(ReportKind::Crash)
+        .trim();
+    let normalized = reason.to_ascii_lowercase();
+    if normalized.contains("self test") || normalized.contains("self-test") {
+        Some((ReportKind::SelfTest, reason.to_owned()))
+    } else if normalized.contains("exception")
+        || normalized.contains("fatal")
+        || normalized.contains("crash")
+    {
+        Some((ReportKind::Crash, reason.to_owned()))
     } else {
         // Unknown report types are not eligible for permanent deletion.
         None

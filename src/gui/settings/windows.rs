@@ -387,51 +387,6 @@ impl App {
                             ui.end_row();
                         }
 
-                        ui.label("Bundled crash reporter:");
-                        let config = &mut self.state.config;
-                        if ui.horizontal(|ui| {
-                            let changed = ui
-                                .add(toggle_switch(&mut config.bundled_crash_reporter))
-                                .on_hover_text("Install and autolaunch the pinned BP-Crash-Reporter. Turn off to run your own; applied on the next Install.")
-                                .changed();
-                            ui.weak(format!("v{}", crate::crash_reporter::version()))
-                                .on_hover_text("Bundled BP-Crash-Reporter version");
-                            changed
-                        }).inner
-                        {
-                            config.save().unwrap();
-                        }
-                        ui.end_row();
-
-                        ui.label("Static Blueprint analysis:");
-                        if let Some(installation) = &installation {
-                            let bin = installation.binaries_directory();
-                            match crate::crash_reporter::static_analysis_enabled(&bin) {
-                                Ok(mut enabled) => {
-                                    let busy = self.install_state.integrate_rid.is_some()
-                                        || self.install_state.update_rid.is_some()
-                                        || self.resolve_state.resolve_mod_rid.is_some();
-                                    let changed = ui.add_enabled_ui(!busy, |ui| {
-                                        ui.add(toggle_switch(&mut enabled))
-                                            .on_hover_text("Enabled by default by Mintfixed. Analyzes Blueprint exports, imports and direct property writes after a crash. May take additional time; does not prove causation. Updates bpcrash.cfg immediately.")
-                                            .changed()
-                                    }).inner;
-                                    if changed {
-                                        self.status_state.last_action = Some(match crate::crash_reporter::set_static_analysis(&bin, enabled) {
-                                            Ok(()) => LastAction::success(format!("Static Blueprint analysis {}", if enabled { "enabled" } else { "disabled" })),
-                                            Err(error) => LastAction::failure(format!("Could not update bpcrash.cfg: {error:#}")),
-                                        });
-                                    }
-                                }
-                                Err(error) => {
-                                    ui.weak("Reporter config unavailable").on_hover_text(format!("Install BP-Crash-Reporter first or check bpcrash.cfg: {error:#}"));
-                                }
-                            }
-                        } else {
-                            ui.weak("Select a DRG installation first");
-                        }
-                        ui.end_row();
-
                         ui.label("Integration metadata cache:");
                         let cache_root = &self.state.dirs.cache_dir;
                         let mut enabled = crate::integrate::metadata_cache::configured(cache_root);

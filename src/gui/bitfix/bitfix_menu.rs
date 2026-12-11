@@ -594,19 +594,10 @@ impl App {
                                     |ui| {
                                         // Tighten only the title-to-description gap, not the icon or toggle spacing.
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        let emphasis = if ui.visuals().dark_mode {
-                                            egui::Color32::WHITE
-                                        } else {
-                                            egui::Color32::BLACK
-                                        };
-                                        let title_color = crate::gui::widget_style::blend(
-                                            ui.visuals().text_color(), emphasis, 20,
-                                        );
+                                        let title_color = crate::gui::widget_style::heading_color(ui.visuals());
                                         ui.heading(RichText::new("Bitfix").color(title_color));
                                         let description = "Global Lua patches shared across all profiles.";
-                                        let description_color = crate::gui::widget_style::blend(
-                                            ui.visuals().text_color(), ui.visuals().panel_fill, 15,
-                                        );
+                                        let description_color = crate::gui::widget_style::secondary_text_color(ui.visuals());
                                         ui.add(egui::Label::new(RichText::new(description).color(description_color)).truncate())
                                             .on_hover_text(description);
                                     },
@@ -620,7 +611,7 @@ impl App {
             if !self.state.config.bitfix_enabled {
                 return;
             }
-            ui.add_space(4.0);
+            ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
             let can_edit = !self.bitfix_busy();
             if can_edit {
                 before = Some(self.state.mod_data.deref().deref().clone());

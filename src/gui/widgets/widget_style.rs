@@ -12,6 +12,46 @@ pub(in crate::gui) fn blend(base: Color32, tint: Color32, percent: u16) -> Color
     )
 }
 
+// Derive the neutral text hierarchy from the active theme's normal and strong
+// foreground colors. Use the base widget palette, not a local text override,
+// so nested report sections do not repeatedly brighten their text.
+fn neutral_emphasis(visuals: &egui::Visuals, percent: u16) -> Color32 {
+    blend(
+        visuals.widgets.noninteractive.text_color(),
+        visuals.strong_text_color(),
+        percent,
+    )
+}
+
+/// Page titles: restrained emphasis rather than the full strong foreground.
+pub(in crate::gui) fn heading_color(visuals: &egui::Visuals) -> Color32 {
+    neutral_emphasis(visuals, 49)
+}
+
+/// Panel and section labels, below the page title in the visual hierarchy.
+pub(in crate::gui) fn section_heading_color(visuals: &egui::Visuals) -> Color32 {
+    neutral_emphasis(visuals, 33)
+}
+
+/// Evidence category labels and mod names that need modest emphasis.
+pub(in crate::gui) fn subheading_color(visuals: &egui::Visuals) -> Color32 {
+    neutral_emphasis(visuals, 22)
+}
+
+/// Readable neutral report content without the bright strong foreground.
+pub(in crate::gui) fn body_text_color(visuals: &egui::Visuals) -> Color32 {
+    neutral_emphasis(visuals, 12)
+}
+
+/// Supporting text such as versions, descriptions and evidence caveats.
+pub(in crate::gui) fn secondary_text_color(visuals: &egui::Visuals) -> Color32 {
+    blend(
+        visuals.widgets.noninteractive.text_color(),
+        visuals.panel_fill,
+        9,
+    )
+}
+
 /// Draw the original inline picker arrow without allocating another widget.
 pub(in crate::gui) fn paint_picker_arrow(ui: &Ui, rect: egui::Rect, open: bool, color: Color32) {
     let x = rect.right() - 12.0;
@@ -45,6 +85,39 @@ pub(in crate::gui) fn picker_scroll() -> egui::ScrollArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neutral_text_hierarchy_is_ordered_in_both_themes() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let distance = |color: Color32| {
+                u16::from(color.r().abs_diff(visuals.panel_fill.r()))
+                    + u16::from(color.g().abs_diff(visuals.panel_fill.g()))
+                    + u16::from(color.b().abs_diff(visuals.panel_fill.b()))
+            };
+            let colors = [
+                secondary_text_color(&visuals),
+                body_text_color(&visuals),
+                subheading_color(&visuals),
+                section_heading_color(&visuals),
+                heading_color(&visuals),
+                visuals.strong_text_color(),
+            ];
+            assert!(
+                colors
+                    .windows(2)
+                    .all(|pair| distance(pair[0]) < distance(pair[1]))
+            );
+            let mut scoped = visuals.clone();
+            scoped.override_text_color = Some(body_text_color(&visuals));
+            assert_eq!(subheading_color(&scoped), subheading_color(&visuals));
+            assert_eq!(body_text_color(&scoped), body_text_color(&visuals));
+        }
+        let dark = egui::Visuals::dark();
+        assert_eq!(heading_color(&dark), Color32::from_gray(196));
+        assert_eq!(section_heading_color(&dark), Color32::from_gray(177));
+        assert_eq!(subheading_color(&dark), Color32::from_gray(165));
+        assert_eq!(body_text_color(&dark), Color32::from_gray(153));
+    }
 
     #[test]
     fn blend_preserves_rgb_rounding_and_bounds() {

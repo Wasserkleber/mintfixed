@@ -21,7 +21,7 @@ impl eframe::App for App {
             MainTab::Mods => self.frame_main_panel(ctx),
             MainTab::Diagnostics => self.frame_diagnostics_placeholder(ctx),
             MainTab::Bitfix => self.frame_bitfix_page(ctx),
-            MainTab::CrashReporter => self.frame_crash_reporter_placeholder(ctx),
+            MainTab::CrashReporter => self.frame_crash_reporter_page(ctx),
         }
         super::help_window::show(ctx);
         self.show_logs_diagnostics(ctx);
