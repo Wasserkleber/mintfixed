@@ -1,0 +1,437 @@
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Scope {
+    Profile(String),
+    Lua,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Target {
+    pub(super) scope: Scope,
+    pub(super) id: String,
+    pub(super) group_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Position {
+    pub(super) previous: Option<String>,
+    pub(super) next: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Edit {
+    Field {
+        target: Target,
+        field: String,
+        before: Value,
+        after: Value,
+        spec_key: Option<String>,
+        expected_version: Option<String>,
+    },
+    Restore {
+        target: Target,
+        value: Value,
+        position: Position,
+    },
+    Delete {
+        target: Target,
+        expected: Value,
+    },
+    Move {
+        target: Target,
+        before: Position,
+        after: Position,
+    },
+    Member {
+        profile: String,
+        before: Box<Member>,
+        after: Box<Member>,
+    },
+    Profile {
+        before: String,
+        after: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RevertAction {
+    pub(crate) summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reverted_at: Option<u64>,
+    // None for old records and non-group changes; Some for a recorded group toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) affected_mods: Option<Vec<String>>,
+    // Group member identities for Last changed, even when a selection delta
+    // cannot be attributed uniquely to this group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::state::installation_history) affected_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) group_digest: Option<[u8; 32]>,
+    pub(super) edit: Edit,
+}
+
+pub(super) fn position(ids: &[String], index: usize) -> Position {
+    Position {
+        previous: index.checked_sub(1).map(|i| ids[i].clone()),
+        next: ids.get(index + 1).cloned(),
+    }
+}
+
+pub(super) fn field(value: &Value, name: &str) -> Value {
+    // priority is omitted from serialization at zero; enabled can default true.
+    value.get(name).cloned().unwrap_or_else(|| match name {
+        "priority" => Value::from(0),
+        "enabled" => Value::from(true),
+        _ => Value::Null,
+    })
+}
+
+fn unique_index(rows: &[Value], id: &str) -> Result<Option<usize>, String> {
+    let mut matches = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| row_id(value) == Some(id));
+    let first = matches.next().map(|(i, _)| i);
+    if matches.next().is_some() {
+        return Err("Duplicate entry identity; cannot safely revert".into());
+    }
+    Ok(first)
+}
+
+fn insertion_index(rows: &[Value], p: &Position) -> Result<usize, String> {
+    let previous = p
+        .previous
+        .as_deref()
+        .map(|id| unique_index(rows, id))
+        .transpose()?
+        .flatten();
+    let next = p
+        .next
+        .as_deref()
+        .map(|id| unique_index(rows, id))
+        .transpose()?
+        .flatten();
+    match (previous, next) {
+        (Some(a), Some(b)) if a < b => Ok(b),
+        (Some(a), None) => Ok(a + 1),
+        (None, Some(b)) => Ok(b),
+        (None, None) if rows.is_empty() => Ok(0),
+        _ => Err("Original position no longer exists; restore this entry manually".into()),
+    }
+}
+
+fn profile_name(data: &ModData_v0_1_0, id: &str) -> Result<String, String> {
+    let mut matching = data.profiles.iter().filter(|(_, profile)| profile.id == id);
+    let name = matching
+        .next()
+        .map(|(name, _)| name.clone())
+        .ok_or("Original profile no longer exists")?;
+    if matching.next().is_some() {
+        return Err("Duplicate profile identity".into());
+    }
+    Ok(name)
+}
+
+pub(super) fn current_rows(data: &ModData_v0_1_0, scope: &Scope) -> Result<Vec<Value>, String> {
+    let value = match scope {
+        Scope::Lua => serde_json::to_value(&data.bitfix_scripts),
+        Scope::Profile(id) => serde_json::to_value(&data.profiles[&profile_name(data, id)?].mods),
+    }
+    .map_err(|error| error.to_string())?;
+    match value {
+        Value::Array(rows) => Ok(rows),
+        _ => Err("Invalid mod list".into()),
+    }
+}
+
+pub(super) fn set_rows(
+    data: &mut ModData_v0_1_0,
+    scope: &Scope,
+    rows: Vec<Value>,
+) -> Result<(), String> {
+    match scope {
+        Scope::Lua => {
+            data.bitfix_scripts =
+                serde_json::from_value(Value::Array(rows)).map_err(|e| e.to_string())?
+        }
+        Scope::Profile(id) => {
+            let name = profile_name(data, id)?;
+            data.profiles
+                .get_mut(&name)
+                .ok_or("Original profile no longer exists")?
+                .mods = serde_json::from_value(Value::Array(rows)).map_err(|e| e.to_string())?;
+            data.validate_profile_references(&name)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), String> {
+    let target = match edit {
+        Edit::Profile { before, after } => {
+            if data.active_profile != profile_name(data, after)? {
+                return Err("Active profile changed again".into());
+            }
+            let name = profile_name(data, before)?;
+            data.validate_profile_references(&name)
+                .map_err(|e| e.to_string())?;
+            data.active_profile = name;
+            return Ok(());
+        }
+        Edit::Member {
+            profile,
+            before,
+            after,
+        } => {
+            let name = profile_name(data, profile)?;
+            if data.active_profile != name {
+                return Err("Switch to the original profile first".into());
+            }
+            let profile = data
+                .profiles
+                .get_mut(&name)
+                .ok_or("Original profile no longer exists")?;
+            let mut attachments = profile.mods.iter_mut().filter(
+                |item| matches!(&**item, ModOrGroup::Group { id, .. } if id == &after.attachment),
+            );
+            let item = attachments
+                .next()
+                .ok_or("Group attachment no longer exists")?;
+            if attachments.next().is_some() {
+                return Err("Duplicate group attachment identity".into());
+            }
+            let ModOrGroup::Group {
+                group_name,
+                enabled,
+                member_overrides,
+                ..
+            } = item
+            else {
+                return Err("Group attachment changed".into());
+            };
+            if !*enabled {
+                return Err("Group is now disabled; enable it first".into());
+            }
+            let group = data
+                .groups
+                .get_mut(group_name)
+                .ok_or("Original group no longer exists")?;
+            if group.id != after.group {
+                return Err("Group was replaced".into());
+            }
+            let mut members = group.mods.iter_mut().filter(|mc| mc.id == after.id);
+            let member = members.next().ok_or("Group member no longer exists")?;
+            if members.next().is_some()
+                || config_key(&member.spec.url) != after.spec_key
+                || member_overrides.enabled(member) != after.enabled
+            {
+                return Err("Group member changed again".into());
+            }
+            // This sets the profile's member override; it never changes the
+            // shared member's enabled flag in other profiles.
+            member_overrides.set(member, before.enabled);
+            return Ok(());
+        }
+        Edit::Field { target, .. }
+        | Edit::Restore { target, .. }
+        | Edit::Delete { target, .. }
+        | Edit::Move { target, .. } => target,
+    };
+    if let Scope::Profile(id) = &target.scope
+        && data.active_profile != profile_name(data, id)?
+    {
+        return Err("Switch to the original profile first".into());
+    }
+    let mut rows = current_rows(data, &target.scope)?;
+    let index = unique_index(&rows, &target.id)?;
+    if let Some(group_id) = &target.group_id {
+        let mut matching = data
+            .groups
+            .iter()
+            .filter(|(_, group)| &group.id == group_id);
+        let (group_name, _) = matching
+            .next()
+            .ok_or("Original shared group no longer exists")?;
+        if matching.next().is_some() {
+            return Err("Duplicate shared group identity".into());
+        }
+        // A restore has no current attachment. All other operations must still
+        // refer to the original shared group (including after a group rename).
+        if !matches!(edit, Edit::Restore { .. })
+            && index
+                .and_then(|i| rows[i].get("group_name"))
+                .and_then(Value::as_str)
+                != Some(group_name.as_str())
+        {
+            return Err("Original group attachment was replaced".into());
+        }
+    }
+    match edit {
+        Edit::Field {
+            field: name,
+            before,
+            after,
+            spec_key,
+            ..
+        } => {
+            let row = &mut rows[index.ok_or("Original mod no longer exists")?];
+            if !matches!(name.as_str(), "enabled" | "priority" | "spec")
+                || spec_key
+                    .as_ref()
+                    .is_some_and(|key| row_spec(row).map(config_key).as_ref() != Some(key))
+                || field(row, name) != *after
+            {
+                return Err("This field changed again; cannot safely revert".into());
+            }
+            if name == "spec"
+                && before
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_none_or(|url| !safe_spec(url))
+            {
+                return Err("Original source is not safe to restore automatically".into());
+            }
+            row.as_object_mut()
+                .ok_or("Invalid mod entry")?
+                .insert(name.clone(), before.clone());
+        }
+        Edit::Restore {
+            value, position, ..
+        } => {
+            if index.is_some()
+                || row_id(value) != Some(target.id.as_str())
+                || (target.group_id.is_none()
+                    && row_spec(value).is_none_or(|spec| !safe_spec(spec)))
+            {
+                return Err("Entry already exists or is not restorable".into());
+            }
+            // Don't restore a duplicate of a mod the user re-added with a new ID.
+            if rows.iter().any(|row| {
+                row_spec(row)
+                    .zip(row_spec(value))
+                    .is_some_and(|(a, b)| config_key(a) == config_key(b))
+            }) {
+                return Err("A matching mod already exists in this list".into());
+            }
+            let mut value = value.clone();
+            if let Some(group_id) = &target.group_id {
+                let (name, group) = data
+                    .groups
+                    .iter()
+                    .find(|(_, group)| &group.id == group_id)
+                    .ok_or("Original shared group no longer exists")?;
+                if !matches!(target.scope, Scope::Profile(_))
+                    || row_spec(&value).is_some()
+                    || value.get("group_name").and_then(Value::as_str).is_none()
+                    || rows.iter().any(|row| {
+                        row.get("group_name").and_then(Value::as_str) == Some(name.as_str())
+                    })
+                {
+                    return Err("Group attachment already exists or is invalid".into());
+                }
+                if let Some(overrides) = value.get("member_overrides").and_then(Value::as_object)
+                    && overrides.keys().any(|id| {
+                        !group
+                            .mods
+                            .iter()
+                            .any(|mc| mc.member_id.as_ref() == Some(id))
+                    })
+                {
+                    return Err("Group members changed; restore the attachment manually".into());
+                }
+                value["group_name"] = Value::from(name.clone());
+            }
+            let i = insertion_index(&rows, position)?;
+            rows.insert(i, value);
+        }
+        Edit::Delete { expected, .. } => {
+            let i = index.ok_or("Entry was already removed")?;
+            if rows[i] != *expected {
+                return Err("Added entry was edited afterwards; cannot safely remove it".into());
+            }
+            rows.remove(i);
+        }
+        Edit::Move { before, after, .. } => {
+            let i = index.ok_or("Moved entry no longer exists")?;
+            let ids = rows
+                .iter()
+                .map(|v| row_id(v).map(str::to_owned).ok_or("Invalid row identity"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if position(&ids, i) != *after {
+                return Err("Entry order changed again".into());
+            }
+            let value = rows.remove(i);
+            let insert = insertion_index(&rows, before)?;
+            rows.insert(insert, value);
+        }
+        _ => unreachable!(),
+    }
+    set_rows(data, &target.scope, rows)
+}
+
+impl RevertAction {
+    pub(in crate::state::installation_history) fn changed_id(&self) -> Option<&str> {
+        match &self.edit {
+            Edit::Field { target, .. }
+            | Edit::Restore { target, .. }
+            | Edit::Delete { target, .. }
+            | Edit::Move { target, .. } => Some(&target.id),
+            Edit::Member { after, .. } => Some(&after.id),
+            Edit::Profile { .. } => None,
+        }
+    }
+
+    pub(crate) fn apply(&self, state: &mut State) -> Result<(), String> {
+        if self.reverted_at.is_some() {
+            return Err("This change has already been reverted".into());
+        }
+        if let Edit::Field {
+            expected_version: Some(version),
+            spec_key: Some(key),
+            ..
+        } = &self.edit
+        {
+            let history = read_history(&state.dirs.data_dir)?;
+            let matching: Vec<_> = history
+                .baseline
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| &m.config_key == key)
+                .collect();
+            if matching.len() != 1 || &matching[0].version != version {
+                return Err("Installed version changed again or is ambiguous".into());
+            }
+        }
+        if let Some(expected) = &self.group_digest {
+            let target = match &self.edit {
+                Edit::Restore { target, .. } | Edit::Delete { target, .. } => target,
+                _ => return Err("Invalid group restoration data".into()),
+            };
+            validate_group_digest(&state.mod_data, target, expected)?;
+        }
+        let restore_spec = match &self.edit {
+            Edit::Restore { value, .. } => row_spec(value),
+            Edit::Field { field, before, .. } if field == "spec" => {
+                before.get("url").and_then(Value::as_str)
+            }
+            _ => None,
+        };
+        if let Some(spec) = restore_spec
+            && !spec.contains("://")
+            && !Path::new(spec).is_file()
+        {
+            return Err("Original local source file is missing; restore it first".into());
+        }
+        let mut data = (**state.mod_data).clone();
+        apply_edit(&mut data, &self.edit)?;
+        let previous = std::mem::replace(&mut **state.mod_data, data);
+        if let Err(error) = state.mod_data.save() {
+            **state.mod_data = previous;
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+}

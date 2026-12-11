@@ -1,0 +1,198 @@
+use super::*;
+
+// A single comparison baseline, not a history of full selections. Diagnostic
+// identities and versions are hashed. Reversal data is stored separately below.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::state) struct SelectedMod {
+    pub(super) key: String,
+    pub(super) version: String,
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) config_key: String,
+    #[serde(default)]
+    pub(super) lua: bool,
+    #[serde(default)]
+    pub(super) installed_lua_digest: Option<[u8; 32]>,
+}
+
+impl SelectedMod {
+    pub(in crate::state) fn new(
+        spec: &str,
+        resolved: Option<&str>,
+        local_digest: Option<[u8; 32]>,
+    ) -> Self {
+        let source = resolved.unwrap_or(spec);
+        let identity = modio_identity(source)
+            .or_else(|| modio_identity(spec))
+            .unwrap_or_else(|| format!("spec:{spec}"));
+        let version = match local_digest {
+            Some(digest) => hex::encode(digest),
+            None => hex::encode(Sha256::digest(source.as_bytes())),
+        };
+        Self {
+            key: hex::encode(Sha256::digest(identity.as_bytes())),
+            version,
+            label: mod_label(source),
+            config_key: config_key(spec),
+            lua: false,
+            installed_lua_digest: None,
+        }
+    }
+
+    pub(in crate::state) fn with_lua(mut self, installed_digest: Option<[u8; 32]>) -> Self {
+        self.lua = true;
+        self.label = format!("Lua: {}", self.label);
+        self.installed_lua_digest = installed_digest;
+        self
+    }
+}
+
+// The configured selection can include disabled entries without a resolved file.
+// A mod.io version pin must not turn a membership change into add/remove events.
+pub(super) fn config_key(spec: &str) -> String {
+    let identity = if let Ok(mut url) = url::Url::parse(spec)
+        && matches!(url.host_str(), Some("mod.io" | "www.mod.io"))
+    {
+        url.set_fragment(None);
+        url.set_query(None);
+        url.to_string().trim_end_matches('/').to_owned()
+    } else {
+        spec.to_owned()
+    };
+    hex::encode(Sha256::digest(identity.as_bytes()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(in crate::state) struct ConfiguredMod {
+    pub(super) key: String,
+    pub(super) label: String,
+    pub(super) lua: bool,
+}
+
+impl ConfiguredMod {
+    pub(in crate::state) fn new(spec: &str, lua: bool) -> Self {
+        let label = mod_label(spec);
+        Self {
+            key: config_key(spec),
+            label: if lua { format!("Lua: {label}") } else { label },
+            lua,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::state) struct Context {
+    // Stable profile ID, hashed for privacy. None means membership was not verified.
+    pub(super) profile: Option<String>,
+    pub(super) configured: Vec<ConfiguredMod>,
+    pub(super) bitfix_enabled: bool,
+    #[serde(default)]
+    pub(super) reversal: Option<reversal::Snapshot>,
+}
+
+impl Context {
+    pub(in crate::state) fn new(
+        profile: Option<&str>,
+        mut configured: Vec<ConfiguredMod>,
+        bitfix_enabled: bool,
+    ) -> Self {
+        configured.sort();
+        Self {
+            profile: profile.map(|id| hex::encode(Sha256::digest(id.as_bytes()))),
+            configured,
+            bitfix_enabled,
+            reversal: None,
+        }
+    }
+
+    pub(in crate::state) fn with_reversal(mut self, state: &crate::state::State) -> Self {
+        if self.profile.is_some() {
+            self.reversal = reversal::Snapshot::capture(state);
+        }
+        self
+    }
+}
+
+pub(super) fn modio_identity(value: &str) -> Option<String> {
+    let url = url::Url::parse(value).ok()?;
+    if !matches!(url.host_str(), Some("mod.io" | "www.mod.io")) {
+        return None;
+    }
+    let id = url.fragment()?.split('/').next()?.parse::<u32>().ok()?;
+    Some(format!("modio:{id}"))
+}
+
+/// Avoid recording absolute local paths or remote credentials in the history.
+pub(super) fn mod_label(value: &str) -> String {
+    if value.contains("://") {
+        let Ok(mut url) = url::Url::parse(value) else {
+            return "Remote mod".into();
+        };
+        let _ = url.set_username("");
+        let _ = url.set_password(None);
+        url.set_query(None);
+        if !matches!(url.host_str(), Some("mod.io" | "www.mod.io")) {
+            url.set_fragment(None);
+        }
+        return url.to_string();
+    }
+    value.rsplit(['/', '\\']).next().unwrap_or(value).to_owned()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Change {
+    Added(String),
+    Removed(String),
+    Enabled(String),
+    Disabled(String),
+    AddedToList(String),
+    RemovedFromList(String),
+    ProfileSwitched,
+    BitfixChanged(bool),
+    Updated {
+        before: String,
+        after: String,
+    },
+    Reordered {
+        name: String,
+        from: usize,
+        to: usize,
+    },
+    // A shared-group edit is diagnostic: reversing it would affect other profiles.
+    GroupReport {
+        summary: String,
+        affected_mods: Vec<String>,
+        affected_keys: Vec<String>,
+    },
+    Reversible(Box<RevertAction>),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Entry {
+    pub(crate) unix_seconds: u64,
+    pub(crate) mintfixed_version: String,
+    pub(crate) changes: Vec<Change>,
+    // Hashed source identities for recency sorting, including read-only changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) changed_keys: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct History {
+    pub(super) schema: u32,
+    pub(super) baseline: Option<Vec<SelectedMod>>,
+    #[serde(default)]
+    pub(super) context: Option<Context>,
+    pub(super) entries: Vec<Entry>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            schema: SCHEMA,
+            baseline: None,
+            context: None,
+            entries: Vec::new(),
+        }
+    }
+}

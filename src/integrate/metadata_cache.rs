@@ -107,6 +107,7 @@ impl ModCache {
             let mut batch = CacheBatch::new(&self.dir)?;
             batch.reserve(None, 0, MAX_BYTES)?;
             let mut written = 0;
+            let mut failed = 0;
             for pak in paks {
                 if pak.cache_hit {
                     continue;
@@ -128,9 +129,20 @@ impl ModCache {
                 else {
                     continue;
                 };
-                if self.store_in_batch(hash, &rows, &mut batch)? {
-                    written += 1;
+                match self.store_in_batch(hash, &rows, &mut batch) {
+                    Ok(true) => written += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        failed += 1;
+                        tracing::debug!(%error, "Skipping failed integration metadata cache write");
+                    }
                 }
+            }
+            if failed > 0 {
+                tracing::warn!(
+                    failed,
+                    "Some integration metadata cache writes failed; installation continues"
+                );
             }
             Ok(written)
         })();

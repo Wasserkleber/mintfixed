@@ -1,0 +1,43 @@
+//! Bounded local change history of verified installation selections.
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Read},
+    path::Path,
+    time::SystemTime,
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const FILE_NAME: &str = "installation_history.json";
+const LOCK_NAME: &str = "installation_history.lock";
+const MAX_ENTRIES: usize = 50;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const SCHEMA: u32 = 4;
+
+mod diff;
+mod model;
+mod persistence;
+mod recency;
+mod reversal;
+
+pub(crate) use model::{Change, Entry};
+pub(super) use model::{ConfiguredMod, Context, SelectedMod};
+pub(super) use persistence::record_with_context;
+pub(crate) use persistence::{load, revert_change};
+pub(crate) use recency::{RecentChanges, recent_changes};
+pub(crate) use reversal::RevertAction;
+
+use diff::{SourcedChange, differences, sourced_differences, sourced_keys};
+#[cfg(test)]
+use diff::{changed_selection_keys, contextual_differences};
+use model::{History, config_key, mod_label, modio_identity};
+#[cfg(test)]
+use persistence::mark_reverted;
+use persistence::read_history;
+#[cfg(test)]
+use recency::recent_from_entries;
+
+#[cfg(test)]
+mod tests;
