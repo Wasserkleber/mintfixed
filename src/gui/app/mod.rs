@@ -1,7 +1,7 @@
 //! app GUI modules.
 pub(in crate::gui) mod begin_frame;
 pub(in crate::gui) mod frame;
-mod help_window;
+mod help_page;
 pub(in crate::gui) mod install_preflight;
 pub(in crate::gui) mod main_panel;
 pub(in crate::gui) mod navigation;

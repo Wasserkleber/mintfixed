@@ -20,6 +20,8 @@ impl App {
                 self.frame_diagnostics_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::CrashReporter {
                 self.frame_crash_reporter_toolbar(ctx, pending_installation);
+            } else if self.main_tab == MainTab::Help {
+                self.frame_help_toolbar(ctx);
             }
             return;
         }
@@ -56,7 +58,6 @@ impl App {
                         }
                     },
                 );
-                super::help_window::toolbar_button(ui);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(
                     !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),

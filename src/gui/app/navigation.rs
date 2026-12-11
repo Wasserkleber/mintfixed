@@ -32,6 +32,7 @@ pub(in crate::gui) enum MainTab {
     Diagnostics,
     Bitfix,
     CrashReporter,
+    Help,
 }
 
 impl MainTab {
@@ -95,6 +96,7 @@ fn navigation_background(visuals: &egui::Visuals, selected: bool, hover: f32) ->
 
 fn navigation_tab(
     ui: &mut egui::Ui,
+    tab: MainTab,
     selected: bool,
     label: &str,
     icon: egui::Image<'_>,
@@ -166,7 +168,13 @@ fn navigation_tab(
     // Paint after the tab background; neither selection nor hover affects geometry.
     let (icon_rect, text_pos) = tab_content_rects(rect, text_size);
     if ui.is_rect_visible(rect) {
-        icon.tint(icon_color).paint_at(ui, icon_rect);
+        if tab == MainTab::Help {
+            crate::gui::widget_style::paint_help_mark(ui, icon_rect, icon_color);
+        } else {
+            let rect =
+                crate::gui::widget_style::pixel_icon_rect(icon_rect, ui.ctx().pixels_per_point());
+            icon.tint(icon_color).paint_at(ui, rect);
+        }
         ui.painter().galley(text_pos, galley, foreground);
     }
     if response.has_focus() && ui.is_enabled() && !selected {
@@ -185,7 +193,7 @@ fn navigation_header(
     active: &mut MainTab,
     enabled: bool,
     unread_crash: bool,
-) -> [egui::Rect; 4] {
+) -> [egui::Rect; 5] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
     let header_height = tab_height + f32::from(HEADER_MARGIN_TOP);
@@ -215,7 +223,7 @@ fn navigation_header(
                     // Keep selection visuals consistent during the entire row draw.
                     let mut draw_tab =
                         |ui: &mut egui::Ui, tab: MainTab, label: &str, icon: egui::Image<'_>| {
-                            let response = navigation_tab(ui, previous == tab, label, icon);
+                            let response = navigation_tab(ui, tab, previous == tab, label, icon);
                             if response.clicked() {
                                 next = tab;
                                 ui.ctx().request_repaint();
@@ -250,7 +258,15 @@ fn navigation_header(
                         "Crash Reporter",
                         egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
                     );
-                    [mods, diagnostics, bitfix, crash_reporter]
+                    let help = draw_tab(
+                        ui,
+                        MainTab::Help,
+                        "Help",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/navigation_help.svg"
+                        )),
+                    );
+                    [mods, diagnostics, bitfix, crash_reporter, help]
                 })
                 .inner;
             if unread_crash {
@@ -271,6 +287,7 @@ fn navigation_header(
                 MainTab::Diagnostics => 1,
                 MainTab::Bitfix => 2,
                 MainTab::CrashReporter => 3,
+                MainTab::Help => 4,
             };
             let selected = rects[selected_index];
             let divider = egui::Stroke::new(2.0, divider.color);
@@ -343,7 +360,7 @@ mod tests {
         active: &mut MainTab,
         enabled: bool,
         events: Vec<egui::Event>,
-    ) -> [egui::Rect; 4] {
+    ) -> [egui::Rect; 5] {
         let mut rects = None;
         let _ = ctx.run(
             egui::RawInput {
@@ -447,6 +464,7 @@ mod tests {
             MainTab::Diagnostics,
             MainTab::Bitfix,
             MainTab::CrashReporter,
+            MainTab::Help,
         ] {
             assert!(!tab.shows_mods_toolbar());
         }
@@ -457,13 +475,16 @@ mod tests {
         let ctx = test_context();
         let mut active = MainTab::default();
         assert_eq!(active, MainTab::Mods);
-        let [mods, diagnostics, bitfix, crash_reporter] = draw(&ctx, &mut active, true, vec![]);
+        let [mods, diagnostics, bitfix, crash_reporter, help] =
+            draw(&ctx, &mut active, true, vec![]);
         click(&ctx, &mut active, true, diagnostics.center());
         assert_eq!(active, MainTab::Diagnostics);
         click(&ctx, &mut active, true, bitfix.center());
         assert_eq!(active, MainTab::Bitfix);
         click(&ctx, &mut active, true, crash_reporter.center());
         assert_eq!(active, MainTab::CrashReporter);
+        click(&ctx, &mut active, true, help.center());
+        assert_eq!(active, MainTab::Help);
         click(&ctx, &mut active, true, mods.center());
         assert_eq!(active, MainTab::Mods);
     }
@@ -472,12 +493,14 @@ mod tests {
     fn navigation_is_disabled_during_consolidation() {
         let ctx = test_context();
         let mut active = MainTab::Mods;
-        let [_, diagnostics, bitfix, crash_reporter] = draw(&ctx, &mut active, false, vec![]);
+        let [_, diagnostics, bitfix, crash_reporter, help] = draw(&ctx, &mut active, false, vec![]);
         click(&ctx, &mut active, false, diagnostics.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, bitfix.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, crash_reporter.center());
+        assert_eq!(active, MainTab::Mods);
+        click(&ctx, &mut active, false, help.center());
         assert_eq!(active, MainTab::Mods);
     }
 
@@ -493,6 +516,7 @@ mod tests {
                 MainTab::Diagnostics,
                 MainTab::Bitfix,
                 MainTab::CrashReporter,
+                MainTab::Help,
                 MainTab::Mods,
             ] {
                 active = tab;

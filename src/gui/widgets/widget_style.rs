@@ -13,7 +13,7 @@ pub(in crate::gui) fn blend(base: Color32, tint: Color32, percent: u16) -> Color
 }
 
 // Match the Diagnostics section selector, without changing global text selection.
-fn selection_button_fill(visuals: &egui::Visuals) -> Color32 {
+pub(in crate::gui) fn selection_button_fill(visuals: &egui::Visuals) -> Color32 {
     let accent = if visuals.dark_mode {
         Color32::from_rgb(49, 126, 89)
     } else {
@@ -74,6 +74,117 @@ pub(in crate::gui) fn secondary_text_color(visuals: &egui::Visuals) -> Color32 {
         visuals.panel_fill,
         9,
     )
+}
+
+// Small icon primitives: use physical pixels, not fractional logical points.
+// Keep the allocated widget rectangle unchanged so layout never shifts with DPI.
+pub(in crate::gui) fn pixel_icon_rect(rect: egui::Rect, scale: f32) -> egui::Rect {
+    let snap = |value: f32| (value * scale).round() / scale;
+    egui::Rect::from_min_max(
+        egui::pos2(snap(rect.left()), snap(rect.top())),
+        egui::pos2(snap(rect.right()), snap(rect.bottom())),
+    )
+}
+
+/// A small outline glyph in a 16-by-16 logical design grid. Paint directly
+/// instead of resampling a small SVG texture. Odd-pixel strokes are centered
+/// on half-pixel coordinates; even-pixel strokes on integer coordinates.
+pub(in crate::gui) struct PixelIcon<'a> {
+    painter: &'a egui::Painter,
+    rect: egui::Rect,
+    scale: f32,
+    physical_width: f32,
+    stroke: egui::Stroke,
+}
+
+impl<'a> PixelIcon<'a> {
+    pub(in crate::gui) fn new(ui: &'a Ui, rect: egui::Rect, color: Color32) -> Self {
+        let scale = ui.ctx().pixels_per_point();
+        let rect = pixel_icon_rect(rect, scale);
+        let physical_width = (rect.width().min(rect.height()) * scale / 10.5)
+            .round()
+            .max(1.0);
+        Self {
+            painter: ui.painter(),
+            rect,
+            scale,
+            physical_width,
+            stroke: egui::Stroke::new(physical_width / scale, color),
+        }
+    }
+
+    fn point(&self, x: f32, y: f32) -> egui::Pos2 {
+        let offset = (self.physical_width % 2.0) * 0.5;
+        let snap = |value: f32| ((value * self.scale - offset).round() + offset) / self.scale;
+        egui::pos2(
+            snap(self.rect.left() + self.rect.width() * x / 16.0),
+            snap(self.rect.top() + self.rect.height() * y / 16.0),
+        )
+    }
+
+    pub(in crate::gui) fn line(&self, points: &[(f32, f32)]) {
+        let points = points
+            .iter()
+            .map(|&(x, y)| self.point(x, y))
+            .collect::<Vec<_>>();
+        self.painter.add(egui::Shape::line(points, self.stroke));
+    }
+
+    pub(in crate::gui) fn circle(&self, x: f32, y: f32, radius: f32) {
+        let r = radius * self.rect.width().min(self.rect.height()) / 16.0;
+        self.painter.circle_stroke(self.point(x, y), r, self.stroke);
+    }
+
+    pub(in crate::gui) fn dot(&self, x: f32, y: f32) {
+        self.painter.circle_filled(
+            self.point(x, y),
+            self.stroke.width * 0.75,
+            self.stroke.color,
+        );
+    }
+}
+
+pub(in crate::gui) fn paint_help_mark(ui: &Ui, rect: egui::Rect, color: Color32) {
+    if ui.is_rect_visible(rect) {
+        let glyph = PixelIcon::new(ui, rect, color);
+        glyph.line(&[
+            (4.0, 5.0),
+            (4.5, 3.0),
+            (6.0, 2.0),
+            (9.0, 2.0),
+            (11.0, 3.0),
+            (12.0, 5.0),
+            (11.0, 7.0),
+            (8.0, 9.0),
+            (8.0, 10.5),
+        ]);
+        glyph.dot(8.0, 14.0);
+    }
+}
+
+#[cfg(test)]
+mod pixel_icon_tests {
+    use super::*;
+
+    #[test]
+    fn pixel_icon_rect_aligns_edges_at_fractional_dpi() {
+        let original = egui::Rect::from_min_size(egui::pos2(11.37, 22.63), egui::vec2(14.0, 14.0));
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let snapped = pixel_icon_rect(original, scale);
+            for edge in [
+                snapped.left(),
+                snapped.right(),
+                snapped.top(),
+                snapped.bottom(),
+            ] {
+                let pixels = edge * scale;
+                assert!((pixels - pixels.round()).abs() < 0.001);
+            }
+            assert!((snapped.center() - original.center()).length() <= 1.0 / scale);
+            assert!((snapped.width() - original.width()).abs() <= 1.0 / scale);
+            assert!((snapped.height() - original.height()).abs() <= 1.0 / scale);
+        }
+    }
 }
 
 /// Draw the original inline picker arrow without allocating another widget.
