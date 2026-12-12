@@ -167,7 +167,7 @@ impl App {
                                 let fsd_pak = self.state.config.drg_pak_path.as_ref().unwrap().clone();
                                 self.install_state.history_capture = crate::state::installation_state::HistoryCapture::capture(&self.state);
                                 self.start_integrate_job(ctx, mods, fsd_pak);
-                                self.status_state.problematic_mod_id = None;
+                                self.status_state.record_problematic_mod(None, String::new());
                             }
                         });
 
@@ -206,7 +206,7 @@ impl App {
                                             "Archived {archived} unused cached mods; updating cache"
                                         )));
                                     }
-                                    self.status_state.problematic_mod_id = None;
+                                    self.status_state.record_problematic_mod(None, String::new());
                                 }
                                 Err(error) => {
                                     self.status_state.last_action = Some(LastAction::failure(format!(

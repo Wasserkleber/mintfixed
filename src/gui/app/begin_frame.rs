@@ -141,7 +141,8 @@ impl App {
                     self.install_state.cache_install_rid =
                         self.install_state.integrate_rid.as_ref().map(|r| r.rid);
                     self.install_state.install_phase = message::InstallPhase::Resolving;
-                    self.status_state.problematic_mod_id = None;
+                    self.status_state
+                        .record_problematic_mod(None, String::new());
                     // The install is not yet successful; the live phase label is shown below.
                     self.status_state.last_action = None;
                 } else {

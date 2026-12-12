@@ -69,6 +69,9 @@ static INTEGRATION_DIR: include_dir::Dir<'_> =
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 pub enum IntegrationError {
+    // mintfixed-multiple-mod-errors-v1
+    #[snafu(display("{} mod archives failed validation", errors.len()))]
+    ArchiveErrors { errors: Vec<IntegrationError> },
     #[snafu(display("unable to determine DRG installation at provided path {}", path.display()))]
     DrgInstallationNotFound { path: PathBuf },
     #[snafu(transparent)]
@@ -117,6 +120,10 @@ pub enum IntegrationError {
     },
     #[snafu(transparent)]
     ProviderError { source: ProviderError },
+    #[snafu(display(
+        "This mod requires UE4SS and does not contain a PAK file. UE4SS mods are not supported by mintfixed."
+    ))]
+    UnsupportedUe4ss,
     #[snafu(display("integration error: {msg}"))]
     GenericError { msg: String },
     #[snafu(transparent)]
@@ -130,6 +137,18 @@ pub enum IntegrationError {
 }
 
 impl IntegrationError {
+    // mintfixed-source-aware-mod-errors-v1
+    pub(crate) fn mod_info(&self) -> Option<&ModInfo> {
+        match self {
+            Self::CtxtIoError { mod_info, .. }
+            | Self::CtxtRepakError { mod_info, .. }
+            | Self::CtxtGenericError { mod_info, .. }
+            | Self::ModfileInvalidPrefix { mod_info, .. }
+            | Self::ModfileInvalidAssetPath { mod_info, .. } => Some(mod_info.as_ref()),
+            _ => None,
+        }
+    }
+
     pub fn opt_mod_id(&self) -> Option<u32> {
         match self {
             IntegrationError::CtxtIoError { mod_info, .. }

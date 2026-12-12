@@ -64,6 +64,15 @@ impl<'a> ModPak<'a> {
                 source,
                 mod_info: info.clone().into(),
             },
+            e @ IntegrationError::UnsupportedUe4ss => IntegrationError::CtxtGenericError {
+                source: Box::new(e),
+                mod_info: info.clone().into(),
+            },
+            // mintfixed-source-aware-mod-errors-v1
+            e @ IntegrationError::GenericError { .. } => IntegrationError::CtxtGenericError {
+                source: Box::new(e),
+                mod_info: info.clone().into(),
+            },
             e => e,
         })?;
         let pak = repak::PakBuilder::new()
@@ -182,7 +191,7 @@ fn restore_packages(
     rows.is_empty().then_some(packages)
 }
 
-/// Opens every mod in parallel; on failure, the error of the first failing mod in install order.
+/// Opens every mod in parallel; returns all failures in install order.
 pub(super) fn open_all<'a>(
     mods: &'a [(ModInfo, PathBuf)],
     fingerprints: Option<Vec<FingerprintedMod>>,
@@ -197,17 +206,155 @@ pub(super) fn open_all<'a>(
         }
         None => (0..mods.len()).map(|_| None).collect::<Vec<_>>(),
     };
-    mods.par_iter()
+    // mintfixed-multiple-mod-errors-v1
+    let results: Vec<_> = mods
+        .par_iter()
         .zip(fingerprints.into_par_iter())
         .map(|((info, path), fingerprint)| ModPak::open(info, path, fingerprint, cache))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .collect()
+        .collect();
+    let mut opened = Vec::with_capacity(results.len());
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(pak) => opened.push(pak),
+            Err(error) => {
+                tracing::error!(%error, "Mod archive validation failed");
+                errors.push(error);
+            }
+        }
+    }
+    match errors.len() {
+        0 => Ok(opened),
+        1 => Err(errors.pop().expect("one archive error")),
+        _ => Err(IntegrationError::ArchiveErrors { errors }),
+    }
 }
 
 #[cfg(test)]
 mod cache_set_tests {
     use super::*;
+
+    #[test]
+    fn multiple_mod_errors_collect_broken_local_archives_in_order() {
+        use crate::providers::{ModResolution, ModSpecification};
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let mods: Vec<_> = ["first.zip", "second.zip"]
+            .into_iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+                writer
+                    .start_file("readme.txt", zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"not a pak").unwrap();
+                drop(writer.finish().unwrap());
+                let source = path.to_string_lossy().into_owned();
+                let info = ModInfo {
+                    provider: "file",
+                    name: name.into(),
+                    spec: ModSpecification::new(source.clone()),
+                    resolution: ModResolution::unresolvable(source.into(), name.into()),
+                    versions: vec![],
+                    suggested_require: false,
+                    suggested_dependencies: vec![],
+                    modio_tags: None,
+                    modio_id: None,
+                };
+                (info, path)
+            })
+            .collect();
+        let error = open_all(&mods, None, None)
+            .err()
+            .expect("invalid archives must fail");
+        let IntegrationError::ArchiveErrors { errors } = error else {
+            panic!("expected both archive errors: {error}");
+        };
+        assert_eq!(errors.len(), 2);
+        for (error, (info, _)) in errors.iter().zip(&mods) {
+            assert_eq!(error.mod_info().map(|info| &info.spec), Some(&info.spec));
+        }
+    }
+
+    #[test]
+    fn ue4ss_integration_error_identifies_the_mod() {
+        use crate::providers::{ModResolution, ModSpecification};
+        use std::io::Write;
+
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = zip::ZipWriter::new(temp.reopen().unwrap());
+        writer
+            .start_file(
+                "ShieldTransferIndicators/Scripts/main.lua",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"-- Lua").unwrap();
+        writer.finish().unwrap();
+        let url = "https://mod.io/g/drg/m/shield-transfer-indicators#6588703/8601600";
+        let info = ModInfo {
+            provider: "modio",
+            name: "Shield Transfer Indicators".into(),
+            spec: ModSpecification::new(url.into()),
+            resolution: ModResolution::resolvable(url.to_owned().into()),
+            versions: vec![],
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: Some(6588703),
+        };
+        for fingerprint in [None, Some(FingerprintedMod::open(temp.path()).unwrap())] {
+            let error = ModPak::open(&info, temp.path(), fingerprint, None)
+                .err()
+                .expect("UE4SS-only archive must be rejected");
+            assert_eq!(error.opt_mod_id(), Some(6588703));
+            let message = error.to_string();
+            assert!(message.contains("Shield Transfer Indicators"));
+            assert!(message.contains("requires UE4SS"));
+            assert!(message.contains("does not contain a PAK file"));
+        }
+    }
+
+    #[test]
+    fn local_mod_error_keeps_archive_identity() {
+        use crate::providers::{ModResolution, ModSpecification};
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("broken.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive_path).unwrap());
+        writer
+            .start_file("readme.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"not a pak").unwrap();
+        writer.finish().unwrap();
+        let path = archive_path.as_path().to_string_lossy().into_owned();
+        let info = ModInfo {
+            provider: "file",
+            name: "broken.zip".into(),
+            spec: ModSpecification::new(path.clone()),
+            resolution: ModResolution::unresolvable(path.into(), "broken.zip".into()),
+            versions: vec![],
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: None,
+        };
+        for fingerprint in [
+            None,
+            Some(FingerprintedMod::open(archive_path.as_path()).unwrap()),
+        ] {
+            let error = ModPak::open(&info, archive_path.as_path(), fingerprint, None)
+                .err()
+                .expect("non-PAK archive must fail");
+            assert_eq!(error.opt_mod_id(), None);
+            assert_eq!(error.mod_info().map(|info| &info.spec), Some(&info.spec));
+            assert!(
+                error
+                    .to_string()
+                    .contains("zip archive does not contain pak")
+            );
+        }
+    }
 
     #[test]
     fn restored_metadata_must_match_exact_package_set() {

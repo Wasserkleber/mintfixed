@@ -59,28 +59,11 @@
                     }
 
                     let info = self.state.store.get_mod_info(&mc.spec);
-                    let unavailable = self.state.store.is_modio_unavailable(&mc.spec);
-                    let problematic = info
-                        .as_ref()
-                        .and_then(|info| info.modio_id)
-                        .is_some_and(|id| self.status_state.problematic_mod_id == Some(id));
-
-                    // Display one error icon even when both conditions apply. Keep the distinction
-                    // in the tooltip and leave duplicate/dependency warnings unchanged.
-                    if let Some(rule) = mint_lib::mod_replacements::removal_for(&mc.spec) {
-                        icon_buttons::mod_error_badge(ui).on_hover_text(format!(
-                            "{} will be skipped during installation. {}",
-                            rule.original_name, rule.description
-                        ));
-                    } else if unavailable || problematic {
-                        let message = match (unavailable, problematic) {
-                            (true, true) => "Unavailable on mod.io (cached data and files preserved). This mod was also flagged as problematic.",
-                            (true, false) => "Unavailable on mod.io. Cached metadata and downloaded mod files were preserved; other mod updates can continue.",
-                            (false, true) => "This mod was flagged as problematic.",
-                            (false, false) => unreachable!(),
-                        };
-                        icon_buttons::mod_error_badge(ui).on_hover_text(message);
-                    }
+                    // mintfixed-source-aware-mod-errors-v1
+                    let mut mod_row_errors: Vec<String> = collect_mod_row_errors!(self, mc, info)
+                        .into_iter().map(|error| error.to_string()).collect();
+                    // mintfixed-multiple-mod-errors-v1
+                    self.status_state.append_matching_mod_errors(&mc.spec, self.state.store.get_mod_info(&mc.spec).and_then(|info| info.modio_id), &mut mod_row_errors);
                     if enabled && parent_enabled && let Some(req) = &self.install_state.integrate_rid {
                         let (accent, track) = if ui.visuals().dark_mode {
                             (egui::Color32::from_rgb(49, 126, 89), egui::Color32::from_rgb(65, 68, 72))
@@ -270,7 +253,7 @@
                                 ui.add(img);
                             }
                             "http" => {
-                                ui.label("🌐");
+                                ui.label("ðŸŒ");
                             }
                             "file" => {
                                 icon_buttons::folder_badge(ui, group_control_tint);
@@ -286,6 +269,14 @@
                         });
 
                         let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
+                        row_has_error.set(!mod_row_errors.is_empty());
+                        if !mod_row_errors.is_empty() {
+                            let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
+                            if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
+                                self.main_tab = crate::gui::MainTab::Diagnostics;
+                                ui.ctx().request_repaint();
+                            }
+                        }
                         // Draw membership next to the name, before the trailing metadata tags.
                         if sorting_config.is_some() && let Some(group) = group {
                             let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());
@@ -359,6 +350,14 @@
                         });
 
                         let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
+                        row_has_error.set(!mod_row_errors.is_empty());
+                        if !mod_row_errors.is_empty() {
+                            let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
+                            if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
+                                self.main_tab = crate::gui::MainTab::Diagnostics;
+                                ui.ctx().request_repaint();
+                            }
+                        }
                         // Draw membership next to the name, before the trailing metadata tags.
                         if sorting_config.is_some() && let Some(group) = group {
                             let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());

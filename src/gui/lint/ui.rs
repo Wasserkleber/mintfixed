@@ -189,7 +189,8 @@ impl App {
                     self.tx.clone(),
                     ctx.clone(),
                 ));
-                self.status_state.problematic_mod_id = None;
+                self.status_state
+                    .record_problematic_mod(None, String::new());
                 self.lint_state.lints_toggle_window = None;
                 self.lint_state.lint_report_window = if embedded {
                     None

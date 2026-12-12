@@ -41,10 +41,13 @@ enum OverviewRow {
     Conflicts,
     Fixes,
     Installation,
+    ModErrors,
 }
 
 impl OverviewRow {
-    const ALL: [Self; 6] = [
+    #[cfg(test)]
+    const ALL: [Self; 7] = [
+        Self::ModErrors,
         Self::Unavailable,
         Self::Missing,
         Self::Dependencies,
@@ -55,6 +58,7 @@ impl OverviewRow {
 
     fn title(self) -> &'static str {
         match self {
+            Self::ModErrors => "Mod errors",
             Self::Unavailable => "Unavailable mods",
             Self::Missing => "Missing local files",
             Self::Dependencies => "Dependency and version warnings",
@@ -90,6 +94,11 @@ impl OverviewRow {
             ));
         };
         match self {
+            Self::ModErrors => {
+                painter.circle_stroke(center, 5.5, stroke);
+                line((-2.5, -2.5), (2.5, 2.5));
+                line((-2.5, 2.5), (2.5, -2.5));
+            }
             Self::Unavailable => {
                 painter.circle_stroke(center, 5.5, stroke);
                 line((-3.5, 3.5), (3.5, -3.5));
@@ -834,17 +843,101 @@ impl App {
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         let mut show_target = None;
+        let mut remove_error_target = None;
         let mut show_lint = false;
         let mut rescan_conflicts = false;
         egui::ScrollArea::vertical().id_salt("diagnostics-overview").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Active profile: {profile}")).small());
-                if ui.small_button("Expand all").clicked() {
-                    for row in OverviewRow::ALL { row.set_open(ui.ctx(), true); }
+            // mintfixed-mod-error-row-redesign-v1
+            // mintfixed-multiple-mod-errors-v1
+            let errors: Vec<_> = self.status_state.problematic_errors().collect();
+            let count = errors.len();
+            let error_status = if count == 0 { "No recorded errors".to_owned() } else { format!("{count} error{}", if count == 1 { "" } else { "s" }) };
+            let error_tone = if count == 0 { RowTone::Healthy } else { RowTone::Error };
+            overview_row(ui, OverviewRow::ModErrors, &error_status, error_tone, |ui| {
+                if errors.is_empty() {
+                    ui.weak("No mod-specific error is currently flagged.");
+                    return;
                 }
-                if ui.small_button("Collapse all").clicked() {
-                    for row in OverviewRow::ALL { row.set_open(ui.ctx(), false); }
+                let mut visual_index = 0;
+                for (key, message) in &errors {
+                    let message = *message;
+                    let locations = self.diagnostic_mod_error_locations(key);
+                let (reported_name, detail) = diagnostic_mod_error_parts(message);
+                let fallback = key.label();
+                let name = locations.first().map(|location| location.name.as_str())
+                    .or(reported_name).unwrap_or(&fallback);
+                let (kind, explanation) = diagnostic_mod_error_description(detail);
+                // mintfixed-mod-error-compact-height-v1
+                let row_height = ui.text_style_height(&egui::TextStyle::Body);
+                ui.spacing_mut().interact_size.y = row_height;
+                ui.spacing_mut().button_padding.y = 0.0;
+                mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    // mintfixed-mod-error-single-line-v1
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if locations.len() == 1 {
+                                let location = &locations[0];
+                                ui.add_enabled_ui(!busy && self.pending_group_mod_removal.is_none(), |ui| {
+                                    if icon_buttons::compact_delete_button(ui).on_hover_text(location.remove_tooltip()).clicked() {
+                                        remove_error_target = Some(location.clone());
+                                    }
+                                });
+                            }
+                            if icon_buttons::compact_copy_url_button(ui).on_hover_text("Copy error").clicked() {
+                                ui.ctx().copy_text(message.to_owned());
+                                LastAction::queue_success(ui.ctx(), "Error copied to clipboard".into());
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let font_id = egui::TextStyle::Body.resolve(ui.style());
+                                let mut job = egui::text::LayoutJob::default();
+                                for (part, color) in [
+                                    (name, widget_style::subheading_color(ui.visuals())),
+                                    ("  ·  ", widget_style::secondary_text_color(ui.visuals())),
+                                    (kind, ui.visuals().error_fg_color),
+                                    ("  ·  ", widget_style::secondary_text_color(ui.visuals())),
+                                    (explanation, widget_style::secondary_text_color(ui.visuals())),
+                                ] {
+                                    job.append(part, 0.0, egui::TextFormat {
+                                        font_id: font_id.clone(),
+                                        color,
+                                        ..Default::default()
+                                    });
+                                }
+                                let mut tooltip = message.to_owned();
+                                // Show source paths, not mod.io IDs, in error tooltips.
+                                if matches!(key, crate::gui::app::state::ProblematicModKey::Source(_)) {
+                                    tooltip.push_str(&format!("\n{}", key.label()));
+                                }
+                                for location in &locations {
+                                    tooltip.push('\n');
+                                    tooltip.push_str(&location.label());
+                                }
+                                ui.add(egui::Label::new(job).truncate()).on_hover_text(tooltip);
+                            });
+                        });
+                    });
+                });
+                visual_index += 1;
+                if locations.len() > 1 {
+                    for location in &locations {
+                        mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(location.label());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_enabled_ui(!busy && self.pending_group_mod_removal.is_none(), |ui| {
+                                        if icon_buttons::compact_delete_button(ui).on_hover_text(location.remove_tooltip()).clicked() {
+                                            remove_error_target = Some(location.clone());
+                                        }
+                                    });
+                                });
+                            });
+                        });
+                        visual_index += 1;
+                    }
+                }
                 }
             });
             let count = self.status_state.unavailable_overview.entries.len();
@@ -1119,7 +1212,9 @@ impl App {
                 }
             });
         });
-        if let Some(target) = show_target {
+        if let Some(location) = remove_error_target {
+            self.remove_diagnostic_mod_error(location, ui.ctx());
+        } else if let Some(target) = show_target {
             self.navigate_to_diagnostic_mod(ui.ctx(), target);
         } else if show_lint {
             self.diagnostics.section = Section::Lint;
@@ -1233,6 +1328,229 @@ impl App {
                 ));
             }
         });
+    }
+}
+
+// One physical entry per profile or shared group, not one per group reference.
+#[derive(Clone)]
+struct DiagnosticModErrorLocation {
+    profile: Option<String>,
+    group: Option<String>,
+    mod_id: String,
+    name: String,
+    key: crate::gui::app::state::ProblematicModKey,
+}
+
+impl DiagnosticModErrorLocation {
+    fn label(&self) -> String {
+        if let Some(group) = &self.group {
+            format!("Shared group: {group}")
+        } else {
+            format!("Profile: {}", self.profile.as_deref().unwrap_or_default())
+        }
+    }
+
+    fn remove_tooltip(&self) -> &'static str {
+        if self.group.is_some() {
+            "Remove mod from shared group"
+        } else {
+            "Remove mod from this profile"
+        }
+    }
+}
+
+fn diagnostic_mod_error_parts(message: &str) -> (Option<&str>, &str) {
+    if let Some((name, detail)) = message
+        .strip_prefix("mod \"")
+        .and_then(|message| message.split_once("\": failed to integrate: "))
+    {
+        (Some(name), detail)
+    } else {
+        (None, message)
+    }
+}
+
+fn diagnostic_mod_error_description(detail: &str) -> (&str, &str) {
+    if detail.contains("requires UE4SS") && detail.contains("does not contain a PAK file") {
+        (
+            "Unsupported mod type · UE4SS",
+            "UE4SS mods cannot be installed through mintfixed.",
+        )
+    } else {
+        ("Mod error", detail)
+    }
+}
+
+impl App {
+    fn diagnostic_mod_error_locations(
+        &self,
+        key: &crate::gui::app::state::ProblematicModKey,
+    ) -> Vec<DiagnosticModErrorLocation> {
+        let mut locations = Vec::new();
+        let mut add =
+            |member: &crate::state::ModConfig, profile: Option<&str>, group: Option<&str>| {
+                let info = self.state.store.get_mod_info(&member.spec);
+                if key.matches(&member.spec, info.as_ref().and_then(|info| info.modio_id)) {
+                    locations.push(DiagnosticModErrorLocation {
+                        profile: profile.map(str::to_owned),
+                        group: group.map(str::to_owned),
+                        mod_id: member.id.clone(),
+                        name: info
+                            .map(|info| info.name)
+                            .unwrap_or_else(|| member.spec.url.clone()),
+                        key: key.clone(),
+                    });
+                }
+            };
+        for (profile, data) in &self.state.mod_data.profiles {
+            for entry in &data.mods {
+                if let ModOrGroup::Individual(member) = entry {
+                    add(member, Some(profile.as_str()), None);
+                }
+            }
+        }
+        for (group, data) in &self.state.mod_data.groups {
+            for member in &data.mods {
+                add(member, None, Some(group.as_str()));
+            }
+        }
+        locations.sort_by(|a, b| {
+            (&a.profile, &a.group, &a.mod_id).cmp(&(&b.profile, &b.group, &b.mod_id))
+        });
+        locations
+    }
+
+    fn remove_diagnostic_mod_error(
+        &mut self,
+        location: DiagnosticModErrorLocation,
+        ctx: &egui::Context,
+    ) {
+        if self.diagnostics_busy() || self.pending_group_mod_removal.is_some() {
+            return;
+        }
+        // Re-resolve the exact stable entry, not every copy of a mod.io ID.
+        if !self
+            .status_state
+            .problematic_errors()
+            .any(|(key, _)| key == location.key)
+            || !self
+                .diagnostic_mod_error_locations(&location.key)
+                .iter()
+                .any(|current| {
+                    current.profile == location.profile
+                        && current.group == location.group
+                        && current.mod_id == location.mod_id
+                })
+        {
+            return;
+        }
+        if let Some(group_name) = location.group {
+            self.pending_group_mod_removal = Some(PendingGroupModRemoval {
+                group_name,
+                mod_id: location.mod_id,
+                mod_name: location.name,
+            });
+            ctx.request_repaint();
+            return;
+        }
+        let Some(profile_name) = location.profile else {
+            return;
+        };
+        let before = self.state.mod_data.deref().deref().clone();
+        let Some(profile) = self.state.mod_data.profiles.get_mut(&profile_name) else {
+            return;
+        };
+        let Some(index) = profile.mods.iter().position(
+            |entry| matches!(entry, ModOrGroup::Individual(member) if member.id == location.mod_id),
+        ) else {
+            return;
+        };
+        profile.mods.remove(index);
+        match self.state.mod_data.save() {
+            Ok(()) => {
+                self.profile_issues.clear();
+                self.status_state.last_action = Some(LastAction::success(format!(
+                    "Removed mod {:?} from profile {:?}",
+                    location.name, profile_name
+                )));
+                if self
+                    .diagnostic_mod_error_locations(&location.key)
+                    .is_empty()
+                {
+                    self.status_state.remove_problematic_key(&location.key);
+                }
+            }
+            Err(error) => {
+                *self.state.mod_data.deref_mut().deref_mut() = before;
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not save mod removal: {error}"
+                )));
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    pub(in crate::gui) fn clear_diagnostic_error_after_group_removal(
+        &mut self,
+        _group: &str,
+        _member_id: &str,
+        was_problematic: bool,
+    ) {
+        if was_problematic {
+            let removed: Vec<_> = self
+                .status_state
+                .problematic_errors()
+                .map(|(key, _)| key)
+                .filter(|key| self.diagnostic_mod_error_locations(key).is_empty())
+                .collect();
+            for key in removed {
+                self.status_state.remove_problematic_key(&key);
+            }
+        }
+    }
+
+    pub(in crate::gui) fn diagnostic_group_member_is_problematic(
+        &self,
+        group: &str,
+        member_id: &str,
+    ) -> bool {
+        self.status_state.problematic_errors().any(|(key, _)| {
+            self.diagnostic_mod_error_locations(&key)
+                .iter()
+                .any(|location| {
+                    location.group.as_deref() == Some(group) && location.mod_id == member_id
+                })
+        })
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_mod_error_redesign_tests {
+    use super::*;
+
+    #[test]
+    fn ue4ss_error_has_clean_name_and_short_description() {
+        let (name, detail) = diagnostic_mod_error_parts(
+            "mod \"Shield Transfer Indicators\": failed to integrate: This mod requires UE4SS and does not contain a PAK file. UE4SS mods are not supported by mintfixed.",
+        );
+        assert_eq!(name, Some("Shield Transfer Indicators"));
+        assert_eq!(
+            diagnostic_mod_error_description(detail),
+            (
+                "Unsupported mod type · UE4SS",
+                "UE4SS mods cannot be installed through mintfixed."
+            )
+        );
+    }
+
+    #[test]
+    fn unrelated_errors_keep_their_full_detail() {
+        let error = "download failed: server unavailable";
+        assert_eq!(diagnostic_mod_error_parts(error), (None, error));
+        assert_eq!(
+            diagnostic_mod_error_description(error),
+            ("Mod error", error)
+        );
     }
 }
 

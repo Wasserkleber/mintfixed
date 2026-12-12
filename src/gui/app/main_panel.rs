@@ -131,7 +131,7 @@ impl App {
                             ));
                         } else {
                             message::ResolveMods::send(self, ctx, self.parse_mods(), false);
-                            self.status_state.problematic_mod_id = None;
+                            self.status_state.record_problematic_mod(None, String::new());
                         }
                     }
                 });
@@ -347,7 +347,7 @@ impl App {
 
                         self.resolve_state.resolve_mod = mods.trim().to_string();
                         message::ResolveMods::send(self, ctx, self.parse_mods(), false);
-                        self.status_state.problematic_mod_id = None;
+                        self.status_state.record_problematic_mod(None, String::new());
                     }
                 }
                 for e in &i.events {

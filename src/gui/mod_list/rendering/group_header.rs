@@ -44,7 +44,7 @@ pub(in crate::gui) fn render_contents(
     selected_color: Option<&str>,
     group_description: Option<&str>,
 ) -> (bool, Option<Option<String>>, bool) {
-    let title_clicked = ui
+    let mut title_clicked = ui
         .add(egui::Label::new(group_title).sense(egui::Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
@@ -58,7 +58,11 @@ pub(in crate::gui) fn render_contents(
         .weak(),
     );
     if let Some(tooltip) = unavailable_group_tooltip {
-        icon_buttons::mod_error_badge(ui).on_hover_text_at_pointer(tooltip);
+        title_clicked |= icon_buttons::mod_row_error_badge(ui)
+            .on_hover_text(format!(
+                "{tooltip}\n\nClick to expand or collapse the group."
+            ))
+            .clicked();
     }
 
     let mut requested_color: Option<Option<String>> = None;

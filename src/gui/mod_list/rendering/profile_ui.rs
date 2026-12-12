@@ -36,6 +36,36 @@ fn flat_sort_rows(
     rows
 }
 
+// Paint the error tint behind the contents without changing row geometry.
+fn show_error_tinted_row<R>(
+    ui: &mut Ui,
+    frame: egui::Frame,
+    row_has_error: &std::cell::Cell<bool>,
+    tint_individual: bool,
+    render: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    row_has_error.set(false);
+    let mut prepared = frame.begin(ui);
+    let inner = render(&mut prepared.content_ui);
+    if tint_individual && row_has_error.get() {
+        let visuals = ui.visuals();
+        let accent = if visuals.dark_mode {
+            egui::Color32::from_rgb(146, 49, 56)
+        } else {
+            egui::Color32::from_rgb(211, 85, 92)
+        };
+        let base = if prepared.frame.fill == egui::Color32::TRANSPARENT {
+            visuals.panel_fill
+        } else {
+            prepared.frame.fill
+        };
+        prepared.frame.fill =
+            crate::gui::widget_style::blend(base, accent, if visuals.dark_mode { 24 } else { 14 });
+    }
+    let response = prepared.end(ui);
+    egui::InnerResponse { inner, response }
+}
+
 // Inline badge: the group's color belongs to the badge, not the mod controls.
 fn sorted_group_label(ui: &mut Ui, group: &str, enabled: bool, tint: Option<&str>) -> bool {
     let text = if enabled {
@@ -277,6 +307,38 @@ impl App {
                 Vec::new()
             };
             let profile_end = profile.mods.len();
+            // Share the exact error conditions between individual rows and group headers.
+            macro_rules! collect_mod_row_errors {
+                ($app:ident, $mc:ident, $info:ident) => {{
+                    let mut mod_row_errors: Vec<String> = Vec::new();
+                    let unavailable = $app.state.store.is_modio_unavailable(&$mc.spec);
+                    let problematic = $info
+                        .as_ref()
+                        .and_then(|$info| $info.modio_id)
+                        .is_some_and(|id| $app.status_state.problematic_mod_id == Some(id));
+
+                    // Display one error icon even when both conditions apply. Keep the distinction
+                    // in the tooltip and leave duplicate/dependency warnings unchanged.
+                    if let Some(rule) = mint_lib::mod_replacements::removal_for(&$mc.spec) {
+                        mod_row_errors.push(format!(
+                            "{} will be skipped during installation. {}",
+                            rule.original_name, rule.description
+                        ));
+                    } else if unavailable || problematic {
+                        let error = $app.status_state.problematic_mod_message()
+                            .unwrap_or("This mod was flagged as problematic.");
+                        let message = match (unavailable, problematic) {
+                            (true, true) => format!("Unavailable on mod.io (cached data and files preserved).\n{error}"),
+                            (true, false) => "Unavailable on mod.io. Cached metadata and downloaded mod files were preserved; other mod updates can continue.".to_owned(),
+                            (false, true) => error.to_owned(),
+                            (false, false) => unreachable!(),
+                        };
+                        mod_row_errors.push(message);
+                    }
+                    mod_row_errors
+                }};
+            }
+            let row_has_error = std::cell::Cell::new(false);
             let mut ui_mod = include!("mod_row.rs");
             if sorting_config.is_some() {
                 let rows = flat_sort_rows(profile, groups);
@@ -298,7 +360,7 @@ impl App {
                     match (&mut profile.mods[profile_index], *member_index) {
                         (ModOrGroup::Individual(mc), None) => {
                             let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
-                                frame.show(ui, |ui| {
+                                show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.scope(|ui| {
@@ -356,7 +418,7 @@ impl App {
                                 continue;
                             };
                             let row = ui.push_id(("sorted-member", id.clone(), mc.id.clone()), |ui| {
-                                frame.show(ui, |ui| {
+                                show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     // Bound the cross-axis to a single row, just like ui.horizontal().
                                     // with_layout alone would inherit the remaining scroll viewport.
@@ -446,7 +508,7 @@ impl App {
                     };
                     let row =
                         Drag::paint_row(ui, profile_name, None, index, &drag_preview_key, |ui| {
-                            frame.show(ui, |ui| {
+                            show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     let (key, is_group) = match item {
@@ -633,7 +695,8 @@ impl App {
 
         if let Some(add_deps) = ctx.add_deps {
             message::ResolveMods::send(self, ui.ctx(), add_deps, true);
-            self.status_state.problematic_mod_id = None;
+            self.status_state
+                .record_problematic_mod(None, String::new());
         }
 
         self.search.scroll_to_match = ctx.scroll_to_match;

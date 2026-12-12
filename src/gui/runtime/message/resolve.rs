@@ -280,7 +280,8 @@ impl ResolveMods {
                     }
                     Err(error) => {
                         if !app.report_expired_modio_token(&error) {
-                            app.status_state.problematic_mod_id = error.opt_mod_id();
+                            app.status_state
+                                .record_problematic_mod(error.opt_mod_id(), error.to_string());
                             app.status_state.last_action =
                                 Some(LastAction::failure(error.to_string()));
                         }
@@ -442,7 +443,8 @@ impl ResolveMods {
                 Err(e) => {
                     error!("{}", e);
                     if !app.report_expired_modio_token(&e) {
-                        app.status_state.problematic_mod_id = e.opt_mod_id();
+                        app.status_state
+                            .record_problematic_mod(e.opt_mod_id(), e.to_string());
                         app.status_state.last_action = Some(LastAction::failure(e.to_string()));
                     }
                 }

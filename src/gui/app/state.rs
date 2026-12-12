@@ -108,6 +108,232 @@ pub(in crate::gui) struct StatusUiState {
     pub(in crate::gui) live_unavailable_details: bool,
     pub(in crate::gui) show_mod_target: Option<unavailable_mods::ResolvedTarget>,
     pub(in crate::gui) problematic_mod_id: Option<u32>,
+    problematic_mod_source: Option<ModSpecification>,
+    problematic_mod_error: Option<String>,
+    // mintfixed-multiple-mod-errors-v1
+    additional_mod_errors: Vec<(ProblematicModKey, String)>,
+}
+
+// mintfixed-source-aware-mod-errors-v1
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::gui) enum ProblematicModKey {
+    Modio(u32),
+    Source(ModSpecification),
+}
+
+impl ProblematicModKey {
+    pub(in crate::gui) fn matches(&self, spec: &ModSpecification, modio_id: Option<u32>) -> bool {
+        match self {
+            Self::Modio(id) => modio_id == Some(*id),
+            Self::Source(source) => source.url == spec.url,
+        }
+    }
+
+    pub(in crate::gui) fn label(&self) -> String {
+        match self {
+            Self::Modio(id) => format!("mod.io ID: {id}"),
+            Self::Source(spec) => spec.url.clone(),
+        }
+    }
+}
+
+impl StatusUiState {
+    pub(in crate::gui) fn record_problematic_mod(&mut self, id: Option<u32>, message: String) {
+        self.record_problematic_source(id, None, message);
+    }
+
+    pub(in crate::gui) fn record_problematic_source(
+        &mut self,
+        id: Option<u32>,
+        source: Option<ModSpecification>,
+        message: String,
+    ) {
+        self.additional_mod_errors.clear();
+        self.problematic_mod_id = id;
+        self.problematic_mod_source = if id.is_none() { source } else { None };
+        self.problematic_mod_error = self.problematic_mod_key().map(|_| message);
+    }
+
+    pub(in crate::gui) fn problematic_errors(
+        &self,
+    ) -> impl Iterator<Item = (ProblematicModKey, &str)> + '_ {
+        self.problematic_mod_key()
+            .map(|key| {
+                (
+                    key,
+                    self.problematic_mod_message()
+                        .unwrap_or("This mod was flagged as problematic."),
+                )
+            })
+            .into_iter()
+            .chain(
+                self.additional_mod_errors
+                    .iter()
+                    .map(|(key, message)| (key.clone(), message.as_str())),
+            )
+    }
+
+    fn append_problematic_error(&mut self, key: ProblematicModKey, message: String) {
+        if self.problematic_mod_key().as_ref() == Some(&key) {
+            self.problematic_mod_error = Some(message);
+        } else if let Some((_, existing)) = self
+            .additional_mod_errors
+            .iter_mut()
+            .find(|(existing, _)| existing == &key)
+        {
+            *existing = message;
+        } else if self.problematic_mod_key().is_none() {
+            match key {
+                ProblematicModKey::Modio(id) => self.problematic_mod_id = Some(id),
+                ProblematicModKey::Source(source) => self.problematic_mod_source = Some(source),
+            }
+            self.problematic_mod_error = Some(message);
+        } else {
+            self.additional_mod_errors.push((key, message));
+        }
+    }
+
+    pub(in crate::gui) fn record_integration_errors(
+        &mut self,
+        error: &crate::integrate::IntegrationError,
+    ) {
+        use crate::integrate::IntegrationError;
+        self.record_problematic_mod(None, String::new());
+        let errors = match error {
+            IntegrationError::ArchiveErrors { errors } => errors.as_slice(),
+            error => std::slice::from_ref(error),
+        };
+        for error in errors {
+            let key = error
+                .opt_mod_id()
+                .map(ProblematicModKey::Modio)
+                .or_else(|| {
+                    error
+                        .mod_info()
+                        .map(|info| ProblematicModKey::Source(info.spec.clone()))
+                });
+            if let Some(key) = key {
+                self.append_problematic_error(key, error.to_string());
+            }
+        }
+    }
+
+    pub(in crate::gui) fn remove_problematic_key(&mut self, removed: &ProblematicModKey) {
+        let remaining: Vec<_> = self
+            .problematic_errors()
+            .filter(|(key, _)| key != removed)
+            .map(|(key, message)| (key, message.to_owned()))
+            .collect();
+        self.record_problematic_mod(None, String::new());
+        for (key, message) in remaining {
+            self.append_problematic_error(key, message);
+        }
+    }
+
+    pub(in crate::gui) fn append_matching_mod_errors(
+        &self,
+        spec: &ModSpecification,
+        id: Option<u32>,
+        messages: &mut Vec<String>,
+    ) {
+        for (key, message) in self.problematic_errors() {
+            if key.matches(spec, id)
+                && !messages.iter().any(|existing| existing.as_str() == message)
+            {
+                messages.push(message.to_owned());
+            }
+        }
+    }
+
+    pub(in crate::gui) fn problematic_mod_key(&self) -> Option<ProblematicModKey> {
+        self.problematic_mod_id
+            .map(ProblematicModKey::Modio)
+            .or_else(|| {
+                self.problematic_mod_source
+                    .clone()
+                    .map(ProblematicModKey::Source)
+            })
+    }
+
+    pub(in crate::gui) fn problematic_mod_message(&self) -> Option<&str> {
+        if self.problematic_mod_id.is_none() && self.problematic_mod_source.is_none() {
+            return None;
+        }
+        self.problematic_mod_error.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod problematic_mod_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn multiple_mod_errors_keep_distinct_sources_and_clear_individually() {
+        let mut status = StatusUiState::default();
+        let first = ProblematicModKey::Source(ModSpecification::new("C:/a/broken.zip".into()));
+        let second = ProblematicModKey::Source(ModSpecification::new("C:/b/broken.zip".into()));
+        status.append_problematic_error(first.clone(), "one".into());
+        status.append_problematic_error(second.clone(), "two".into());
+        status.append_problematic_error(ProblematicModKey::Modio(42), "three".into());
+        assert_eq!(status.problematic_errors().count(), 3);
+        let ProblematicModKey::Source(spec) = &second else {
+            unreachable!()
+        };
+        let mut messages = Vec::new();
+        status.append_matching_mod_errors(spec, None, &mut messages);
+        assert_eq!(messages, vec!["two".to_owned()]);
+        status.remove_problematic_key(&first);
+        assert_eq!(status.problematic_errors().count(), 2);
+        assert_eq!(status.problematic_mod_key(), Some(second));
+        status.record_problematic_mod(None, String::new());
+        assert_eq!(status.problematic_errors().count(), 0);
+    }
+
+    #[test]
+    fn local_mod_error_matches_only_its_source_and_clears() {
+        let mut status = StatusUiState::default();
+        let local = ModSpecification::new("C:/mods/broken.zip".into());
+        let other = ModSpecification::new("D:/mods/broken.zip".into());
+        status.record_problematic_source(None, Some(local.clone()), "no pak".into());
+        let key = status.problematic_mod_key().unwrap();
+        assert!(key.matches(&local, None));
+        assert!(!key.matches(&other, None));
+        assert_eq!(status.problematic_mod_message(), Some("no pak"));
+        status.record_problematic_mod(None, String::new());
+        assert!(status.problematic_mod_key().is_none());
+        assert!(status.problematic_mod_message().is_none());
+        status.record_problematic_source(Some(42), Some(local.clone()), "mod.io error".into());
+        assert!(
+            status
+                .problematic_mod_key()
+                .unwrap()
+                .matches(&other, Some(42))
+        );
+        assert!(!status.problematic_mod_key().unwrap().matches(&local, None));
+    }
+
+    #[test]
+    fn error_details_follow_the_mod_badge_not_the_status_bar() {
+        let mut status = StatusUiState::default();
+        assert_eq!(status.problematic_mod_message(), None);
+        status.record_problematic_mod(Some(6588703), "This mod requires UE4SS".into());
+        assert_eq!(status.problematic_mod_id, Some(6588703));
+        assert_eq!(
+            status.problematic_mod_message(),
+            Some("This mod requires UE4SS")
+        );
+        status.last_action = Some(LastAction::success("Copied URL".into()));
+        assert_eq!(
+            status.problematic_mod_message(),
+            Some("This mod requires UE4SS")
+        );
+        status.problematic_mod_id = None;
+        assert_eq!(status.problematic_mod_message(), None);
+        status.record_problematic_mod(Some(42), "Another error".into());
+        assert_eq!(status.problematic_mod_message(), Some("Another error"));
+        status.record_problematic_mod(None, "Unattributed error".into());
+        assert_eq!(status.problematic_mod_message(), None);
+    }
 }
 
 #[derive(Default)]

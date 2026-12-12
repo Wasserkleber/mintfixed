@@ -83,6 +83,34 @@
                                     unavailable_member_names.join("\n"),
                                 )
                             });
+                        let group_error_tooltip = groups.get(group_name).and_then(|group| {
+                            let mut affected = Vec::new();
+                            for mc in &group.mods {
+                                if crate::gui::native_mods::not_in_mods_list(&mc.spec) {
+                                    continue;
+                                }
+                                let info = self.state.store.get_mod_info(&mc.spec);
+                                let errors = {
+                                    // mintfixed-group-source-aware-errors-v1
+                                    let mut errors: Vec<String> = collect_mod_row_errors!(self, mc, info)
+                                        .into_iter().map(|error| error.to_string()).collect();
+                                    // mintfixed-multiple-mod-errors-v1
+                                    self.status_state.append_matching_mod_errors(&mc.spec, self.state.store.get_mod_info(&mc.spec).and_then(|info| info.modio_id), &mut errors);
+                                    errors
+                                };
+                                if !errors.is_empty() {
+                                    let name = info.as_ref().map(|info| info.name.as_str())
+                                        .unwrap_or(mc.spec.url.as_str());
+                                    affected.push(format!("{}:\n{}", name, errors.join("\n")));
+                                }
+                            }
+                            (!affected.is_empty()).then(|| format!(
+                                "{} mod{} with errors:\n\n{}",
+                                affected.len(),
+                                if affected.len() == 1 { "" } else { "s" },
+                                affected.join("\n\n"),
+                            ))
+                        }).or(unavailable_group_tooltip);
                         // Match children even when the collapsing group does not render their rows.
                         let search_needle = self.search.search_string.to_lowercase();
                         let matching_mod_in_group = !search_needle.trim().is_empty()
@@ -159,7 +187,7 @@
                                     ui,
                                     group_title,
                                     group_member_count,
-                                    unavailable_group_tooltip.as_deref(),
+                                    group_error_tooltip.as_deref(),
                                     selected_color.as_deref(),
                                     group_description.as_deref(),
                                 );
@@ -209,7 +237,7 @@
                                         } else {
                                             base_frame
                                         };
-                                        frame.show(ui, |ui| {
+                                        show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
                                                 ui.set_min_width(ui.available_width());
 ui.push_id(("group", group_name.as_str(), index), |ui| {
                                         ui.horizontal(|ui| {
@@ -290,6 +318,7 @@ ui.push_id(("group", group_name.as_str(), index), |ui| {
                             &mut ctx.file_group,
                             &mut ctx.drag,
                         );
+                        row_has_error.set(fully_closed && group_error_tooltip.is_some());
                     }
                 }
             }

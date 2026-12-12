@@ -32,16 +32,22 @@ impl PakSource {
             let len = file.metadata()?.len();
             return Ok(Self::File(Arc::new(file), len));
         };
+        let mut has_ue4ss_script = false;
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
                 .map_err(|_| IntegrationError::GenericError {
                     msg: "failed to extract file in zip archive".to_string(),
                 })?;
-            let is_pak = entry
-                .enclosed_name()
-                .is_some_and(|p| p.extension() == Some(std::ffi::OsStr::new("pak")));
-            if entry.is_file() && is_pak {
+            let Some(path) = entry.enclosed_name() else {
+                continue;
+            };
+            if !entry.is_file() {
+                continue;
+            }
+            // Inspect the entry name only; never load or execute Lua from a PAK archive.
+            has_ue4ss_script |= is_ue4ss_script_entry(entry.name());
+            if path.extension() == Some(std::ffi::OsStr::new("pak")) {
                 let mut buf = Vec::with_capacity(entry.size() as usize);
                 entry.read_to_end(&mut buf)?;
                 return Ok(Self::Memory {
@@ -49,6 +55,11 @@ impl PakSource {
                     member: Arc::from(entry.name()),
                 });
             }
+        }
+        // A PAK takes precedence in mixed archives. Only classify the archive as
+        // unsupported once all entries have been checked for a usable PAK.
+        if has_ue4ss_script {
+            return Err(IntegrationError::UnsupportedUe4ss);
         }
         GenericSnafu {
             msg: "zip archive does not contain pak",
@@ -77,6 +88,13 @@ impl PakSource {
             Self::File(_, len) => *len,
         }
     }
+}
+
+/// UE4SS Lua mods use a Scripts/main.lua entry point, optionally under a mod directory.
+fn is_ue4ss_script_entry(name: &str) -> bool {
+    let mut parts = name.rsplit(['/', '\\']);
+    matches!((parts.next(), parts.next()), (Some(file), Some(dir))
+        if file.eq_ignore_ascii_case("main.lua") && dir.eq_ignore_ascii_case("Scripts"))
 }
 
 pub(crate) struct SourceReader {
@@ -123,6 +141,65 @@ impl Seek for SourceReader {
 mod selected_member_tests {
     use super::*;
     use std::io::Write;
+
+    fn zip_fixture(entries: &[(&str, &[u8])]) -> tempfile::NamedTempFile {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let mut writer = zip::ZipWriter::new(temp.reopen().unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for &(name, data) in entries {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        temp
+    }
+
+    #[test]
+    fn ue4ss_only_zip_reports_unsupported_mod_type() {
+        let temp = zip_fixture(&[("ShieldTransferIndicators/Scripts/main.lua", b"-- Lua")]);
+        let result = PakSource::open(fs_err::File::open(temp.path()).unwrap());
+        assert!(matches!(result, Err(IntegrationError::UnsupportedUe4ss)));
+    }
+
+    #[test]
+    fn ue4ss_entry_detection_handles_case_and_path_separators() {
+        for name in [
+            "Scripts/main.lua",
+            "Mods/Example/SCRIPTS/MAIN.LUA",
+            r"Example\Scripts\main.lua",
+        ] {
+            assert!(is_ue4ss_script_entry(name), "{name}");
+        }
+        for name in [
+            "main.lua",
+            "Scripts/other.lua",
+            "NotScripts/main.lua",
+            "Scripts/main.lua.txt",
+        ] {
+            assert!(!is_ue4ss_script_entry(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn mixed_ue4ss_and_pak_zip_still_selects_pak() {
+        let temp = zip_fixture(&[
+            ("Example/Scripts/main.lua", b"-- Lua"),
+            ("Example/mod.pak", b"pak payload"),
+        ]);
+        let source = PakSource::open(fs_err::File::open(temp.path()).unwrap()).unwrap();
+        assert_eq!(source.selected_member(), Some("Example/mod.pak"));
+        let mut payload = Vec::new();
+        source.reader().read_to_end(&mut payload).unwrap();
+        assert_eq!(payload, b"pak payload");
+    }
+
+    #[test]
+    fn unrelated_non_pak_zip_retains_generic_error() {
+        let temp = zip_fixture(&[("README.txt", b"text"), ("other.lua", b"-- Lua")]);
+        let result = PakSource::open(fs_err::File::open(temp.path()).unwrap());
+        assert!(matches!(result, Err(IntegrationError::GenericError { msg })
+            if msg == "zip archive does not contain pak"));
+    }
 
     #[test]
     fn zip_source_remembers_only_the_first_installed_member() {

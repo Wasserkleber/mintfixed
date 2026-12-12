@@ -102,7 +102,9 @@ impl Integrate {
                         _ => false,
                     };
                     if !expired_token {
-                        app.status_state.problematic_mod_id = e.opt_mod_id();
+                        // mintfixed-source-aware-mod-errors-v1
+                        // mintfixed-multiple-mod-errors-v1
+                        app.status_state.record_integration_errors(&e);
                         app.status_state.last_action = Some(LastAction::failure(e.to_string()));
                     }
                 }

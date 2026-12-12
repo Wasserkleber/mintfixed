@@ -56,7 +56,8 @@ impl App {
             self.status_state.status_details = Some(details);
             self.status_state.status_locations.clear();
             self.status_state.live_unavailable_details = false;
-            self.status_state.problematic_mod_id = None;
+            self.status_state
+                .record_problematic_mod(None, String::new());
             return false;
         }
         let locations = unavailable_mods::install_blockers(
@@ -116,7 +117,8 @@ impl App {
         self.status_state.status_details = Some(details);
         self.status_state.status_locations = locations;
         self.status_state.live_unavailable_details = false;
-        self.status_state.problematic_mod_id = None;
+        self.status_state
+            .record_problematic_mod(None, String::new());
         false
     }
 }
