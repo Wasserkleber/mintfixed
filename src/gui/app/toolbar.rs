@@ -167,7 +167,6 @@ impl App {
                                 let fsd_pak = self.state.config.drg_pak_path.as_ref().unwrap().clone();
                                 self.install_state.history_capture = crate::state::installation_state::HistoryCapture::capture(&self.state);
                                 self.start_integrate_job(ctx, mods, fsd_pak);
-                                self.status_state.record_problematic_mod(None, String::new());
                             }
                         });
 
@@ -206,7 +205,6 @@ impl App {
                                             "Archived {archived} unused cached mods; updating cache"
                                         )));
                                     }
-                                    self.status_state.record_problematic_mod(None, String::new());
                                 }
                                 Err(error) => {
                                     self.status_state.last_action = Some(LastAction::failure(format!(
@@ -419,6 +417,13 @@ impl App {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                             let summary = format!("({}): {}", last_action.timeago(), message);
                             if status_message(ui, &summary) {
+                                if outcome == "Error" && message.ends_with("See Diagnostics.") {
+                                    self.status_state.status_details = None;
+                                    self.status_state.status_locations.clear();
+                                    self.status_state.live_unavailable_details = false;
+                                    self.open_mod_error_diagnostics(ui.ctx());
+                                    return;
+                                }
                                 self.status_state.live_unavailable_details = false;
                                 self.status_state.status_locations =
                                     last_action.unavailable_locations.clone();

@@ -29,6 +29,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mut report = crate::installation::report::InstallReport {
         installed: 0,
         native_installed: 0,
+        bitfix_scripts_installed: 0,
         skipped,
         diagnostics_errors: Vec::new(),
         bitfix_active: false,
@@ -172,6 +173,9 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         false
     };
     report.bitfix_active = bitfix_active;
+    if bitfix_active {
+        report.bitfix_scripts_installed = bitfix_patches.len();
+    }
 
     #[cfg(feature = "hook")]
     {

@@ -43,8 +43,8 @@ pub(in crate::gui) fn render_contents(
     unavailable_group_tooltip: Option<&str>,
     selected_color: Option<&str>,
     group_description: Option<&str>,
-) -> (bool, Option<Option<String>>, bool) {
-    let mut title_clicked = ui
+) -> (bool, Option<Option<String>>, bool, bool) {
+    let title_clicked = ui
         .add(egui::Label::new(group_title).sense(egui::Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
@@ -57,13 +57,11 @@ pub(in crate::gui) fn render_contents(
         .small()
         .weak(),
     );
-    if let Some(tooltip) = unavailable_group_tooltip {
-        title_clicked |= icon_buttons::mod_row_error_badge(ui)
-            .on_hover_text(format!(
-                "{tooltip}\n\nClick to expand or collapse the group."
-            ))
-            .clicked();
-    }
+    let error_clicked = unavailable_group_tooltip.is_some_and(|tooltip| {
+        icon_buttons::mod_row_error_badge(ui)
+            .on_hover_text(format!("{tooltip}\n\nClick to open Diagnostics."))
+            .clicked()
+    });
 
     let mut requested_color: Option<Option<String>> = None;
     let mut remove_description = false;
@@ -110,5 +108,10 @@ pub(in crate::gui) fn render_contents(
             remove_description = description_help_button(ui, description, group_tint);
         }
     });
-    (title_clicked, requested_color, remove_description)
+    (
+        title_clicked,
+        requested_color,
+        remove_description,
+        error_clicked,
+    )
 }

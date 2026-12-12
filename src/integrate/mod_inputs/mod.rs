@@ -64,12 +64,9 @@ impl<'a> ModPak<'a> {
                 source,
                 mod_info: info.clone().into(),
             },
-            e @ IntegrationError::UnsupportedUe4ss => IntegrationError::CtxtGenericError {
-                source: Box::new(e),
-                mod_info: info.clone().into(),
-            },
-            // mintfixed-source-aware-mod-errors-v1
-            e @ IntegrationError::GenericError { .. } => IntegrationError::CtxtGenericError {
+            e @ (IntegrationError::UnsupportedUe4ss
+            | IntegrationError::ArchiveMissingPak
+            | IntegrationError::GenericError { .. }) => IntegrationError::CtxtGenericError {
                 source: Box::new(e),
                 mod_info: info.clone().into(),
             },
@@ -206,7 +203,6 @@ pub(super) fn open_all<'a>(
         }
         None => (0..mods.len()).map(|_| None).collect::<Vec<_>>(),
     };
-    // mintfixed-multiple-mod-errors-v1
     let results: Vec<_> = mods
         .par_iter()
         .zip(fingerprints.into_par_iter())
@@ -281,8 +277,9 @@ mod cache_set_tests {
         use crate::providers::{ModResolution, ModSpecification};
         use std::io::Write;
 
-        let temp = tempfile::NamedTempFile::new().unwrap();
-        let mut writer = zip::ZipWriter::new(temp.reopen().unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ue4ss.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         writer
             .start_file(
                 "ShieldTransferIndicators/Scripts/main.lua",
@@ -290,7 +287,7 @@ mod cache_set_tests {
             )
             .unwrap();
         writer.write_all(b"-- Lua").unwrap();
-        writer.finish().unwrap();
+        drop(writer.finish().unwrap());
         let url = "https://mod.io/g/drg/m/shield-transfer-indicators#6588703/8601600";
         let info = ModInfo {
             provider: "modio",
@@ -303,8 +300,8 @@ mod cache_set_tests {
             modio_tags: None,
             modio_id: Some(6588703),
         };
-        for fingerprint in [None, Some(FingerprintedMod::open(temp.path()).unwrap())] {
-            let error = ModPak::open(&info, temp.path(), fingerprint, None)
+        for fingerprint in [None, Some(FingerprintedMod::open(&path).unwrap())] {
+            let error = ModPak::open(&info, &path, fingerprint, None)
                 .err()
                 .expect("UE4SS-only archive must be rejected");
             assert_eq!(error.opt_mod_id(), Some(6588703));
@@ -351,7 +348,7 @@ mod cache_set_tests {
             assert!(
                 error
                     .to_string()
-                    .contains("zip archive does not contain pak")
+                    .contains("ZIP archive does not contain a PAK file")
             );
         }
     }

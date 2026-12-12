@@ -59,11 +59,8 @@
                     }
 
                     let info = self.state.store.get_mod_info(&mc.spec);
-                    // mintfixed-source-aware-mod-errors-v1
-                    let mut mod_row_errors: Vec<String> = collect_mod_row_errors!(self, mc, info)
-                        .into_iter().map(|error| error.to_string()).collect();
-                    // mintfixed-multiple-mod-errors-v1
-                    self.status_state.append_matching_mod_errors(&mc.spec, self.state.store.get_mod_info(&mc.spec).and_then(|info| info.modio_id), &mut mod_row_errors);
+
+                    let mod_row_errors = collect_mod_row_errors!(self, mc, info);
                     if enabled && parent_enabled && let Some(req) = &self.install_state.integrate_rid {
                         let (accent, track) = if ui.visuals().dark_mode {
                             (egui::Color32::from_rgb(49, 126, 89), egui::Color32::from_rgb(65, 68, 72))
@@ -273,7 +270,8 @@
                         if !mod_row_errors.is_empty() {
                             let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
                             if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
-                                self.main_tab = crate::gui::MainTab::Diagnostics;
+                                ctx.open_mod_errors = true;
+                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), mc.spec.clone()));
                                 ui.ctx().request_repaint();
                             }
                         }
@@ -354,7 +352,8 @@
                         if !mod_row_errors.is_empty() {
                             let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
                             if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
-                                self.main_tab = crate::gui::MainTab::Diagnostics;
+                                ctx.open_mod_errors = true;
+                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), mc.spec.clone()));
                                 ui.ctx().request_repaint();
                             }
                         }

@@ -318,8 +318,6 @@ impl App {
             crate::state::installation_state::HistoryCapture::capture(&self.state);
         self.install_state.install_phase = message::InstallPhase::Resolving;
         self.start_integrate_job(ctx, mods, fsd_pak);
-        self.status_state
-            .record_problematic_mod(None, String::new());
     }
 
     // Bitfix tab migration: shared status and installation controls.

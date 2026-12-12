@@ -27,7 +27,7 @@ pub enum Message {
         files: Result<Vec<ModSpecification>, String>,
     },
     ResolveMods(ResolveMods),
-    Integrate(Integrate),
+    Integrate(Box<Integrate>),
     FetchModProgress(FetchModProgress),
     InstallPhase {
         rid: RequestID,

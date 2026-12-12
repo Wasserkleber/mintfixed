@@ -11,8 +11,6 @@ impl App {
         if !error.is_expired_modio_token() {
             return false;
         }
-        self.status_state
-            .record_problematic_mod(None, String::new());
         let mut action = LastAction::failure("mod.io access token expired or revoked".into());
         action.details = Some(format!(
             "Your mod.io access token has expired or been revoked. Please generate a new token and update it in the token configuration window.\n\nTechnical details (mod.io error 11005): {error}"

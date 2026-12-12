@@ -1,10 +1,12 @@
 //! Successful-install counts and skipped occurrences, captured before deduplication.
 #[derive(Debug, Default)]
 pub(crate) struct InstallReport {
-    /// Total installed entries, including DLLs; kept for existing consumers.
+    /// Total installed entries, including DLLs and Bitfix scripts; kept for existing consumers.
     pub installed: usize,
     /// Of the total, DLLs successfully included in the native execution allowlist.
     pub native_installed: usize,
+    /// Of the total, Bitfix scripts successfully synchronized for this installation.
+    pub bitfix_scripts_installed: usize,
     pub skipped: Vec<SkippedMod>,
     pub diagnostics_errors: Vec<String>,
     pub bitfix_active: bool,
@@ -45,7 +47,10 @@ pub(crate) struct SkippedMod {
 
 impl InstallReport {
     pub fn summary(&self) -> String {
-        let ordinary = self.installed.saturating_sub(self.native_installed);
+        let ordinary = self
+            .installed
+            .saturating_sub(self.native_installed)
+            .saturating_sub(self.bitfix_scripts_installed);
         let mods = if ordinary == 1 { "mod" } else { "mods" };
         let dlls = if self.native_installed == 1 {
             "DLL"
@@ -78,7 +83,19 @@ impl InstallReport {
             (n, d) if d > 0 => format!("Installed {n} {mods} and {d} {dlls}."),
             (n, _) => format!("Installed {n} {mods}."),
         };
-        let mut summary = format!("{installed} Skipped {duplicate_count} {duplicates}.");
+        let mut summary = installed;
+        if self.bitfix_scripts_installed > 0 {
+            let scripts = if self.bitfix_scripts_installed == 1 {
+                "script"
+            } else {
+                "scripts"
+            };
+            summary.push_str(&format!(
+                " Installed {} Bitfix {scripts}.",
+                self.bitfix_scripts_installed
+            ));
+        }
+        summary.push_str(&format!(" Skipped {duplicate_count} {duplicates}."));
         for (n, reason) in [
             (untrusted, "untrusted"),
             (unreadable, "unreadable"),
@@ -103,7 +120,10 @@ impl InstallReport {
             Some(count) => summary.push_str(&format!(" {count} asset conflicts resolved.")),
             None => summary.push_str(" Asset conflicts not rescanned."),
         }
-        match (self.bitfix_active, self.crash_reporter_installed) {
+        match (
+            self.bitfix_active && self.bitfix_scripts_installed == 0,
+            self.crash_reporter_installed,
+        ) {
             (true, true) => summary.push_str(" Installed Bitfix and BP-Crash-Reporter."),
             (true, false) => summary.push_str(" Installed Bitfix."),
             (false, true) => summary.push_str(" Installed BP-Crash-Reporter."),
@@ -207,6 +227,36 @@ mod tests {
             assert_eq!(report.summary(), expected);
             assert_eq!(report.details().lines().next(), Some(expected.as_str()));
         }
+    }
+
+    #[test]
+    fn summary_counts_bitfix_scripts_separately() {
+        let mut report = InstallReport {
+            installed: 6,
+            bitfix_scripts_installed: 6,
+            bitfix_active: true,
+            asset_conflicts: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            report.summary(),
+            "Installed 0 mods. Installed 6 Bitfix scripts. Skipped 0 duplicates."
+        );
+        report.installed = 9;
+        report.native_installed = 2;
+        report.crash_reporter_installed = true;
+        assert_eq!(
+            report.summary(),
+            "Installed 1 mod and 2 DLLs. Installed 6 Bitfix scripts. Skipped 0 duplicates. Installed BP-Crash-Reporter."
+        );
+        report.installed = 2;
+        report.native_installed = 0;
+        report.bitfix_scripts_installed = 1;
+        report.crash_reporter_installed = false;
+        assert_eq!(
+            report.summary(),
+            "Installed 1 mod. Installed 1 Bitfix script. Skipped 0 duplicates."
+        );
     }
 
     #[test]

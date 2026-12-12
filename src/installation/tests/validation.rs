@@ -498,6 +498,7 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
     let report = crate::installation::report::InstallReport {
         installed: 1,
         native_installed: 0,
+        bitfix_scripts_installed: 0,
         skipped: selected.skipped,
         diagnostics_errors: Vec::new(),
         bitfix_active: false,

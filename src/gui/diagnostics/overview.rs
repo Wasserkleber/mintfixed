@@ -1,16 +1,99 @@
 //! Live configuration findings and explicitly labelled installation/scan snapshots.
 use super::*;
+use crate::gui::app::state::ModErrorKind;
 use std::sync::{Arc, OnceLock};
 
 pub(super) struct MissingScan {
+    checked: std::time::Instant,
+    previous: Vec<String>,
     profile: String,
     revision: u64,
     result: Arc<OnceLock<Result<Vec<String>, String>>>,
 }
 
 impl MissingScan {
+    fn paths(&self) -> &[String] {
+        match self.result.get() {
+            Some(Ok(paths)) => paths,
+            _ => &self.previous,
+        }
+    }
+
     fn current(&self, profile: &str, revision: u64) -> bool {
         self.profile == profile && self.revision == revision
+    }
+}
+
+impl super::DiagnosticsState {
+    pub(in crate::gui) fn missing_mod_file(&self, spec: &ModSpecification) -> bool {
+        self.missing.as_ref().is_some_and(|scan| {
+            scan.paths()
+                .binary_search_by(|path| path.as_str().cmp(&spec.url))
+                .is_ok()
+        })
+    }
+}
+
+// Live findings are profile-scoped, but the error store itself is global.
+// Include disabled entries and groups; effective enablement is a separate concern.
+#[derive(Default)]
+struct ActiveDiagnosticScope {
+    profile: String,
+    profile_id: Option<String>,
+    groups: BTreeSet<String>,
+    paths: BTreeSet<String>,
+}
+
+impl ActiveDiagnosticScope {
+    fn new(data: &crate::state::ModData_v0_1_0, profile: &str) -> Self {
+        let mut scope = Self {
+            profile: profile.to_owned(),
+            ..Default::default()
+        };
+        let Some(active) = data.profiles.get(profile) else {
+            return scope;
+        };
+        scope.profile_id = Some(active.id.clone());
+        for entry in &active.mods {
+            match entry {
+                ModOrGroup::Individual(member) => {
+                    scope.paths.insert(member.spec.url.clone());
+                }
+                ModOrGroup::Group { group_name, .. } => {
+                    if scope.groups.insert(group_name.clone())
+                        && let Some(group) = data.groups.get(group_name)
+                    {
+                        scope
+                            .paths
+                            .extend(group.mods.iter().map(|member| member.spec.url.clone()));
+                    }
+                }
+            }
+        }
+        scope
+    }
+
+    fn includes_location(&self, location: &DiagnosticModErrorLocation) -> bool {
+        self.profile_id.is_some()
+            && match (&location.profile, &location.group) {
+                (Some(profile), _) => profile == &self.profile,
+                (None, Some(group)) => self.groups.contains(group),
+                (None, None) => false,
+            }
+    }
+
+    fn includes_unavailable(&self, location: &unavailable_mods::Location) -> bool {
+        self.profile_id
+            .as_deref()
+            .is_some_and(|id| location.belongs_to_profile(id))
+    }
+
+    fn filter_missing_paths(&self, paths: &[String]) -> Vec<String> {
+        paths
+            .iter()
+            .filter(|path| self.paths.contains(*path))
+            .cloned()
+            .collect()
     }
 }
 
@@ -62,7 +145,7 @@ impl OverviewRow {
             Self::Unavailable => "Unavailable mods",
             Self::Missing => "Missing local files",
             Self::Dependencies => "Dependency and version warnings",
-            Self::Conflicts => "Asset conflicts",
+            Self::Conflicts => "Installed PAK conflicts",
             Self::Fixes => "PAK fix recommendations",
             Self::Installation => "Installation state",
         }
@@ -782,7 +865,8 @@ mod conflict_header_session_tests {
 }
 
 impl App {
-    fn poll_diagnostics_missing(&mut self, ctx: &egui::Context) {
+    pub(in crate::gui) fn poll_diagnostics_missing(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(std::time::Duration::from_secs(3));
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         // Never start concurrent filesystem scans or inspect archives during a write.
@@ -796,18 +880,24 @@ impl App {
             return;
         }
         let needs_scan = self.diagnostics.refresh_requested
-            || self
-                .diagnostics
-                .missing
-                .as_ref()
-                .is_none_or(|scan| !scan.current(&profile, revision));
+            || self.diagnostics.missing.as_ref().is_none_or(|scan| {
+                !scan.current(&profile, revision)
+                    || scan.checked.elapsed() >= std::time::Duration::from_secs(3)
+            });
         if !needs_scan {
             return;
         }
         self.diagnostics.refresh_requested = false;
-        let paths = self
-            .enabled_lint_specs()
+        let previous = self
+            .diagnostics
+            .missing
+            .as_ref()
+            .map(|scan| scan.paths().to_vec())
+            .unwrap_or_default();
+        let paths = crate::mod_identity::all_specs(&self.state.mod_data)
             .into_iter()
+            .filter(|spec| !crate::gui::native_mods::not_in_mods_list(spec))
+            .filter(|spec| crate::state::local_files::looks_like_local_path(&spec.url))
             .map(|spec| spec.url)
             .collect::<Vec<_>>();
         let result = Arc::new(OnceLock::new());
@@ -823,6 +913,8 @@ impl App {
             let _ = result.set(Err(format!("Could not start missing-file scan: {error}")));
         }
         self.diagnostics.missing = Some(MissingScan {
+            checked: std::time::Instant::now(),
+            previous,
             profile,
             revision,
             result,
@@ -830,7 +922,6 @@ impl App {
     }
 
     pub(super) fn show_diagnostics_overview(&mut self, ui: &mut Ui) {
-        self.poll_diagnostics_missing(ui.ctx());
         let installing = self.install_operation_busy();
         super::conflict_lookup::ConflictLookup::poll(
             &mut self.diagnostics.conflict_lookup,
@@ -843,38 +934,74 @@ impl App {
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         let mut show_target = None;
+        let mut focus = ui.ctx().data_mut(|data| {
+            let id = egui::Id::new("mintfixed-mod-error-focus");
+            let focus = data.get_temp::<ModSpecification>(id);
+            data.remove::<ModSpecification>(id);
+            focus
+        });
+        let enabled_specs = self
+            .state
+            .mod_data
+            .try_ordered_install_entries(&profile)
+            .ok()
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .filter(|entry| {
+                        mint_lib::mod_replacements::removal_for(&entry.spec).is_none()
+                            && (self.state.config.bitfix_enabled
+                                || !crate::bitfix::is_patch_spec(&entry.spec))
+                            && (self.state.config.native_mods_enabled
+                                || !crate::native_mods::is_native_spec(&entry.spec))
+                    })
+                    .map(|entry| {
+                        let info = self.state.store.get_mod_info(&entry.spec);
+                        (entry.spec, info)
+                    })
+                    .collect::<Vec<_>>()
+            });
         let mut remove_error_target = None;
         let mut show_lint = false;
         let mut rescan_conflicts = false;
         egui::ScrollArea::vertical().id_salt("diagnostics-overview").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            // mintfixed-mod-error-row-redesign-v1
-            // mintfixed-multiple-mod-errors-v1
-            let errors: Vec<_> = self.status_state.problematic_errors().collect();
+            let scope = ActiveDiagnosticScope::new(&self.state.mod_data, &profile);
+            let errors: Vec<_> = self.status_state.problematic_errors().filter_map(|(key, message)| {
+                let locations: Vec<_> = self.diagnostic_mod_error_locations(&key).into_iter()
+                    .filter(|location| scope.includes_location(location)).collect();
+                (!locations.is_empty()).then_some((key, message, locations))
+            }).collect();
             let count = errors.len();
-            let error_status = if count == 0 { "No recorded errors".to_owned() } else { format!("{count} error{}", if count == 1 { "" } else { "s" }) };
-            let error_tone = if count == 0 { RowTone::Healthy } else { RowTone::Error };
+            let enabled_count = enabled_specs.as_ref().map(|specs| {
+                errors.iter().filter(|(key, _, _)| specs.iter().any(|(spec, info)| key.matches(spec, info.as_ref()))).count()
+            });
+            let error_status = match (count, enabled_count) {
+                (0, _) => "No recorded errors".to_owned(),
+                (count, Some(enabled)) => format!("{count} recorded · {enabled} enabled"),
+                (count, None) => format!("{count} recorded"),
+            };
+            let error_tone = if count == 0 { RowTone::Healthy }
+                else if enabled_count == Some(0) { RowTone::Warning }
+                else { RowTone::Error };
             overview_row(ui, OverviewRow::ModErrors, &error_status, error_tone, |ui| {
                 if errors.is_empty() {
-                    ui.weak("No mod-specific error is currently flagged.");
+                    ui.weak("No recorded mod errors in this profile.");
                     return;
                 }
                 let mut visual_index = 0;
-                for (key, message) in &errors {
+                for (key, message, locations) in &errors {
                     let message = *message;
-                    let locations = self.diagnostic_mod_error_locations(key);
                 let (reported_name, detail) = diagnostic_mod_error_parts(message);
                 let fallback = key.label();
                 let name = locations.first().map(|location| location.name.as_str())
                     .or(reported_name).unwrap_or(&fallback);
-                let (kind, explanation) = diagnostic_mod_error_description(detail);
-                // mintfixed-mod-error-compact-height-v1
+                let (kind, explanation) = diagnostic_mod_error_description(self.status_state.problematic_error_kind(key), detail);
                 let row_height = ui.text_style_height(&egui::TextStyle::Body);
                 ui.spacing_mut().interact_size.y = row_height;
                 ui.spacing_mut().button_padding.y = 0.0;
                 mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    // mintfixed-mod-error-single-line-v1
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if locations.len() == 1 {
@@ -905,23 +1032,35 @@ impl App {
                                         ..Default::default()
                                     });
                                 }
-                                let mut tooltip = message.to_owned();
+                                let selection = match enabled_specs.as_ref() {
+                                    Some(specs) if specs.iter().any(|(spec, info)| key.matches(spec, info.as_ref())) => "Enabled in current profile; retry installation to confirm.",
+                                    Some(_) => "Recorded error; not enabled in current profile.",
+                                    None => "Current profile selection could not be determined.",
+                                };
+                                let mut tooltip = format!("{message}\n\n{selection}");
                                 // Show source paths, not mod.io IDs, in error tooltips.
                                 if matches!(key, crate::gui::app::state::ProblematicModKey::Source(_)) {
                                     tooltip.push_str(&format!("\n{}", key.label()));
                                 }
-                                for location in &locations {
+                                for location in locations {
                                     tooltip.push('\n');
                                     tooltip.push_str(&location.label());
                                 }
-                                ui.add(egui::Label::new(job).truncate()).on_hover_text(tooltip);
+                                let response = ui.add(egui::Label::new(job).truncate()).on_hover_text(tooltip);
+                                if focus.as_ref().is_some_and(|spec| {
+                                    let info = self.state.store.get_mod_info(spec);
+                                    key.matches(spec, info.as_ref())
+                                }) {
+                                    response.scroll_to_me(Some(egui::Align::Center));
+                                    focus = None;
+                                }
                             });
                         });
                     });
                 });
                 visual_index += 1;
                 if locations.len() > 1 {
-                    for location in &locations {
+                    for location in locations {
                         mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -940,7 +1079,7 @@ impl App {
                 }
                 }
             });
-            let count = self.status_state.unavailable_overview.entries.len();
+            let count = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).count();
             let status = format!("{count} saved {}", if count == 1 { "entry" } else { "entries" });
             if std::mem::take(&mut self.diagnostics.focus_unavailable) {
                 OverviewRow::Unavailable.set_open(ui.ctx(), true);
@@ -948,15 +1087,14 @@ impl App {
             overview_row(ui, OverviewRow::Unavailable, &status,
                 if count == 0 { RowTone::Healthy } else { RowTone::Warning }, |ui| {
                 if count == 0 {
-                    ui.weak("No unavailable entries in the current mod.io metadata.");
+                    ui.weak("No unavailable mods in this profile.");
                     return;
                 }
-                ui.weak("All saved occurrences, including disabled entries. A cached version may still be installable.");
                 let refresh = ui.add_enabled(!busy, mint_text_button("Refresh cache status")).clicked();
                 let store = &self.state.store;
-                unavailable_mods::check_downloads(&mut self.status_state.unavailable_overview.entries, refresh,
+                unavailable_mods::check_downloads(self.status_state.unavailable_overview.entries.iter_mut().filter(|location| scope.includes_unavailable(location)), refresh,
                     |spec| store.has_cached_modio_download(spec));
-                for (index, location) in self.status_state.unavailable_overview.entries.iter().enumerate() {
+                for (index, location) in self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).enumerate() {
                     mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -967,7 +1105,11 @@ impl App {
                                 show_target = target;
                             }
                             ui.vertical(|ui| {
-                                ui.add(egui::Label::new(&location.label).wrap());
+                                let response = ui.add(egui::Label::new(&location.label).wrap());
+                                if focus.as_ref().is_some_and(|spec| spec == &location.spec) {
+                                    response.scroll_to_me(Some(egui::Align::Center));
+                                    focus = None;
+                                }
                                 let color = if location.is_cached() { ui.visuals().text_color() } else { ui.visuals().warn_fg_color };
                                 ui.colored_label(color, location.cache_status());
                             });
@@ -976,7 +1118,11 @@ impl App {
                 }
             });
             let missing = self.diagnostics.missing.as_ref().filter(|scan| scan.current(&profile, revision));
-            let result = missing.and_then(|scan| scan.result.get());
+            let previous_result = missing.filter(|scan| scan.result.get().is_none() && !scan.previous.is_empty())
+                .map(|scan| Ok::<_, String>(scan.previous.clone()));
+            let result = missing.and_then(|scan| scan.result.get()).or(previous_result.as_ref());
+            let scoped_result = result.map(|result| result.as_ref().map(|paths| scope.filter_missing_paths(paths)).map_err(Clone::clone));
+            let result = scoped_result.as_ref();
             let (status, tone) = match result {
                 Some(Ok(paths)) if paths.is_empty() => ("0 missing".to_owned(), RowTone::Healthy),
                 Some(Ok(paths)) => (format!("{} missing", paths.len()), RowTone::Error),
@@ -986,7 +1132,7 @@ impl App {
             };
             overview_row(ui, OverviewRow::Missing, &status, tone, |ui| {
                 match result {
-                    Some(Ok(paths)) if paths.is_empty() => { ui.weak("No missing local files in the last scan."); }
+                    Some(Ok(paths)) if paths.is_empty() => { ui.weak("No missing local mod files in this profile."); }
                     Some(Ok(paths)) => {
                         for (index, path) in paths.iter().enumerate() {
                             mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
@@ -996,7 +1142,11 @@ impl App {
                                         ui.ctx().copy_text(path.clone());
                                         LastAction::queue_success(ui.ctx(), "File path copied to clipboard".into());
                                     }
-                                    ui.add(egui::Label::new(path).wrap());
+                                    let response = ui.add(egui::Label::new(path).wrap());
+                                    if focus.as_ref().is_some_and(|spec| spec.url == *path) {
+                                        response.scroll_to_me(Some(egui::Align::Center));
+                                        focus = None;
+                                    }
                                 });
                             });
                         }
@@ -1360,24 +1510,28 @@ impl DiagnosticModErrorLocation {
 }
 
 fn diagnostic_mod_error_parts(message: &str) -> (Option<&str>, &str) {
-    if let Some((name, detail)) = message
-        .strip_prefix("mod \"")
-        .and_then(|message| message.split_once("\": failed to integrate: "))
-    {
+    if let Some((name, detail)) = message.strip_prefix("mod \"").and_then(|message| {
+        message
+            .split_once("\": failed to integrate: ")
+            .or_else(|| message.split_once("\": download failed: "))
+    }) {
         (Some(name), detail)
     } else {
         (None, message)
     }
 }
 
-fn diagnostic_mod_error_description(detail: &str) -> (&str, &str) {
-    if detail.contains("requires UE4SS") && detail.contains("does not contain a PAK file") {
-        (
+fn diagnostic_mod_error_description(kind: ModErrorKind, detail: &str) -> (&'static str, &str) {
+    match kind {
+        ModErrorKind::UnsupportedUe4ss => (
             "Unsupported mod type · UE4SS",
             "UE4SS mods cannot be installed through mintfixed.",
-        )
-    } else {
-        ("Mod error", detail)
+        ),
+        ModErrorKind::MissingPak => ("Missing PAK", "ZIP archive does not contain a PAK file."),
+        ModErrorKind::Pak => ("PAK error", detail),
+        ModErrorKind::FileAccess => ("File access error", detail),
+        ModErrorKind::Provider => ("Provider error", detail),
+        ModErrorKind::Other => ("Mod error", detail),
     }
 }
 
@@ -1390,7 +1544,7 @@ impl App {
         let mut add =
             |member: &crate::state::ModConfig, profile: Option<&str>, group: Option<&str>| {
                 let info = self.state.store.get_mod_info(&member.spec);
-                if key.matches(&member.spec, info.as_ref().and_then(|info| info.modio_id)) {
+                if key.matches(&member.spec, info.as_ref()) {
                     locations.push(DiagnosticModErrorLocation {
                         profile: profile.map(str::to_owned),
                         group: group.map(str::to_owned),
@@ -1428,6 +1582,8 @@ impl App {
         if self.diagnostics_busy() || self.pending_group_mod_removal.is_some() {
             return;
         }
+        let scope =
+            ActiveDiagnosticScope::new(&self.state.mod_data, &self.state.mod_data.active_profile);
         // Re-resolve the exact stable entry, not every copy of a mod.io ID.
         if !self
             .status_state
@@ -1436,6 +1592,7 @@ impl App {
             || !self
                 .diagnostic_mod_error_locations(&location.key)
                 .iter()
+                .filter(|current| scope.includes_location(current))
                 .any(|current| {
                     current.profile == location.profile
                         && current.group == location.group
@@ -1490,37 +1647,51 @@ impl App {
         ctx.request_repaint();
     }
 
-    pub(in crate::gui) fn clear_diagnostic_error_after_group_removal(
-        &mut self,
-        _group: &str,
-        _member_id: &str,
-        was_problematic: bool,
-    ) {
-        if was_problematic {
-            let removed: Vec<_> = self
-                .status_state
-                .problematic_errors()
-                .map(|(key, _)| key)
-                .filter(|key| self.diagnostic_mod_error_locations(key).is_empty())
-                .collect();
-            for key in removed {
-                self.status_state.remove_problematic_key(&key);
-            }
+    /// Prune stale entries on configuration or provider metadata revisions, not on every row.
+    pub(in crate::gui) fn prune_mod_errors(&mut self) {
+        let revision = (
+            self.state.mod_data.revision(),
+            self.state.store.metadata_revision(),
+        );
+        if self.status_state.mod_error_revision == Some(revision) {
+            return;
+        }
+        self.status_state.mod_error_revision = Some(revision);
+        let removed: Vec<_> = self
+            .status_state
+            .problematic_errors()
+            .map(|(key, _)| key)
+            .filter(|key| {
+                self.diagnostic_mod_error_locations(key).is_empty()
+                    && !crate::mod_identity::all_specs(&self.state.mod_data)
+                        .iter()
+                        .any(|spec| {
+                            self.state.store.get_mod_info(spec).is_none()
+                                && self.status_state.unresolved_archive_reference(key, spec)
+                        })
+            })
+            .collect();
+        for key in removed {
+            self.status_state.remove_problematic_key(&key);
         }
     }
 
-    pub(in crate::gui) fn diagnostic_group_member_is_problematic(
-        &self,
-        group: &str,
-        member_id: &str,
-    ) -> bool {
-        self.status_state.problematic_errors().any(|(key, _)| {
-            self.diagnostic_mod_error_locations(&key)
-                .iter()
-                .any(|location| {
-                    location.group.as_deref() == Some(group) && location.mod_id == member_id
-                })
-        })
+    pub(in crate::gui) fn open_mod_error_diagnostics(&mut self, ctx: &egui::Context) {
+        self.open_diagnostics(super::Section::Overview);
+        OverviewRow::ModErrors.set_open(ctx, true);
+        OverviewRow::Missing.set_open(ctx, true);
+        let scope =
+            ActiveDiagnosticScope::new(&self.state.mod_data, &self.state.mod_data.active_profile);
+        if self
+            .status_state
+            .unavailable_overview
+            .entries
+            .iter()
+            .any(|location| scope.includes_unavailable(location))
+        {
+            OverviewRow::Unavailable.set_open(ctx, true);
+        }
+        ctx.request_repaint();
     }
 }
 
@@ -1535,7 +1706,7 @@ mod diagnostic_mod_error_redesign_tests {
         );
         assert_eq!(name, Some("Shield Transfer Indicators"));
         assert_eq!(
-            diagnostic_mod_error_description(detail),
+            diagnostic_mod_error_description(ModErrorKind::UnsupportedUe4ss, detail),
             (
                 "Unsupported mod type · UE4SS",
                 "UE4SS mods cannot be installed through mintfixed."
@@ -1548,7 +1719,7 @@ mod diagnostic_mod_error_redesign_tests {
         let error = "download failed: server unavailable";
         assert_eq!(diagnostic_mod_error_parts(error), (None, error));
         assert_eq!(
-            diagnostic_mod_error_description(error),
+            diagnostic_mod_error_description(ModErrorKind::Other, error),
             ("Mod error", error)
         );
     }
@@ -1582,5 +1753,73 @@ mod overview_row_tests {
         for (i, id) in ids.iter().enumerate() {
             assert!(!ids[..i].contains(id));
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_scoped_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn profile_scoped_diagnostics_includes_only_its_saved_entries_and_groups() {
+        let member = |id: &str, url: &str| {
+            serde_json::json!({
+                "id": id, "spec": {"url": url}, "required": false, "enabled": false
+            })
+        };
+        let data: crate::state::ModData_v0_1_0 = serde_json::from_value(serde_json::json!({
+            "active_profile": "A",
+            "profiles": {
+                "A": {"id": "profile-a", "mods": [member("a", "a.pak"),
+                    {"id": "ref-a", "group_name": "shared", "enabled": false}]},
+                "B": {"id": "profile-b", "mods": [member("b", "b.pak")]}
+            },
+            "groups": {
+                "shared": {"id": "group-shared", "mods": [member("s", "shared.pak")]},
+                "unused": {"id": "group-unused", "mods": [member("u", "unused.pak")]}
+            }
+        }))
+        .unwrap();
+        let all = ["a.pak", "b.pak", "shared.pak", "unused.pak"].map(str::to_owned);
+        let a = ActiveDiagnosticScope::new(&data, "A");
+        let b = ActiveDiagnosticScope::new(&data, "B");
+        assert_eq!(
+            a.filter_missing_paths(&all),
+            vec!["a.pak".to_owned(), "shared.pak".to_owned()]
+        );
+        assert_eq!(b.filter_missing_paths(&all), vec!["b.pak".to_owned()]);
+        let locations = unavailable_mods::entries(&data, |_| true, |spec| spec.url.clone());
+        assert_eq!(
+            locations
+                .iter()
+                .filter(|entry| a.includes_unavailable(entry))
+                .count(),
+            2
+        );
+        assert_eq!(
+            locations
+                .iter()
+                .filter(|entry| b.includes_unavailable(entry))
+                .count(),
+            1
+        );
+        let location = |profile: Option<&str>, group: Option<&str>| DiagnosticModErrorLocation {
+            profile: profile.map(str::to_owned),
+            group: group.map(str::to_owned),
+            mod_id: "test".into(),
+            name: "test".into(),
+            key: crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(
+                "test.pak".to_owned(),
+            )),
+        };
+        assert!(a.includes_location(&location(Some("A"), None)));
+        assert!(!b.includes_location(&location(Some("A"), None)));
+        assert!(a.includes_location(&location(None, Some("shared"))));
+        assert!(!b.includes_location(&location(None, Some("shared"))));
+        assert!(!a.includes_location(&location(None, Some("unused"))));
+        assert!(
+            !ActiveDiagnosticScope::new(&data, "missing")
+                .includes_location(&location(Some("missing"), None))
+        );
     }
 }

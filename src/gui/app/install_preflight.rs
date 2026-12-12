@@ -50,14 +50,12 @@ impl App {
                     .collect::<Vec<_>>()
                     .join("\n\n")
             );
-            let mut action = LastAction::failure(summary);
+            let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
             action.details = Some(details.clone());
             self.status_state.last_action = Some(action);
             self.status_state.status_details = Some(details);
             self.status_state.status_locations.clear();
             self.status_state.live_unavailable_details = false;
-            self.status_state
-                .record_problematic_mod(None, String::new());
             return false;
         }
         let locations = unavailable_mods::install_blockers(
@@ -110,15 +108,13 @@ impl App {
         if let Some(previous) = previous {
             details.push_str(&format!("\n\nCache update result:\n{previous}"));
         }
-        let mut action = LastAction::failure(summary);
+        let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
         action.details = Some(details.clone());
         action.unavailable_locations = locations.clone();
         self.status_state.last_action = Some(action);
         self.status_state.status_details = Some(details);
         self.status_state.status_locations = locations;
         self.status_state.live_unavailable_details = false;
-        self.status_state
-            .record_problematic_mod(None, String::new());
         false
     }
 }

@@ -251,6 +251,12 @@ pub(in crate::gui) fn install_blockers(
 }
 
 impl Location {
+    pub fn belongs_to_profile(&self, profile_id: &str) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|target| target.profile_id == profile_id)
+    }
+
     pub fn cache_status(&self) -> &'static str {
         match self.cached_download {
             Some(true) => "Cached — can install",
@@ -267,8 +273,8 @@ impl Location {
 /// Check on opening/explicit refresh, never repeatedly stat files on idle frames.
 /// Keep the exact listed specification; historical reports must not silently
 /// substitute a different version selected since the report was generated.
-pub(in crate::gui) fn check_downloads(
-    locations: &mut [Location],
+pub(in crate::gui) fn check_downloads<'a>(
+    locations: impl IntoIterator<Item = &'a mut Location>,
     force: bool,
     mut has_download: impl FnMut(&ModSpecification) -> bool,
 ) {

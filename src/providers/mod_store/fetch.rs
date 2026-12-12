@@ -38,6 +38,25 @@ impl ModStore {
         .await
     }
 
+    /// Retain the outcome of every requested download in input order. The
+    /// existing five-request concurrency limit and provider retries still apply.
+    pub(crate) async fn fetch_mods_ordered_results(
+        &self,
+        mods: &[&ModResolution],
+        update: bool,
+        tx: Option<Sender<FetchProgress>>,
+    ) -> Vec<Result<PathBuf, ProviderError>> {
+        use futures::stream::{self, StreamExt};
+        stream::iter(
+            mods.iter()
+                .map(|res| self.fetch_mod(res, update, tx.clone())),
+        )
+        .boxed()
+        .buffered(5)
+        .collect::<Vec<_>>()
+        .await
+    }
+
     pub async fn fetch_mod(
         &self,
         res: &ModResolution,

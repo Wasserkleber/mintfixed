@@ -9,7 +9,9 @@ impl eframe::App for App {
             group_controls::update_external_file_drag(ctx, frame);
         }
         self.frame_begin(ctx);
+        self.prepare_diagnostics_lint();
         self.refresh_unavailable_overview();
+        self.poll_diagnostics_missing(ctx);
         self.frame_overlays(ctx);
         self.route_logs_diagnostics(ctx);
         self.frame_navigation(ctx);
@@ -42,6 +44,8 @@ impl eframe::App for App {
         if self.consolidation.is_none() {
             settings::compatibility::show(self, ctx);
         }
+        self.status_state
+            .maintain_archive_errors(&self.state.dirs.data_dir, ctx);
         if let Some(action) = LastAction::take_queued(ctx) {
             self.status_state.last_action = Some(action);
         }

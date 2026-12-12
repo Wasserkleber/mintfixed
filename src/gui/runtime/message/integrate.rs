@@ -1,4 +1,7 @@
 use super::{InstallPhase, Message, MessageHandle};
+use crate::gui::app::state::{
+    ArchiveErrorEvidence, ArchiveEvidenceList, ProblematicModKey, confirmed_archive_evidence,
+};
 use crate::gui::{
     App, LastAction, SpecFetchProgress, WindowProviderParameters,
     request_counter::{RequestCounter, RequestID},
@@ -17,10 +20,17 @@ use std::{
 use tokio::sync::mpsc::{self, Sender};
 use tracing::{error, warn};
 
+type IntegrationResult = (
+    crate::installation::report::InstallReport,
+    Option<Record>,
+    Vec<ProblematicModKey>,
+);
+
 #[derive(Debug)]
 pub struct Integrate {
     rid: RequestID,
-    result: Result<(crate::installation::report::InstallReport, Option<Record>), IntegrationError>,
+    archive_evidence: ArchiveEvidenceList,
+    result: Result<IntegrationResult, IntegrationError>,
 }
 
 impl Integrate {
@@ -40,6 +50,7 @@ impl Integrate {
         MessageHandle {
             rid,
             handle: tokio::task::spawn(async move {
+                let archive_evidence = Arc::new(std::sync::Mutex::new(Vec::new()));
                 let res = integrate_async(
                     store,
                     ctx.clone(),
@@ -50,11 +61,21 @@ impl Integrate {
                     tx.clone(),
                     gate,
                     conflict_request,
+                    Arc::clone(&archive_evidence),
                 )
                 .await;
-                tx.send(Message::Integrate(Integrate { rid, result: res }))
-                    .await
-                    .unwrap();
+                let archive_evidence = std::mem::take(
+                    &mut *archive_evidence
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()),
+                );
+                tx.send(Message::Integrate(Box::new(Integrate {
+                    rid,
+                    result: res,
+                    archive_evidence,
+                })))
+                .await
+                .unwrap();
                 ctx.request_repaint();
             }),
             state: Default::default(),
@@ -66,7 +87,8 @@ impl Integrate {
             app.diagnostics.invalidate_conflict_report();
             let capture = app.install_state.history_capture.take();
             match self.result {
-                Ok((report, record)) => {
+                Ok((report, record, validated)) => {
+                    app.status_state.clear_validated_mod_errors(&validated);
                     let complete = app
                         .install_state
                         .installation_tracker
@@ -102,10 +124,33 @@ impl Integrate {
                         _ => false,
                     };
                     if !expired_token {
-                        // mintfixed-source-aware-mod-errors-v1
-                        // mintfixed-multiple-mod-errors-v1
                         app.status_state.record_integration_errors(&e);
-                        app.status_state.last_action = Some(LastAction::failure(e.to_string()));
+                        app.status_state
+                            .attach_archive_evidence(self.archive_evidence);
+                        let mut summary = e.to_string();
+                        let aggregate = match &e {
+                            IntegrationError::ArchiveErrors { errors }
+                            | IntegrationError::DownloadErrors { errors } => Some(errors),
+                            _ => None,
+                        };
+                        if (aggregate.is_some()
+                            || e.mod_info().is_some()
+                            || e.opt_mod_id().is_some())
+                            && !summary.ends_with("See Diagnostics.")
+                        {
+                            summary.push_str(". See Diagnostics.");
+                        }
+                        let mut action = LastAction::failure(summary);
+                        if let Some(errors) = aggregate {
+                            action.details = Some(
+                                errors
+                                    .iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n"),
+                            );
+                        }
+                        app.status_state.last_action = Some(action);
                     }
                 }
             }
@@ -142,7 +187,8 @@ async fn integrate_async(
     message_tx: Sender<Message>,
     gate: Arc<crate::state::installation_state::InstallGate>,
     conflict_request: (PathBuf, bool),
-) -> Result<(crate::installation::report::InstallReport, Option<Record>), IntegrationError> {
+    archive_evidence: Arc<std::sync::Mutex<ArchiveEvidenceList>>,
+) -> Result<IntegrationResult, IntegrationError> {
     let mut entries = entries;
     if !config.bitfix_enabled {
         entries.retain(|entry| !crate::bitfix::is_patch_spec(&entry.spec));
@@ -188,7 +234,26 @@ async fn integrate_async(
         let fingerprint = Fingerprint::capture(&fsd_pak, &config, &entries, |spec| {
             resolved.get(spec).map(|info| info.resolution.url.0.clone())
         });
-        let report = crate::integrate::integrate_with_report(
+        let validated: Vec<_> = selection
+            .mods
+            .iter()
+            .flat_map(|info| {
+                std::iter::once(ProblematicModKey::archive(info))
+                    .chain(info.modio_id.map(ProblematicModKey::Modio))
+            })
+            .collect();
+        let candidates: Vec<_> = selection
+            .mods
+            .iter()
+            .zip(&paths)
+            .filter_map(|(info, path)| {
+                Some((
+                    ProblematicModKey::archive(info),
+                    ArchiveErrorEvidence::capture(info, path)?,
+                ))
+            })
+            .collect();
+        let report = match crate::integrate::integrate_with_report(
             fsd_pak,
             config,
             selection.mods.into_iter().zip(paths).collect(),
@@ -196,13 +261,22 @@ async fn integrate_async(
             selection.skipped,
             Some(store.cache_dir()),
             Some((conflict_request.0.as_path(), conflict_request.1)),
-        )?;
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                let evidence = confirmed_archive_evidence(&error, candidates);
+                *archive_evidence
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = evidence;
+                return Err(error);
+            }
+        };
         let record = if report.diagnostics_errors.is_empty() {
             fingerprint.and_then(Record::capture)
         } else {
             None
         };
-        Ok((report, record))
+        Ok((report, record, validated))
     })
     .await?
 }
@@ -212,10 +286,17 @@ fn missing_file_refresh_spec(
     error: &IntegrationError,
     refreshed: &mut HashSet<u32>,
 ) -> Option<ModSpecification> {
-    let IntegrationError::ProviderError {
-        source: ProviderError::DrgModioError { source },
-    } = error
-    else {
+    if let IntegrationError::DownloadErrors { errors } = error {
+        return errors
+            .iter()
+            .find_map(|error| missing_file_refresh_spec(error, refreshed));
+    }
+    let provider = match error {
+        IntegrationError::ProviderError { source } => source,
+        IntegrationError::CtxtDownloadError { source, .. } => source.as_ref(),
+        _ => return None,
+    };
+    let ProviderError::DrgModioError { source } = provider else {
         return None;
     };
     let (mod_id, file_id, url) = source.missing_file()?;
@@ -227,6 +308,39 @@ fn missing_file_refresh_spec(
         return None;
     }
     Some(ModSpecification::new(format!("{base}#{mod_id}")))
+}
+
+/// Keep path ordering and reject the entire selection if any download failed.
+fn collect_download_results(
+    infos: &[ModInfo],
+    results: Vec<Result<PathBuf, ProviderError>>,
+) -> Result<Vec<PathBuf>, IntegrationError> {
+    assert_eq!(infos.len(), results.len());
+    let mut paths = Vec::with_capacity(results.len());
+    let mut errors = Vec::new();
+    for (info, result) in infos.iter().zip(results) {
+        match result {
+            Ok(path) => paths.push(path),
+            Err(source) => {
+                // Provider setup/authentication is global, not an archive failure.
+                // Keep the existing token dialog and provider setup routing.
+                if source.is_expired_modio_token()
+                    || matches!(&source, ProviderError::NoProvider { .. })
+                {
+                    return Err(source.into());
+                }
+                errors.push(IntegrationError::CtxtDownloadError {
+                    source: Box::new(source),
+                    mod_info: Box::new(info.clone()),
+                });
+            }
+        }
+    }
+    match errors.len() {
+        0 => Ok(paths),
+        1 => Err(errors.pop().expect("one download error")),
+        _ => Err(IntegrationError::DownloadErrors { errors }),
+    }
 }
 
 async fn prepare_installation(
@@ -318,10 +432,13 @@ async fn prepare_installation(
         }
     });
 
-    let paths = store.fetch_mods_ordered(&urls, update, Some(tx)).await;
+    let outcomes = store
+        .fetch_mods_ordered_results(&urls, update, Some(tx))
+        .await;
     // Drain the first attempt's progress before a retry can publish new progress.
     let _ = progress_task.await;
-    Ok((selection, paths?, mods))
+    let paths = collect_download_results(&selection.mods, outcomes)?;
+    Ok((selection, paths, mods))
 }
 
 #[cfg(test)]
@@ -357,5 +474,56 @@ mod missing_file_recovery_tests {
         .into();
         assert!(missing_file_refresh_spec(&error, &mut refreshed).is_none());
         assert!(refreshed.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod download_collection_tests {
+    use super::*;
+
+    fn info(name: &str) -> ModInfo {
+        let url = format!("https://example.invalid/{name}.zip");
+        ModInfo {
+            provider: "http",
+            name: name.into(),
+            spec: ModSpecification::new(url.clone()),
+            resolution: ModResolution::resolvable(url.into()),
+            versions: vec![],
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: None,
+        }
+    }
+
+    #[test]
+    fn multiple_download_errors_keep_identity_and_order() {
+        let infos = [info("first"), info("good"), info("last")];
+        let fail = |i: usize| {
+            Err(ProviderError::ProviderNotFound {
+                url: infos[i].spec.url.clone(),
+            })
+        };
+        let error = collect_download_results(
+            &infos,
+            vec![fail(0), Ok(PathBuf::from("good.zip")), fail(2)],
+        )
+        .unwrap_err();
+        let IntegrationError::DownloadErrors { errors } = error else {
+            panic!("expected aggregated errors")
+        };
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].mod_info().unwrap().spec, infos[0].spec);
+        assert_eq!(errors[1].mod_info().unwrap().spec, infos[2].spec);
+    }
+
+    #[test]
+    fn multiple_download_errors_success_preserves_paths() {
+        let infos = [info("first"), info("second")];
+        let paths = vec![PathBuf::from("first.zip"), PathBuf::from("second.zip")];
+        assert_eq!(
+            collect_download_results(&infos, paths.iter().cloned().map(Ok).collect()).unwrap(),
+            paths
+        );
     }
 }

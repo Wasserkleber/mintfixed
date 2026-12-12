@@ -196,6 +196,7 @@ impl SortBy {
 
 /// Collect unavailable group member names even when the group or member is disabled.
 /// Returning owned names avoids retaining group borrows while the UI edits them.
+#[cfg(test)]
 fn unavailable_group_mod_names(
     mods: &[ModConfig],
     mut is_unavailable: impl FnMut(&ModSpecification) -> bool,
@@ -455,6 +456,7 @@ impl App {
 
         let edit_history =
             edit_history::ModEditHistory::new(&state.mod_data, state.mod_data.revision());
+        let status_state = StatusUiState::load_archive_errors(&state.dirs.data_dir);
         Ok(Self {
             #[cfg(windows)]
             title_bar_icon: Default::default(),
@@ -494,7 +496,7 @@ impl App {
                 prefs: update_preferences,
                 ..Default::default()
             },
-            status_state: Default::default(),
+            status_state,
             resolve_state: Default::default(),
         })
     }

@@ -83,8 +83,6 @@ impl App {
         pending: PendingGroupModRemoval,
         ctx: &egui::Context,
     ) {
-        let was_problematic =
-            self.diagnostic_group_member_is_problematic(&pending.group_name, &pending.mod_id);
         let before = self.state.mod_data.deref().deref().clone();
         let removed = group_controls::remove_group_member(
             self.state.mod_data.deref_mut().deref_mut(),
@@ -102,11 +100,8 @@ impl App {
         match self.state.mod_data.save() {
             Ok(()) => {
                 self.profile_issues.clear();
-                self.clear_diagnostic_error_after_group_removal(
-                    &pending.group_name,
-                    &pending.mod_id,
-                    was_problematic,
-                );
+
+                self.prune_mod_errors();
                 self.status_state.last_action = Some(LastAction::success(format!(
                     "Removed '{}' from shared group '{}'",
                     pending.mod_name, pending.group_name,

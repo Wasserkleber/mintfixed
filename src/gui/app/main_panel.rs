@@ -131,7 +131,6 @@ impl App {
                             ));
                         } else {
                             message::ResolveMods::send(self, ctx, self.parse_mods(), false);
-                            self.status_state.record_problematic_mod(None, String::new());
                         }
                     }
                 });
@@ -166,7 +165,7 @@ impl App {
                     Some(category) => format!(
                         "{} {}",
                         category.as_str(),
-                        if is_ascending { "⏶" } else { "⏷" },
+                        if is_ascending { "â¶" } else { "â·" },
                     ),
                 };
 
@@ -183,7 +182,7 @@ impl App {
                         for category in SortBy::iter() {
                             let mut radio_label = category.as_str().to_owned();
                             if sort_category == Some(category) && category != SortBy::LastChanged {
-                                radio_label.push_str(if is_ascending { " ⏶" } else { " ⏷" });
+                                radio_label.push_str(if is_ascending { " â¶" } else { " â·" });
                             }
                             let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
                             let resp = resp.on_hover_text(sort_tooltip(Some(category)));
@@ -304,7 +303,6 @@ impl App {
             ui.add_space(Self::PAGE_HEADER_GAP);
 
             Drag::cancel_if_invalid(ctx, &profile, self.get_sorting_config().is_none());
-            self.unavailable_overview_button(ui);
             let file_group = self.ui_profile(ui, &profile);
 
             // must access memory outside of input lock to prevent deadlock
@@ -347,7 +345,6 @@ impl App {
 
                         self.resolve_state.resolve_mod = mods.trim().to_string();
                         message::ResolveMods::send(self, ctx, self.parse_mods(), false);
-                        self.status_state.record_problematic_mod(None, String::new());
                     }
                 }
                 for e in &i.events {

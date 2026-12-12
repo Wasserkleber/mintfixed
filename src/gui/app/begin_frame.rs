@@ -28,6 +28,8 @@ impl App {
             }
         }
 
+        self.prune_mod_errors();
+
         // message handling
         while let Ok(msg) = self.rx.try_recv() {
             // Only act on the completion of the currently running cache update.
@@ -141,8 +143,6 @@ impl App {
                     self.install_state.cache_install_rid =
                         self.install_state.integrate_rid.as_ref().map(|r| r.rid);
                     self.install_state.install_phase = message::InstallPhase::Resolving;
-                    self.status_state
-                        .record_problematic_mod(None, String::new());
                     // The install is not yet successful; the live phase label is shown below.
                     self.status_state.last_action = None;
                 } else {

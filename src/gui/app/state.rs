@@ -11,7 +11,7 @@ use crate::gui::{
     unavailable_mods,
 };
 use crate::mod_lints::LintReport;
-use crate::providers::ModSpecification;
+use crate::providers::{ModInfo, ModSpecification};
 
 #[derive(Default)]
 pub(in crate::gui) struct LintUiState {
@@ -107,89 +107,147 @@ pub(in crate::gui) struct StatusUiState {
     pub(in crate::gui) unavailable_overview: unavailable_mods::Overview,
     pub(in crate::gui) live_unavailable_details: bool,
     pub(in crate::gui) show_mod_target: Option<unavailable_mods::ResolvedTarget>,
-    pub(in crate::gui) problematic_mod_id: Option<u32>,
-    problematic_mod_source: Option<ModSpecification>,
-    problematic_mod_error: Option<String>,
-    // mintfixed-multiple-mod-errors-v1
-    additional_mod_errors: Vec<(ProblematicModKey, String)>,
+    mod_errors: Vec<(ProblematicModKey, ModError)>,
+    saved_archive_errors: Vec<SavedArchiveError>,
+    last_archive_save: Option<Instant>,
+    last_archive_check: Option<Instant>,
+    archive_error_check: Option<std::sync::mpsc::Receiver<ArchiveEvidenceList>>,
+    pub(in crate::gui) mod_error_revision: Option<(u64, (u64, u64))>,
 }
 
-// mintfixed-source-aware-mod-errors-v1
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Provider failures are mod-wide; archive failures refer to a particular file.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(in crate::gui) enum ProblematicModKey {
     Modio(u32),
+    ModioArchive(u32, u32),
     Source(ModSpecification),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(in crate::gui) enum ModErrorKind {
+    UnsupportedUe4ss,
+    MissingPak,
+    Pak,
+    FileAccess,
+    Provider,
+    Other,
+}
+
+struct ModError {
+    message: String,
+    kind: ModErrorKind,
+    evidence: Option<ArchiveErrorEvidence>,
+}
+
 impl ProblematicModKey {
-    pub(in crate::gui) fn matches(&self, spec: &ModSpecification, modio_id: Option<u32>) -> bool {
+    pub(in crate::gui) fn archive(info: &ModInfo) -> Self {
+        if info.provider == "modio"
+            && let Some((id, file)) = crate::providers::modio::pinned_file(&info.resolution.url.0)
+        {
+            return Self::ModioArchive(id, file);
+        }
+        Self::Source(info.spec.clone())
+    }
+
+    pub(in crate::gui) fn matches(&self, spec: &ModSpecification, info: Option<&ModInfo>) -> bool {
         match self {
-            Self::Modio(id) => modio_id == Some(*id),
+            Self::Modio(id) => {
+                info.and_then(|info| info.modio_id)
+                    .or_else(|| spec.dependency_identity().and_then(|(_, id)| id))
+                    == Some(*id)
+            }
+            Self::ModioArchive(id, file) => {
+                // An explicit pin wins even if stale metadata describes Latest.
+                let selected = crate::providers::modio::pinned_file(&spec.url).or_else(|| {
+                    info.filter(|info| info.provider == "modio")
+                        .and_then(|info| {
+                            crate::providers::modio::pinned_file(&info.resolution.url.0)
+                        })
+                });
+                selected == Some((*id, *file))
+            }
             Self::Source(source) => source.url == spec.url,
         }
     }
 
     pub(in crate::gui) fn label(&self) -> String {
         match self {
-            Self::Modio(id) => format!("mod.io ID: {id}"),
+            Self::Modio(_) | Self::ModioArchive(..) => "mod.io mod".to_owned(),
             Self::Source(spec) => spec.url.clone(),
+        }
+    }
+}
+
+impl ModErrorKind {
+    fn from_integration(error: &crate::integrate::IntegrationError) -> Self {
+        use crate::integrate::IntegrationError;
+        match error {
+            IntegrationError::UnsupportedUe4ss => Self::UnsupportedUe4ss,
+            IntegrationError::ArchiveMissingPak => Self::MissingPak,
+            IntegrationError::CtxtRepakError { .. } => Self::Pak,
+            IntegrationError::CtxtIoError { .. } | IntegrationError::IoError { .. } => {
+                Self::FileAccess
+            }
+            IntegrationError::ProviderError { .. } | IntegrationError::CtxtDownloadError { .. } => {
+                Self::Provider
+            }
+            IntegrationError::CtxtGenericError { source, .. } => source
+                .downcast_ref::<IntegrationError>()
+                .map_or(Self::Other, Self::from_integration),
+            _ => Self::Other,
         }
     }
 }
 
 impl StatusUiState {
     pub(in crate::gui) fn record_problematic_mod(&mut self, id: Option<u32>, message: String) {
-        self.record_problematic_source(id, None, message);
-    }
-
-    pub(in crate::gui) fn record_problematic_source(
-        &mut self,
-        id: Option<u32>,
-        source: Option<ModSpecification>,
-        message: String,
-    ) {
-        self.additional_mod_errors.clear();
-        self.problematic_mod_id = id;
-        self.problematic_mod_source = if id.is_none() { source } else { None };
-        self.problematic_mod_error = self.problematic_mod_key().map(|_| message);
+        if let Some(id) = id {
+            self.append_problematic_error(
+                ProblematicModKey::Modio(id),
+                message,
+                ModErrorKind::Provider,
+            );
+        }
     }
 
     pub(in crate::gui) fn problematic_errors(
         &self,
     ) -> impl Iterator<Item = (ProblematicModKey, &str)> + '_ {
-        self.problematic_mod_key()
-            .map(|key| {
-                (
-                    key,
-                    self.problematic_mod_message()
-                        .unwrap_or("This mod was flagged as problematic."),
-                )
-            })
-            .into_iter()
-            .chain(
-                self.additional_mod_errors
-                    .iter()
-                    .map(|(key, message)| (key.clone(), message.as_str())),
-            )
+        self.mod_errors
+            .iter()
+            .map(|(key, error)| (key.clone(), error.message.as_str()))
     }
 
-    fn append_problematic_error(&mut self, key: ProblematicModKey, message: String) {
-        if self.problematic_mod_key().as_ref() == Some(&key) {
-            self.problematic_mod_error = Some(message);
-        } else if let Some((_, existing)) = self
-            .additional_mod_errors
+    pub(in crate::gui) fn problematic_error_kind(&self, key: &ProblematicModKey) -> ModErrorKind {
+        self.mod_errors
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map_or(ModErrorKind::Other, |(_, error)| error.kind)
+    }
+
+    fn append_problematic_error(
+        &mut self,
+        key: ProblematicModKey,
+        message: String,
+        kind: ModErrorKind,
+    ) {
+        let error = ModError {
+            message,
+            kind,
+            evidence: None,
+        };
+        if let Some((_, existing)) = self
+            .mod_errors
             .iter_mut()
-            .find(|(existing, _)| existing == &key)
+            .find(|(existing, _)| *existing == key)
         {
-            *existing = message;
-        } else if self.problematic_mod_key().is_none() {
-            match key {
-                ProblematicModKey::Modio(id) => self.problematic_mod_id = Some(id),
-                ProblematicModKey::Source(source) => self.problematic_mod_source = Some(source),
+            // A temporary download failure must not discard confirmed archive evidence.
+            if kind == ModErrorKind::Provider && existing.evidence.is_some() {
+                return;
             }
-            self.problematic_mod_error = Some(message);
+            *existing = error;
         } else {
-            self.additional_mod_errors.push((key, message));
+            self.mod_errors.push((key, error));
         }
     }
 
@@ -198,68 +256,47 @@ impl StatusUiState {
         error: &crate::integrate::IntegrationError,
     ) {
         use crate::integrate::IntegrationError;
-        self.record_problematic_mod(None, String::new());
-        let errors = match error {
-            IntegrationError::ArchiveErrors { errors } => errors.as_slice(),
-            error => std::slice::from_ref(error),
-        };
-        for error in errors {
-            let key = error
-                .opt_mod_id()
-                .map(ProblematicModKey::Modio)
-                .or_else(|| {
-                    error
-                        .mod_info()
-                        .map(|info| ProblematicModKey::Source(info.spec.clone()))
-                });
-            if let Some(key) = key {
-                self.append_problematic_error(key, error.to_string());
+        if let IntegrationError::ArchiveErrors { errors }
+        | IntegrationError::DownloadErrors { errors } = error
+        {
+            for error in errors {
+                self.record_integration_errors(error);
             }
+            return;
+        }
+        let key = error
+            .mod_info()
+            .map(ProblematicModKey::archive)
+            .or_else(|| error.opt_mod_id().map(ProblematicModKey::Modio));
+        if let Some(key) = key {
+            self.append_problematic_error(
+                key,
+                error.to_string(),
+                ModErrorKind::from_integration(error),
+            );
         }
     }
 
     pub(in crate::gui) fn remove_problematic_key(&mut self, removed: &ProblematicModKey) {
-        let remaining: Vec<_> = self
-            .problematic_errors()
-            .filter(|(key, _)| key != removed)
-            .map(|(key, message)| (key, message.to_owned()))
-            .collect();
-        self.record_problematic_mod(None, String::new());
-        for (key, message) in remaining {
-            self.append_problematic_error(key, message);
-        }
+        self.mod_errors.retain(|(key, _)| key != removed);
+    }
+
+    /// Successful installation validates only the archives actually selected for it.
+    pub(in crate::gui) fn clear_validated_mod_errors(&mut self, validated: &[ProblematicModKey]) {
+        self.mod_errors.retain(|(key, _)| !validated.contains(key));
     }
 
     pub(in crate::gui) fn append_matching_mod_errors(
         &self,
         spec: &ModSpecification,
-        id: Option<u32>,
+        info: Option<&ModInfo>,
         messages: &mut Vec<String>,
     ) {
-        for (key, message) in self.problematic_errors() {
-            if key.matches(spec, id)
-                && !messages.iter().any(|existing| existing.as_str() == message)
-            {
-                messages.push(message.to_owned());
+        for (key, error) in &self.mod_errors {
+            if key.matches(spec, info) && !messages.contains(&error.message) {
+                messages.push(error.message.clone());
             }
         }
-    }
-
-    pub(in crate::gui) fn problematic_mod_key(&self) -> Option<ProblematicModKey> {
-        self.problematic_mod_id
-            .map(ProblematicModKey::Modio)
-            .or_else(|| {
-                self.problematic_mod_source
-                    .clone()
-                    .map(ProblematicModKey::Source)
-            })
-    }
-
-    pub(in crate::gui) fn problematic_mod_message(&self) -> Option<&str> {
-        if self.problematic_mod_id.is_none() && self.problematic_mod_source.is_none() {
-            return None;
-        }
-        self.problematic_mod_error.as_deref()
     }
 }
 
@@ -270,23 +307,26 @@ mod problematic_mod_diagnostics_tests {
     #[test]
     fn multiple_mod_errors_keep_distinct_sources_and_clear_individually() {
         let mut status = StatusUiState::default();
-        let first = ProblematicModKey::Source(ModSpecification::new("C:/a/broken.zip".into()));
-        let second = ProblematicModKey::Source(ModSpecification::new("C:/b/broken.zip".into()));
-        status.append_problematic_error(first.clone(), "one".into());
-        status.append_problematic_error(second.clone(), "two".into());
-        status.append_problematic_error(ProblematicModKey::Modio(42), "three".into());
+        let a = ModSpecification::new("C:/a/broken.zip".into());
+        let b = ModSpecification::new("C:/b/broken.zip".into());
+        let first = ProblematicModKey::Source(a);
+        let second = ProblematicModKey::Source(b.clone());
+        status.append_problematic_error(first.clone(), "one".into(), ModErrorKind::MissingPak);
+        status.append_problematic_error(second.clone(), "two".into(), ModErrorKind::MissingPak);
+        status.record_problematic_mod(Some(42), "three".into());
+        status.record_problematic_mod(None, "unrelated".into());
         assert_eq!(status.problematic_errors().count(), 3);
-        let ProblematicModKey::Source(spec) = &second else {
-            unreachable!()
-        };
         let mut messages = Vec::new();
-        status.append_matching_mod_errors(spec, None, &mut messages);
+        status.append_matching_mod_errors(&b, None, &mut messages);
         assert_eq!(messages, vec!["two".to_owned()]);
         status.remove_problematic_key(&first);
         assert_eq!(status.problematic_errors().count(), 2);
-        assert_eq!(status.problematic_mod_key(), Some(second));
-        status.record_problematic_mod(None, String::new());
-        assert_eq!(status.problematic_errors().count(), 0);
+        status.clear_validated_mod_errors(&[second]);
+        assert_eq!(status.problematic_errors().count(), 1);
+        assert_eq!(
+            status.problematic_errors().next().unwrap().0,
+            ProblematicModKey::Modio(42)
+        );
     }
 
     #[test]
@@ -294,45 +334,37 @@ mod problematic_mod_diagnostics_tests {
         let mut status = StatusUiState::default();
         let local = ModSpecification::new("C:/mods/broken.zip".into());
         let other = ModSpecification::new("D:/mods/broken.zip".into());
-        status.record_problematic_source(None, Some(local.clone()), "no pak".into());
-        let key = status.problematic_mod_key().unwrap();
+        let key = ProblematicModKey::Source(local.clone());
+        status.append_problematic_error(key.clone(), "no pak".into(), ModErrorKind::MissingPak);
         assert!(key.matches(&local, None));
         assert!(!key.matches(&other, None));
-        assert_eq!(status.problematic_mod_message(), Some("no pak"));
-        status.record_problematic_mod(None, String::new());
-        assert!(status.problematic_mod_key().is_none());
-        assert!(status.problematic_mod_message().is_none());
-        status.record_problematic_source(Some(42), Some(local.clone()), "mod.io error".into());
-        assert!(
-            status
-                .problematic_mod_key()
-                .unwrap()
-                .matches(&other, Some(42))
-        );
-        assert!(!status.problematic_mod_key().unwrap().matches(&local, None));
+        status.remove_problematic_key(&key);
+        assert_eq!(status.problematic_errors().count(), 0);
+    }
+
+    #[test]
+    fn mod_error_archive_version_is_not_mod_wide() {
+        let first = ModSpecification::new("https://mod.io/g/drg/m/example#42/100".into());
+        let second = ModSpecification::new("https://mod.io/g/drg/m/example#42/101".into());
+        let key = ProblematicModKey::ModioArchive(42, 100);
+        assert!(key.matches(&first, None));
+        assert!(!key.matches(&second, None));
+        assert!(ProblematicModKey::Modio(42).matches(&second, None));
     }
 
     #[test]
     fn error_details_follow_the_mod_badge_not_the_status_bar() {
         let mut status = StatusUiState::default();
-        assert_eq!(status.problematic_mod_message(), None);
-        status.record_problematic_mod(Some(6588703), "This mod requires UE4SS".into());
-        assert_eq!(status.problematic_mod_id, Some(6588703));
-        assert_eq!(
-            status.problematic_mod_message(),
-            Some("This mod requires UE4SS")
-        );
+        status.record_problematic_mod(Some(42), "old error".into());
         status.last_action = Some(LastAction::success("Copied URL".into()));
+        status.record_problematic_mod(None, "unrelated error".into());
+        assert_eq!(status.problematic_errors().next().unwrap().1, "old error");
+        status.record_problematic_mod(Some(42), "updated error".into());
+        assert_eq!(status.problematic_errors().count(), 1);
         assert_eq!(
-            status.problematic_mod_message(),
-            Some("This mod requires UE4SS")
+            status.problematic_errors().next().unwrap().1,
+            "updated error"
         );
-        status.problematic_mod_id = None;
-        assert_eq!(status.problematic_mod_message(), None);
-        status.record_problematic_mod(Some(42), "Another error".into());
-        assert_eq!(status.problematic_mod_message(), Some("Another error"));
-        status.record_problematic_mod(None, "Unattributed error".into());
-        assert_eq!(status.problematic_mod_message(), None);
     }
 }
 
@@ -423,6 +455,396 @@ mod tests {
         let status = StatusUiState::default();
         assert!(status.last_action.is_none());
         assert!(status.status_locations.is_empty());
-        assert!(status.problematic_mod_id.is_none());
+        assert_eq!(status.problematic_errors().count(), 0);
+    }
+}
+
+/// File metadata observed before and after the failed archive validation.
+/// This deliberately does not hash every installed PAK again on the UI thread.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ArchiveErrorStamp {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl ArchiveErrorStamp {
+    fn read(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(in crate::gui) struct ArchiveErrorEvidence {
+    path: PathBuf,
+    source: ModSpecification,
+    stamp: ArchiveErrorStamp,
+}
+
+impl ArchiveErrorEvidence {
+    pub(in crate::gui) fn capture(info: &ModInfo, path: &std::path::Path) -> Option<Self> {
+        let path = std::path::absolute(path).ok()?;
+        let stamp = ArchiveErrorStamp::read(&path)?;
+        Some(Self {
+            path,
+            source: info.spec.clone(),
+            stamp,
+        })
+    }
+
+    fn is_current(&self) -> bool {
+        ArchiveErrorStamp::read(&self.path).as_ref() == Some(&self.stamp)
+    }
+}
+
+pub(in crate::gui) type ArchiveEvidenceList = Vec<(ProblematicModKey, ArchiveErrorEvidence)>;
+
+/// The integration worker reports evidence only for attributable, stable archive failures.
+pub(in crate::gui) fn confirmed_archive_evidence(
+    error: &crate::integrate::IntegrationError,
+    candidates: ArchiveEvidenceList,
+) -> ArchiveEvidenceList {
+    use crate::integrate::IntegrationError;
+    fn matches_error(key: &ProblematicModKey, error: &IntegrationError) -> bool {
+        if let IntegrationError::ArchiveErrors { errors } = error {
+            return errors.iter().any(|error| matches_error(key, error));
+        }
+        ModErrorKind::from_integration(error).is_persistable()
+            && error
+                .mod_info()
+                .is_some_and(|info| ProblematicModKey::archive(info) == *key)
+    }
+    candidates
+        .into_iter()
+        .filter(|(key, evidence)| matches_error(key, error) && evidence.is_current())
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SavedArchiveError {
+    key: ProblematicModKey,
+    kind: ModErrorKind,
+    message: String,
+    evidence: ArchiveErrorEvidence,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedArchiveErrors {
+    schema: u32,
+    errors: Vec<SavedArchiveError>,
+}
+
+const ARCHIVE_ERROR_SCHEMA: u32 = 1;
+const ARCHIVE_ERROR_FILE: &str = "mod_errors.json";
+const ARCHIVE_ERROR_RECHECK: std::time::Duration = std::time::Duration::from_secs(3);
+
+impl ModErrorKind {
+    fn is_persistable(self) -> bool {
+        matches!(self, Self::UnsupportedUe4ss | Self::MissingPak | Self::Pak)
+    }
+}
+
+impl StatusUiState {
+    /// Archive evidence is captured in the installation worker, not guessed from a URL.
+    pub(in crate::gui) fn attach_archive_evidence(&mut self, evidence: ArchiveEvidenceList) {
+        for (key, evidence) in evidence {
+            if let Some((_, error)) = self
+                .mod_errors
+                .iter_mut()
+                .find(|(existing, _)| *existing == key)
+                && error.kind.is_persistable()
+            {
+                error.evidence = Some(evidence);
+            }
+        }
+    }
+
+    /// Do not discard an archived error just because Latest has not been resolved yet.
+    pub(in crate::gui) fn unresolved_archive_reference(
+        &self,
+        key: &ProblematicModKey,
+        spec: &ModSpecification,
+    ) -> bool {
+        matches!(key, ProblematicModKey::ModioArchive(..))
+            && crate::providers::modio::pinned_file(&spec.url).is_none()
+            && self.mod_errors.iter().any(|(existing, error)| {
+                existing == key
+                    && error
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|evidence| spec.matches_identity(&evidence.source))
+            })
+    }
+
+    pub(in crate::gui) fn load_archive_errors(directory: &std::path::Path) -> Self {
+        let mut status = Self::default();
+        let path = directory.join(ARCHIVE_ERROR_FILE);
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return status,
+            Err(error) => {
+                tracing::warn!(%error, "Could not open saved mod errors");
+                return status;
+            }
+        };
+        let saved: SavedArchiveErrors = match serde_json::from_reader(std::io::BufReader::new(file))
+        {
+            Ok(saved) => saved,
+            Err(error) => {
+                tracing::warn!(%error, "Could not read saved mod errors");
+                return status;
+            }
+        };
+        if saved.schema != ARCHIVE_ERROR_SCHEMA {
+            return status;
+        }
+        status.saved_archive_errors = saved.errors;
+        for item in status.saved_archive_errors.clone() {
+            if item.kind.is_persistable()
+                && !matches!(&item.key, ProblematicModKey::Modio(_))
+                && item.evidence.is_current()
+            {
+                status.append_problematic_error(item.key.clone(), item.message, item.kind);
+                status.attach_archive_evidence(vec![(item.key, item.evidence)]);
+            }
+        }
+        status
+    }
+
+    fn archive_error_snapshot(&self) -> Vec<SavedArchiveError> {
+        self.mod_errors
+            .iter()
+            .filter_map(|(key, error)| {
+                if !error.kind.is_persistable() {
+                    return None;
+                }
+                Some(SavedArchiveError {
+                    key: key.clone(),
+                    kind: error.kind,
+                    message: error.message.clone(),
+                    evidence: error.evidence.clone()?,
+                })
+            })
+            .collect()
+    }
+
+    /// Write only changed snapshots; a failed write leaves the previous complete file intact.
+    fn save_archive_errors(&mut self, directory: &std::path::Path) {
+        let snapshot = self.archive_error_snapshot();
+        if snapshot == self.saved_archive_errors {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last_archive_save
+            .is_some_and(|last| now.duration_since(last) < std::time::Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_archive_save = Some(now);
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            std::fs::create_dir_all(directory)?;
+            let mut temp = tempfile::NamedTempFile::new_in(directory)?;
+            serde_json::to_writer(
+                temp.as_file_mut(),
+                &SavedArchiveErrors {
+                    schema: ARCHIVE_ERROR_SCHEMA,
+                    errors: snapshot.clone(),
+                },
+            )?;
+            temp.as_file().sync_all()?;
+            temp.persist(directory.join(ARCHIVE_ERROR_FILE))
+                .map_err(|error| error.error)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.saved_archive_errors = snapshot;
+                self.last_archive_save = None;
+            }
+            Err(error) => tracing::warn!(%error, "Could not save mod errors"),
+        }
+    }
+
+    /// Ignore stale worker results if a newer error replaced the evidence while checking.
+    fn invalidate_changed_archive_errors(
+        &mut self,
+        changed: &[(ProblematicModKey, ArchiveErrorEvidence)],
+    ) {
+        self.mod_errors.retain(|(key, error)| {
+            !changed.iter().any(|(old_key, old_evidence)| {
+                old_key == key && error.evidence.as_ref() == Some(old_evidence)
+            })
+        });
+    }
+
+    pub(in crate::gui) fn maintain_archive_errors(
+        &mut self,
+        directory: &std::path::Path,
+        ctx: &egui::Context,
+    ) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(receiver) = &self.archive_error_check {
+            match receiver.try_recv() {
+                Ok(changed) => {
+                    self.archive_error_check = None;
+                    self.invalidate_changed_archive_errors(&changed);
+                }
+                Err(TryRecvError::Disconnected) => self.archive_error_check = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let now = Instant::now();
+        let has_evidence = self
+            .mod_errors
+            .iter()
+            .any(|(_, error)| error.evidence.is_some());
+        if has_evidence
+            && self.archive_error_check.is_none()
+            && self
+                .last_archive_check
+                .is_none_or(|last| now.duration_since(last) >= ARCHIVE_ERROR_RECHECK)
+        {
+            self.last_archive_check = Some(now);
+            let candidates: ArchiveEvidenceList = self
+                .mod_errors
+                .iter()
+                .filter_map(|(key, error)| Some((key.clone(), error.evidence.clone()?)))
+                .collect();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            match std::thread::Builder::new()
+                .name("mod-error-recheck".into())
+                .spawn(move || {
+                    let changed = candidates
+                        .into_iter()
+                        .filter(|(_, evidence)| !evidence.is_current())
+                        .collect();
+                    let _ = sender.send(changed);
+                    ctx.request_repaint();
+                }) {
+                Ok(_) => self.archive_error_check = Some(receiver),
+                Err(error) => tracing::warn!(%error, "Could not start mod error recheck"),
+            }
+        }
+        self.save_archive_errors(directory);
+        if has_evidence || self.archive_error_check.is_some() {
+            ctx.request_repaint_after(ARCHIVE_ERROR_RECHECK);
+        }
+        if self.archive_error_snapshot() != self.saved_archive_errors {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod persistent_mod_error_tests {
+    use super::*;
+
+    fn evidence(path: &std::path::Path) -> ArchiveErrorEvidence {
+        ArchiveErrorEvidence {
+            path: path.to_owned(),
+            source: ModSpecification::new(path.to_string_lossy().into_owned()),
+            stamp: ArchiveErrorStamp::read(path).unwrap(),
+        }
+    }
+
+    #[test]
+    fn persistent_mod_errors_round_trip_and_changed_archive_is_not_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.zip");
+        std::fs::write(&path, b"broken").unwrap();
+        let proof = evidence(&path);
+        let key = ProblematicModKey::Source(proof.source.clone());
+        let mut status = StatusUiState::default();
+        status.append_problematic_error(
+            key.clone(),
+            "missing pak".into(),
+            ModErrorKind::MissingPak,
+        );
+        status.attach_archive_evidence(vec![(key, proof)]);
+        status.record_problematic_mod(Some(42), "temporary network error".into());
+        status.save_archive_errors(dir.path());
+        let restored = StatusUiState::load_archive_errors(dir.path());
+        assert_eq!(restored.problematic_errors().count(), 1);
+        assert_eq!(
+            restored.problematic_errors().next().unwrap().1,
+            "missing pak"
+        );
+        std::fs::write(&path, b"replacement archive with a different length").unwrap();
+        assert_eq!(
+            StatusUiState::load_archive_errors(dir.path())
+                .problematic_errors()
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn persistent_mod_errors_ignore_stale_worker_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.zip");
+        std::fs::write(&path, b"old").unwrap();
+        let old = evidence(&path);
+        let key = ProblematicModKey::Source(old.source.clone());
+        let mut status = StatusUiState::default();
+        status.append_problematic_error(key.clone(), "old".into(), ModErrorKind::MissingPak);
+        status.attach_archive_evidence(vec![(key.clone(), old.clone())]);
+        std::fs::write(&path, b"new broken archive").unwrap();
+        assert!(!old.is_current());
+        let new = evidence(&path);
+        status.append_problematic_error(key.clone(), "new".into(), ModErrorKind::Pak);
+        status.attach_archive_evidence(vec![(key.clone(), new.clone())]);
+        status.invalidate_changed_archive_errors(&[(key.clone(), old)]);
+        assert_eq!(status.problematic_errors().next().unwrap().1, "new");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!new.is_current());
+        status.invalidate_changed_archive_errors(&[(key, new)]);
+        assert_eq!(status.problematic_errors().count(), 0);
+    }
+
+    #[test]
+    fn persistent_mod_errors_success_removes_only_validated_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.zip");
+        let second = dir.path().join("second.zip");
+        std::fs::write(&first, b"one").unwrap();
+        std::fs::write(&second, b"two").unwrap();
+        let mut status = StatusUiState::default();
+        let a = evidence(&first);
+        let b = evidence(&second);
+        let first_key = ProblematicModKey::Source(a.source.clone());
+        let second_key = ProblematicModKey::Source(b.source.clone());
+        status.append_problematic_error(
+            first_key.clone(),
+            "first".into(),
+            ModErrorKind::MissingPak,
+        );
+        status.append_problematic_error(second_key.clone(), "second".into(), ModErrorKind::Pak);
+        status.attach_archive_evidence(vec![(first_key.clone(), a), (second_key.clone(), b)]);
+        status.clear_validated_mod_errors(&[first_key]);
+        status.save_archive_errors(dir.path());
+        assert_eq!(
+            StatusUiState::load_archive_errors(dir.path())
+                .problematic_errors()
+                .next()
+                .unwrap()
+                .0,
+            second_key
+        );
     }
 }

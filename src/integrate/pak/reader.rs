@@ -47,7 +47,10 @@ impl PakSource {
             }
             // Inspect the entry name only; never load or execute Lua from a PAK archive.
             has_ue4ss_script |= is_ue4ss_script_entry(entry.name());
-            if path.extension() == Some(std::ffi::OsStr::new("pak")) {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+            {
                 let mut buf = Vec::with_capacity(entry.size() as usize);
                 entry.read_to_end(&mut buf)?;
                 return Ok(Self::Memory {
@@ -61,10 +64,7 @@ impl PakSource {
         if has_ue4ss_script {
             return Err(IntegrationError::UnsupportedUe4ss);
         }
-        GenericSnafu {
-            msg: "zip archive does not contain pak",
-        }
-        .fail()
+        Err(IntegrationError::ArchiveMissingPak)
     }
 
     // Remember the ZIP member actually chosen by integration. Arc keeps cloning cheap.
@@ -194,11 +194,17 @@ mod selected_member_tests {
     }
 
     #[test]
-    fn unrelated_non_pak_zip_retains_generic_error() {
+    fn uppercase_pak_member_is_supported() {
+        let temp = zip_fixture(&[("Example/MOD.PAK", b"pak payload")]);
+        let source = PakSource::open(fs_err::File::open(temp.path()).unwrap()).unwrap();
+        assert_eq!(source.selected_member(), Some("Example/MOD.PAK"));
+    }
+
+    #[test]
+    fn unrelated_non_pak_zip_reports_missing_pak() {
         let temp = zip_fixture(&[("README.txt", b"text"), ("other.lua", b"-- Lua")]);
         let result = PakSource::open(fs_err::File::open(temp.path()).unwrap());
-        assert!(matches!(result, Err(IntegrationError::GenericError { msg })
-            if msg == "zip archive does not contain pak"));
+        assert!(matches!(result, Err(IntegrationError::ArchiveMissingPak)));
     }
 
     #[test]

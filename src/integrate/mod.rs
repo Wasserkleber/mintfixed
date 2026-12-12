@@ -69,9 +69,15 @@ static INTEGRATION_DIR: include_dir::Dir<'_> =
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 pub enum IntegrationError {
-    // mintfixed-multiple-mod-errors-v1
-    #[snafu(display("{} mod archives failed validation", errors.len()))]
+    #[snafu(display("{} mod archives failed validation. See Diagnostics.", errors.len()))]
     ArchiveErrors { errors: Vec<IntegrationError> },
+    #[snafu(display("{} mod downloads failed", errors.len()))]
+    DownloadErrors { errors: Vec<IntegrationError> },
+    #[snafu(display("mod {:?}: download failed: {source}", mod_info.name))]
+    CtxtDownloadError {
+        source: Box<ProviderError>,
+        mod_info: Box<ModInfo>,
+    },
     #[snafu(display("unable to determine DRG installation at provided path {}", path.display()))]
     DrgInstallationNotFound { path: PathBuf },
     #[snafu(transparent)]
@@ -124,6 +130,8 @@ pub enum IntegrationError {
         "This mod requires UE4SS and does not contain a PAK file. UE4SS mods are not supported by mintfixed."
     ))]
     UnsupportedUe4ss,
+    #[snafu(display("ZIP archive does not contain a PAK file"))]
+    ArchiveMissingPak,
     #[snafu(display("integration error: {msg}"))]
     GenericError { msg: String },
     #[snafu(transparent)]
@@ -137,12 +145,12 @@ pub enum IntegrationError {
 }
 
 impl IntegrationError {
-    // mintfixed-source-aware-mod-errors-v1
     pub(crate) fn mod_info(&self) -> Option<&ModInfo> {
         match self {
             Self::CtxtIoError { mod_info, .. }
             | Self::CtxtRepakError { mod_info, .. }
             | Self::CtxtGenericError { mod_info, .. }
+            | Self::CtxtDownloadError { mod_info, .. }
             | Self::ModfileInvalidPrefix { mod_info, .. }
             | Self::ModfileInvalidAssetPath { mod_info, .. } => Some(mod_info.as_ref()),
             _ => None,
@@ -154,6 +162,7 @@ impl IntegrationError {
             IntegrationError::CtxtIoError { mod_info, .. }
             | IntegrationError::CtxtRepakError { mod_info, .. }
             | IntegrationError::CtxtGenericError { mod_info, .. }
+            | IntegrationError::CtxtDownloadError { mod_info, .. }
             | IntegrationError::ModfileInvalidPrefix { mod_info, .. }
             | IntegrationError::ModfileInvalidAssetPath { mod_info, .. } => mod_info.modio_id,
             IntegrationError::ProviderError { source } => source.opt_mod_id(),

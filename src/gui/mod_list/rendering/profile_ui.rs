@@ -263,6 +263,7 @@ impl App {
 
         struct Ctx {
             needs_save: bool,
+            open_mod_errors: bool,
             toggle_sorted_group: bool,
             show_target: Option<unavailable_mods::ResolvedTarget>,
             scroll_to_match: bool,
@@ -273,6 +274,7 @@ impl App {
         }
         let mut ctx = Ctx {
             needs_save: false,
+            open_mod_errors: false,
             toggle_sorted_group: false,
             show_target: self
                 .status_state
@@ -310,32 +312,18 @@ impl App {
             // Share the exact error conditions between individual rows and group headers.
             macro_rules! collect_mod_row_errors {
                 ($app:ident, $mc:ident, $info:ident) => {{
-                    let mut mod_row_errors: Vec<String> = Vec::new();
-                    let unavailable = $app.state.store.is_modio_unavailable(&$mc.spec);
-                    let problematic = $info
-                        .as_ref()
-                        .and_then(|$info| $info.modio_id)
-                        .is_some_and(|id| $app.status_state.problematic_mod_id == Some(id));
-
-                    // Display one error icon even when both conditions apply. Keep the distinction
-                    // in the tooltip and leave duplicate/dependency warnings unchanged.
+                    let mut errors = Vec::new();
                     if let Some(rule) = mint_lib::mod_replacements::removal_for(&$mc.spec) {
-                        mod_row_errors.push(format!(
-                            "{} will be skipped during installation. {}",
-                            rule.original_name, rule.description
-                        ));
-                    } else if unavailable || problematic {
-                        let error = $app.status_state.problematic_mod_message()
-                            .unwrap_or("This mod was flagged as problematic.");
-                        let message = match (unavailable, problematic) {
-                            (true, true) => format!("Unavailable on mod.io (cached data and files preserved).\n{error}"),
-                            (true, false) => "Unavailable on mod.io. Cached metadata and downloaded mod files were preserved; other mod updates can continue.".to_owned(),
-                            (false, true) => error.to_owned(),
-                            (false, false) => unreachable!(),
-                        };
-                        mod_row_errors.push(message);
+                        errors.push(format!("{} will be skipped during installation. {}", rule.original_name, rule.description));
                     }
-                    mod_row_errors
+                    if $app.state.store.is_modio_unavailable(&$mc.spec) {
+                        errors.push("Unavailable on mod.io. Cached metadata and downloaded mod files were preserved; other mod updates can continue.".to_owned());
+                    }
+                    if $app.diagnostics.missing_mod_file(&$mc.spec) {
+                        errors.push("Local mod file is missing. Relocate or replace the file.".to_owned());
+                    }
+                    $app.status_state.append_matching_mod_errors(&$mc.spec, $info.as_ref(), &mut errors);
+                    errors
                 }};
             }
             let row_has_error = std::cell::Cell::new(false);
@@ -695,8 +683,6 @@ impl App {
 
         if let Some(add_deps) = ctx.add_deps {
             message::ResolveMods::send(self, ui.ctx(), add_deps, true);
-            self.status_state
-                .record_problematic_mod(None, String::new());
         }
 
         self.search.scroll_to_match = ctx.scroll_to_match;
@@ -734,6 +720,9 @@ impl App {
         // finished, so shared-group mutation never invalidates live indices.
         if let Some(pending) = immediate_group_removal {
             self.remove_shared_group_mod(pending, ui.ctx());
+        }
+        if ctx.open_mod_errors {
+            self.open_mod_error_diagnostics(ui.ctx());
         }
         ctx.file_group
     }

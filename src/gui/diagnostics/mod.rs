@@ -78,7 +78,7 @@ impl App {
             || self.bitfix_menu.pending_conflict.is_some()
     }
 
-    fn prepare_diagnostics_lint(&mut self) {
+    pub(in crate::gui) fn prepare_diagnostics_lint(&mut self) {
         let profile_id = self
             .state
             .mod_data
@@ -86,6 +86,15 @@ impl App {
             .get(&self.state.mod_data.active_profile)
             .map(|profile| profile.id.clone());
         if self.diagnostics.lint_profile_id != profile_id {
+            if let Some(request) = self.lint_state.lint_rid.take() {
+                request.handle.abort();
+            }
+            self.lint_state.lint_report = None;
+            self.lint_state.lint_run = None;
+            self.lint_state.lint_report_path = None;
+            self.lint_state.lint_report_error = None;
+            self.lint_state.lint_report_window = None;
+            self.lint_state.lints_toggle_window = None;
             let mods = self.enabled_lint_specs();
             self.lint_state.lint_selected_mods = mods.iter().cloned().collect();
             self.lint_state.lint_focus = mods.first().cloned();
