@@ -8,6 +8,7 @@ use mod_list::mod_tags;
 mod bitfix;
 mod diagnostics;
 use bitfix::bitfix_menu;
+mod native_mods;
 mod profiles;
 mod settings;
 use crate::packages::profile as profile_package;
@@ -277,6 +278,7 @@ pub struct App {
     crash_history: crash_history::CrashHistory,
     installation_history: installation_history::HistoryWindow,
     bitfix_menu: bitfix_menu::BitfixMenu,
+    native_mods: native_mods::NativeModsUi,
     args: Option<Vec<String>>,
     tx: Sender<message::Message>,
     rx: Receiver<message::Message>,
@@ -432,6 +434,10 @@ impl App {
         let (tx, rx) = mpsc::channel(10);
         let state = State::init_for_gui(dirs)?;
         let update_preferences = dialogs::update::UpdatePreferences::load(&state);
+        // An install's last step checks the DLLs it publishes against this live trust.
+        crate::native_mods::with_live_trust(|live| {
+            *live = Some(state.config.native_mods_trusted.clone())
+        });
         let consolidation = settings::consolidation::startup_recovery(&state, &cc.egui_ctx);
         let recent_crash = crash_notice::find_recent_unseen(&state);
         #[cfg(all(feature = "hook", target_os = "windows"))]
@@ -457,6 +463,7 @@ impl App {
             crash_history: crash_history::CrashHistory::default(),
             installation_history: Default::default(),
             bitfix_menu: bitfix_menu::BitfixMenu::default(),
+            native_mods: Default::default(),
             args,
             tx,
             rx,

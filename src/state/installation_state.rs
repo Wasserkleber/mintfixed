@@ -114,6 +114,9 @@ pub(crate) struct Fingerprint {
     game_file: FileStamp,
     bundled_crash_reporter: bool,
     bitfix_enabled: bool,
+    /// Native DLL trust: a granted or revoked trust changes what an install would do.
+    #[serde(default)]
+    native_mods_trusted: std::collections::BTreeMap<String, String>,
     entries: Vec<Entry>,
 }
 
@@ -162,6 +165,7 @@ impl Fingerprint {
             game_file: FileStamp::read(game_pak)?,
             bundled_crash_reporter: config.bundled_crash_reporter,
             bitfix_enabled: config.bitfix_enabled,
+            native_mods_trusted: config.native_mods_trusted.clone(),
             entries,
         })
     }
@@ -234,6 +238,13 @@ fn components(
             add(crate::crash_reporter::installation_marker(&bin), true)?;
             add(reporter.join("crash_context.json"), true)?;
         }
+    }
+    // The native mod manifest and every DLL it lists: a revoke that removed one shows here.
+    for (index, path) in crate::native_mods::installed_files(&bin)
+        .into_iter()
+        .enumerate()
+    {
+        add(path, index > 0)?;
     }
     if desired.bitfix_enabled {
         let dir = bin.join("bitfix");
@@ -318,6 +329,9 @@ impl Record {
             || (old_mods == new_mods && before.entries != desired.entries)
         {
             reasons.push("Bitfix changed".into());
+        }
+        if before.native_mods_trusted != desired.native_mods_trusted {
+            reasons.push("Native mod trust changed".into());
         }
         if old_mods != new_mods {
             let mut old = old_mods
@@ -737,6 +751,7 @@ mod tests {
             },
             bundled_crash_reporter: true,
             bitfix_enabled: false,
+            native_mods_trusted: Default::default(),
             entries: vec![
                 Entry {
                     specification: "first".into(),

@@ -42,6 +42,13 @@ impl GroupDestination {
 /// Validate exactly the PAK that integration will read, but keep the original
 /// archive path as the local mod specification.
 fn local_mod_spec(path: PathBuf) -> Result<ModSpecification, String> {
+    // A native DLL is not a pak: it is added, reviewed and trusted on its own tab.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+    {
+        return Err(crate::gui::native_mods::REDIRECT_HINT.into());
+    }
     let ext = path.extension();
     let is_pak = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("pak"));
     let is_zip = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
@@ -234,6 +241,25 @@ mod group_file_drop_tests {
             let spec = local_mod_spec(path.clone()).unwrap();
             assert_eq!(spec.url.as_str(), path.to_str().unwrap());
         }
+    }
+
+    #[test]
+    fn dlls_are_routed_to_the_native_mods_tab() {
+        let dll = PathBuf::from(r"C:\mods\Mod.DLL");
+        assert_eq!(
+            local_mod_spec(dll.clone()).unwrap_err(),
+            crate::gui::native_mods::REDIRECT_HINT
+        );
+        let spec = |s: &str| ModSpecification::new(s.into());
+        assert!(crate::gui::native_mods::not_in_mods_list(&spec(
+            r"C:\mods\Mod.DLL"
+        )));
+        assert!(crate::gui::native_mods::not_in_mods_list(&spec(
+            "C:/fix.lua"
+        )));
+        assert!(!crate::gui::native_mods::not_in_mods_list(&spec(
+            "C:/mod.pak"
+        )));
     }
 
     #[test]

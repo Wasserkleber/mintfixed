@@ -316,6 +316,12 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                         ("FSD.log", logs.join("FSD.log")),
                         ("mint_hook.log", bin.join("mint_hook.log")),
                         ("bitfix.txt", bin.join("bitfix.txt")),
+                        // Not mint_installed.txt: it holds the user's source paths.
+                        (
+                            "mint_load_status.txt",
+                            crate::native_mods::storage_dir(data_dir, installation)
+                                .join(mint_lib::native_manifest::STATUS),
+                        ),
                     ]
                     .into_iter()
                     .enumerate()

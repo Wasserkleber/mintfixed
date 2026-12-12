@@ -145,7 +145,19 @@ pub(super) fn activate_at(dirs: &mut Dirs, anchor: &Path) -> io::Result<()> {
             return Ok(());
         }
     } else if let Some(pending) = location.pending.clone() {
-        match prepare_transaction(&anchor, &paths, &ids, &default, pending) {
+        // Native mod storage lives in the data folder, and the game folders point into it. Take
+        // those pointers away before anything moves, so no game loads DLLs from a folder that is
+        // moving or left behind; if that fails, nothing moves. The next Install points them at the
+        // new location.
+        let prepared = crate::native_mods::withdraw_all(&paths[2])
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("could not withdraw native mod authorization before moving: {e}"),
+                )
+            })
+            .and_then(|()| prepare_transaction(&anchor, &paths, &ids, &default, pending));
+        match prepared {
             Ok(transaction) => {
                 location.transaction = Some(transaction.clone());
                 save(&anchor, &location)?;

@@ -163,6 +163,10 @@ pub struct Config {
     /// Keep a bounded, local history of changes between verified installations.
     #[serde(default = "default_true")]
     pub installation_history_enabled: bool,
+    /// Native (DLL) mods the user explicitly trusted: profile path -> SHA-256 of the file they
+    /// reviewed. A changed file is untrusted again.
+    #[serde(default)]
+    pub native_mods_trusted: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -247,6 +251,7 @@ impl Default for Config!["0.0.0"] {
             strict_cache_update: false,
             archive_unused_on_update: false,
             installation_history_enabled: true,
+            native_mods_trusted: Default::default(),
         }
     }
 }
@@ -256,6 +261,9 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
         MetaConfig {
             bundled_crash_reporter: value.bundled_crash_reporter,
             bitfix_enabled: value.bitfix_enabled,
+            native_mods_trusted: value.native_mods_trusted.clone(),
+            native_mods_approved: None,
+            native_data_dir: None,
         }
     }
 }

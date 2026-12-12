@@ -32,6 +32,13 @@ impl ResolveMods {
             ));
             return;
         }
+        // Native DLLs have their own tab, with their own review.
+        if specs.iter().any(crate::native_mods::is_native_spec) {
+            app.status_state.last_action = Some(LastAction::failure(
+                crate::gui::native_mods::REDIRECT_HINT.into(),
+            ));
+            return;
+        }
         let has_removal = specs
             .iter()
             .any(|spec| mint_lib::mod_replacements::removal_for(spec).is_some());
@@ -58,6 +65,20 @@ impl ResolveMods {
             return;
         }
         Self::send_inner(app, ctx, specs, is_dependency, false);
+    }
+    /// From the Native Mods tab: DLLs only, added to the active profile like any local mod.
+    pub(in crate::gui) fn send_native(
+        app: &mut App,
+        ctx: &egui::Context,
+        specs: Vec<ModSpecification>,
+    ) {
+        if specs.is_empty() || !specs.iter().all(crate::native_mods::is_native_spec) {
+            app.status_state.last_action = Some(LastAction::failure(
+                "The Native Mods tab only accepts .dll files.".into(),
+            ));
+            return;
+        }
+        Self::send_inner(app, ctx, specs, false, false);
     }
     fn exclude_broken_mods(
         app: &mut App,

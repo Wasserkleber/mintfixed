@@ -247,6 +247,25 @@ impl App {
         mods: Vec<crate::state::InstallEntry>,
         fsd_pak: PathBuf,
     ) {
+        // Every install with a trusted native (DLL) mod waits for the confirmation first.
+        if let Some(approved) = self.native_mods_allow_install(&mods, &fsd_pak) {
+            self.start_integrate_job_confirmed(ctx, mods, fsd_pak, approved);
+        }
+    }
+
+    /// `start_integrate_job` after the native mod confirmation (if any) was answered.
+    /// `approved_native` is the exact native DLL set (path -> SHA-256) the user approved; the
+    /// worker installs it or nothing.
+    pub(in crate::gui) fn start_integrate_job_confirmed(
+        &mut self,
+        ctx: &egui::Context,
+        mods: Vec<crate::state::InstallEntry>,
+        fsd_pak: PathBuf,
+        approved_native: std::collections::BTreeMap<String, String>,
+    ) {
+        let mut config: mint_lib::mod_info::MetaConfig = self.state.config.deref().into();
+        config.native_mods_approved = Some(approved_native);
+        config.native_data_dir = Some(self.state.dirs.data_dir.clone());
         self.install_state
             .installation_tracker
             .invalidate(&self.state);
@@ -262,7 +281,7 @@ impl App {
             self.state.store.clone(),
             mods,
             fsd_pak,
-            self.state.config.deref().into(),
+            config,
             self.tx.clone(),
             ctx.clone(),
             gate,

@@ -1,5 +1,6 @@
 mod crash_reporter;
 mod hooks;
+mod native_mods;
 mod runtime_context;
 mod ue;
 

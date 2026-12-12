@@ -11,7 +11,7 @@ fn flat_sort_rows(
     for (profile_index, item) in profile.mods.iter().enumerate() {
         match item {
             ModOrGroup::Individual(mc) => {
-                if !bitfix_menu::is_lua_spec(&mc.spec) {
+                if !crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                     rows.push((profile_index, None, mc.clone()));
                 }
             }
@@ -23,7 +23,7 @@ fn flat_sort_rows(
             } => {
                 if let Some(group) = groups.get(group_name) {
                     for (member_index, mc) in group.mods.iter().enumerate() {
-                        if !bitfix_menu::is_lua_spec(&mc.spec) {
+                        if !crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                             let mut key = mc.clone();
                             key.enabled = *enabled && member_overrides.enabled(mc);
                             rows.push((profile_index, Some(member_index), key));
@@ -416,7 +416,7 @@ impl App {
                         current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
                     previous_group_row_tint = current_group_row_tint;
 
-                    if matches!(&*item, ModOrGroup::Individual(mc) if bitfix_menu::is_lua_spec(&mc.spec))
+                    if matches!(&*item, ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
                     {
                         continue;
                     }

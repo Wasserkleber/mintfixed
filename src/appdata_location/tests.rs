@@ -790,3 +790,61 @@ fn dual_config_and_cache_relocation_round_trip_preserves_mirrors_and_backups() {
         );
     }
 }
+
+/// A game folder pointing into `data_dir`'s native mod storage, as an install leaves it.
+fn native_pointer(root: &Path, data_dir: &Path) -> (PathBuf, PathBuf) {
+    use mint_lib::native_manifest as m;
+    let id = "0123456789abcdef";
+    let storage = data_dir.join(m::DIR).join(id);
+    let bin = root.join("game/FSD/Binaries/Win64");
+    fs::create_dir_all(&storage).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(storage.join("game.txt"), format!("{}\n", bin.display())).unwrap();
+    fs::write(storage.join(m::MANIFEST), m::render(&[])).unwrap();
+    let pointer = m::Bootstrap {
+        install_id: id.into(),
+        storage: storage.display().to_string(),
+    };
+    fs::write(bin.join(m::BOOTSTRAP), m::render_bootstrap(&pointer)).unwrap();
+    (bin.join(m::BOOTSTRAP), storage)
+}
+
+#[test]
+fn a_move_withdraws_native_mod_authorization_first() {
+    let (root, mut dirs, anchor, target) = setup();
+    activate_at(&mut dirs, &anchor).unwrap();
+    populate(&dirs);
+    let (pointer, _) = native_pointer(root.path(), &dirs.data_dir);
+    schedule_at(&anchor, &dirs, Destination::Custom(target.clone())).unwrap();
+    let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+    activate_at(&mut dirs, &anchor).unwrap();
+    assert_contents(&raw_paths(&dirs));
+    assert!(
+        !pointer.exists(),
+        "the game no longer points at the old folder"
+    );
+}
+
+#[test]
+fn a_move_does_not_start_while_native_mod_authorization_remains() {
+    let (root, mut dirs, anchor, target) = setup();
+    activate_at(&mut dirs, &anchor).unwrap();
+    populate(&dirs);
+    let defaults = raw_paths(&dirs);
+    let (_, storage) = native_pointer(root.path(), &dirs.data_dir);
+    // An allowlist that cannot be removed.
+    let allowlist = storage.join(mint_lib::native_manifest::MANIFEST);
+    fs::remove_file(&allowlist).unwrap();
+    fs::create_dir_all(allowlist.join("held")).unwrap();
+    schedule_at(&anchor, &dirs, Destination::Custom(target.clone())).unwrap();
+    let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+    activate_at(&mut dirs, &anchor).unwrap();
+    assert_eq!(raw_paths(&dirs), defaults, "nothing moved");
+    assert_contents(&defaults);
+    assert!(
+        load_at(&anchor)
+            .unwrap()
+            .last_error
+            .is_some_and(|e| e.contains("native mod"))
+    );
+}

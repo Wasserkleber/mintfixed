@@ -61,15 +61,32 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     // Read now: `config` is moved into the pak's meta further down.
     #[cfg(feature = "hook")]
     let bundled_crash_reporter = config.bundled_crash_reporter;
+    let native_data_dir = config.native_data_dir.clone();
     let (bitfix_patches, mods): (Vec<_>, Vec<_>) = mods
         .into_iter()
         .partition(|(info, _)| crate::bitfix::is_patch(info));
+    // Native (DLL) mods never enter the pak: only trusted ones are copied beside the exe.
+    let (native, mods): (Vec<_>, Vec<_>) = mods
+        .into_iter()
+        .partition(|(info, _)| crate::native_mods::is_native(info));
+    let native_count = native.len();
+    let native = crate::native_mods::filter_trusted(
+        &config.native_mods_trusted,
+        config.native_mods_approved.as_ref(),
+        native,
+        &mut report.skipped,
+    )?;
+    report.installed -= native_count - native.len();
     let Ok(installation) = DRGInstallation::from_pak_path(&path_pak) else {
         return Err(IntegrationError::DrgInstallationNotFound {
             path: path_pak.as_ref().to_path_buf(),
         });
     };
     let path_mod_pak = installation.paks_path().join("mods_P.pak");
+    // No native DLL may run until the new pak, its lobby meta and the DLL set agree:
+    // `finish_install` publishes the allowlist last. A failed or interrupted install from here on
+    // leaves native loading off.
+    crate::native_mods::disable(&installation)?;
 
     let mut fsd_pak_reader = BufReader::new(fs::File::open(path_pak.as_ref())?);
     let fsd_pak = repak::PakBuilder::new().reader(&mut fsd_pak_reader)?;
@@ -175,7 +192,17 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 
     // Keep the installed mods_P.pak when nothing that goes into it changed. Every mod file
     // is still hashed; a failure to hash only means the pak is rebuilt.
-    let meta = bundle_writer::meta_bytes(config, bitfix_active, &mods);
+    let native_files: Vec<crate::native_mods::NativeFile> = native
+        .iter()
+        .map(|m| (m.info.spec.url.clone(), m.path.clone(), m.sha256.clone()))
+        .collect();
+    // Native mods are listed (as Sandbox) so the lobby shows them and is tagged [MODDED].
+    let meta_mods: Vec<_> = mods
+        .iter()
+        .cloned()
+        .chain(native.into_iter().map(|m| (m.info, m.path)))
+        .collect();
+    let meta = bundle_writer::meta_bytes(config, bitfix_active, &meta_mods);
     let cache_root = cache_dir.filter(|root| metadata_cache::enabled(root));
     let fingerprint_started = std::time::Instant::now();
     let fingerprint_result = match unchanged::key(
@@ -244,6 +271,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 &mods,
                 &mintfixed_crash_vanilla_pak,
                 &path_mod_pak,
+                (&native_files, native_data_dir.as_deref()),
                 InstallAttribution {
                     prepared: None,
                     ownership: None,
@@ -584,6 +612,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             &mods,
             &mintfixed_crash_vanilla_pak,
             &path_mod_pak,
+            (&native_files, native_data_dir.as_deref()),
             InstallAttribution {
                 prepared: None,
                 ownership: None,
@@ -778,6 +807,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &mods,
         &mintfixed_crash_vanilla_pak,
         &path_mod_pak,
+        (&native_files, native_data_dir.as_deref()),
         InstallAttribution {
             prepared: Some(&crash_indexes),
             ownership: Some(&ownership),
@@ -794,12 +824,14 @@ struct InstallAttribution<'a> {
 }
 
 /// The steps after mods_P.pak is in place, whether it was just written or kept unchanged.
+#[allow(clippy::too_many_arguments)]
 fn finish_install(
     installation: &DRGInstallation,
     #[cfg(feature = "hook")] bundled_crash_reporter: bool,
     mods: &[(ModInfo, PathBuf)],
     mintfixed_crash_vanilla_pak: &Path,
     path_mod_pak: &Path,
+    (native_files, native_data_dir): (&[crate::native_mods::NativeFile], Option<&Path>),
     attribution: InstallAttribution<'_>,
     mut report: crate::installation::report::InstallReport,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
@@ -844,6 +876,7 @@ fn finish_install(
         mintfixed_crash_vanilla_pak,
         path_mod_pak,
         mods,
+        native_files,
         prepared,
     ) {
         tracing::warn!("Mintfixed crash context export skipped: {error}");
@@ -872,5 +905,8 @@ fn finish_install(
                 .push(format!("Package ownership: {error}"));
         }
     }
+    // Last: the pak (whose meta lists these DLLs) and the crash context are in place. Only now
+    // may the hook run them.
+    crate::native_mods::publish(installation, native_data_dir, native_files)?;
     Ok(report)
 }

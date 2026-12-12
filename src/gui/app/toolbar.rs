@@ -22,6 +22,8 @@ impl App {
                 self.frame_diagnostics_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::CrashReporter {
                 self.frame_crash_reporter_toolbar(ctx, pending_installation);
+            } else if self.main_tab == MainTab::NativeMods {
+                self.frame_native_mods_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::Help {
                 self.frame_help_toolbar(ctx);
             }
@@ -420,10 +422,11 @@ impl App {
                 .invalidate(&self.state);
             self.diagnostics.invalidate_conflict_report();
             debug!("uninstalling mods: pak_path = {}", pak_path.display());
-            self.status_state.last_action = Some(match uninstall(pak_path, mods) {
-                Ok(()) => LastAction::success("Successfully uninstalled mods".to_string()),
-                Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
-            });
+            self.status_state.last_action =
+                Some(match uninstall(pak_path, mods, &self.state.dirs.data_dir) {
+                    Ok(()) => LastAction::success("Successfully uninstalled mods".to_string()),
+                    Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
+                });
         }
     }
 

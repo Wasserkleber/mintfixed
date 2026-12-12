@@ -1,4 +1,4 @@
-//! Top-level navigation shared by all six pages.
+//! Top-level navigation shared by all pages.
 use crate::gui::App;
 use eframe::egui;
 
@@ -33,6 +33,7 @@ pub(in crate::gui) enum MainTab {
     Diagnostics,
     Bitfix,
     CrashReporter,
+    NativeMods,
     Help,
 }
 
@@ -202,7 +203,7 @@ fn navigation_header(
     enabled: bool,
     unread_crash: bool,
     updates: Option<&crate::gui::UpdateUiState>,
-) -> [egui::Rect; 6] {
+) -> [egui::Rect; 7] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
     let header_height = tab_height + f32::from(HEADER_MARGIN_TOP);
@@ -277,6 +278,14 @@ fn navigation_header(
                         "Crash Reporter",
                         egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
                     );
+                    let native_mods = draw_tab(
+                        ui,
+                        MainTab::NativeMods,
+                        "Native Mods",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/native_mods.svg"
+                        )),
+                    );
                     let help = draw_tab(
                         ui,
                         MainTab::Help,
@@ -285,11 +294,19 @@ fn navigation_header(
                             "../../../assets/icons/navigation_help.svg"
                         )),
                     );
-                    [mods, history, diagnostics, bitfix, crash_reporter, help]
+                    [
+                        mods,
+                        history,
+                        diagnostics,
+                        bitfix,
+                        crash_reporter,
+                        native_mods,
+                        help,
+                    ]
                 })
                 .inner;
             if let Some(updates) = updates {
-                crate::gui::dialogs::update::indicator(ui, updates, rects[5].right(), bounds);
+                crate::gui::dialogs::update::indicator(ui, updates, rects[6].right(), bounds);
             }
             if unread_crash {
                 // The existing right padding reserves room for a dot. Neither a
@@ -307,7 +324,8 @@ fn navigation_header(
                 MainTab::Diagnostics => 2,
                 MainTab::Bitfix => 3,
                 MainTab::CrashReporter => 4,
-                MainTab::Help => 5,
+                MainTab::NativeMods => 5,
+                MainTab::Help => 6,
             };
             let selected = rects[selected_index];
             let divider = egui::Stroke::new(
@@ -384,13 +402,13 @@ mod tests {
         active: &mut MainTab,
         enabled: bool,
         events: Vec<egui::Event>,
-    ) -> [egui::Rect; 6] {
+    ) -> [egui::Rect; 7] {
         let mut rects = None;
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(640.0, 480.0),
+                    egui::vec2(900.0, 500.0), // DEFAULT_WINDOW_SIZE: seven tabs
                 )),
                 events,
                 ..Default::default()
@@ -499,6 +517,7 @@ mod tests {
             MainTab::Diagnostics,
             MainTab::Bitfix,
             MainTab::CrashReporter,
+            MainTab::NativeMods,
             MainTab::Help,
         ] {
             assert!(!tab.shows_mods_toolbar());
@@ -510,8 +529,15 @@ mod tests {
         let ctx = test_context();
         let mut active = MainTab::default();
         assert_eq!(active, MainTab::Mods);
-        let [mods, history, diagnostics, bitfix, crash_reporter, help] =
-            draw(&ctx, &mut active, true, vec![]);
+        let [
+            mods,
+            history,
+            diagnostics,
+            bitfix,
+            crash_reporter,
+            native_mods,
+            help,
+        ] = draw(&ctx, &mut active, true, vec![]);
         click(&ctx, &mut active, true, history.center());
         assert_eq!(active, MainTab::History);
         click(&ctx, &mut active, true, diagnostics.center());
@@ -520,6 +546,10 @@ mod tests {
         assert_eq!(active, MainTab::Bitfix);
         click(&ctx, &mut active, true, crash_reporter.center());
         assert_eq!(active, MainTab::CrashReporter);
+        click(&ctx, &mut active, true, native_mods.center());
+        assert_eq!(active, MainTab::NativeMods);
+        // Native Mods sits immediately left of Help.
+        assert!((help.left() - native_mods.right() - TAB_GAP).abs() <= 0.5);
         click(&ctx, &mut active, true, help.center());
         assert_eq!(active, MainTab::Help);
         click(&ctx, &mut active, true, mods.center());
@@ -530,8 +560,15 @@ mod tests {
     fn navigation_is_disabled_during_consolidation() {
         let ctx = test_context();
         let mut active = MainTab::Mods;
-        let [_, history, diagnostics, bitfix, crash_reporter, help] =
-            draw(&ctx, &mut active, false, vec![]);
+        let [
+            _,
+            history,
+            diagnostics,
+            bitfix,
+            crash_reporter,
+            native_mods,
+            help,
+        ] = draw(&ctx, &mut active, false, vec![]);
         click(&ctx, &mut active, false, history.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, diagnostics.center());
@@ -539,6 +576,8 @@ mod tests {
         click(&ctx, &mut active, false, bitfix.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, crash_reporter.center());
+        assert_eq!(active, MainTab::Mods);
+        click(&ctx, &mut active, false, native_mods.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, help.center());
         assert_eq!(active, MainTab::Mods);
@@ -557,6 +596,7 @@ mod tests {
                 MainTab::Diagnostics,
                 MainTab::Bitfix,
                 MainTab::CrashReporter,
+                MainTab::NativeMods,
                 MainTab::Help,
                 MainTab::Mods,
             ] {
@@ -623,7 +663,7 @@ mod tests {
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(640.0, 480.0),
+                    egui::vec2(900.0, 500.0), // DEFAULT_WINDOW_SIZE: seven tabs
                 )),
                 ..Default::default()
             },

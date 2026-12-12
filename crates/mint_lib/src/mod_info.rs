@@ -201,7 +201,7 @@ pub struct Meta {
     #[serde(default)]
     pub bitfix: bool,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MetaConfig {
     /// Install and autolaunch the bundled BP-Crash-Reporter. Read by integrate only, so it is
     /// not serialized: the hook learns it from the `mintfixed-bpcrash/disabled` marker instead.
@@ -210,6 +210,19 @@ pub struct MetaConfig {
     /// Integration-only opt-in; the game hook does not need this setting.
     #[serde(skip)]
     pub bitfix_enabled: bool,
+    /// Integration-only: native (DLL) mods the user trusted, path -> SHA-256. The hook reads
+    /// the allowlist the game-folder pointer names instead.
+    #[serde(skip)]
+    pub native_mods_trusted: std::collections::BTreeMap<String, String>,
+    /// Integration-only: the exact native DLL set (path -> SHA-256) the user confirmed for this
+    /// install. The install refuses to run unless the DLLs it would install are exactly these.
+    /// `None` only where no confirmation step exists (the CLI): trust alone decides there.
+    #[serde(skip)]
+    pub native_mods_approved: Option<std::collections::BTreeMap<String, String>>,
+    /// Integration-only: Mintfixed's application data folder, where native mod storage lives.
+    /// `None` where there is none: then no native mod can be installed.
+    #[serde(skip)]
+    pub native_data_dir: Option<std::path::PathBuf>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MetaMod {
@@ -288,10 +301,7 @@ mod modded_tag_tests {
                     required: false,
                 })
                 .collect(),
-            config: MetaConfig {
-                bundled_crash_reporter: false,
-                bitfix_enabled: false,
-            },
+            config: MetaConfig::default(),
             bitfix,
         }
     }
