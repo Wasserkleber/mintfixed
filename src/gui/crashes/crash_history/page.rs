@@ -659,10 +659,6 @@ impl App {
                         .add_enabled(!busy && self.state.config.drg_pak_path.is_some(), button)
                         .on_hover_text(tooltip)
                         .clicked();
-                    if pending_installation && self.install_state.integrate_rid.is_none() {
-                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
-                        .on_hover_text(self.install_state.installation_tracker.tooltip());
-                    }
                     let uninstall_label = if self.state.config.bundled_crash_reporter {
                         "Uninstall mods and Crash Reporter"
                     } else {

@@ -41,10 +41,6 @@ impl App {
                     };
                     install = ui.add_enabled(!busy && self.state.config.drg_pak_path.is_some(), button)
                         .on_hover_text(tooltip).clicked();
-                    if pending && self.install_state.integrate_rid.is_none() {
-                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
-                            .on_hover_text(self.install_state.installation_tracker.tooltip());
-                    }
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
                     let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))

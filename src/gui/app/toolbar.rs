@@ -10,7 +10,6 @@ const BOTTOM_TOOLBAR_MARGIN: egui::Margin = egui::Margin {
     bottom: 1,
 };
 const BOTTOM_TOOLBAR_GAP: f32 = 4.0;
-const BOTTOM_TOOLBAR_WARNING_SIZE: f32 = 14.0;
 
 pub(in crate::gui) fn show_bottom_toolbar<R>(
     ctx: &egui::Context,
@@ -48,21 +47,6 @@ pub(in crate::gui) fn show_bottom_toolbar<R>(
             ],
             egui::Stroke::new(pixel, color),
         );
-    }
-    response
-}
-
-/// The hit target takes the row height; the actual 14-point glyph is
-/// centered within it independently of the adjacent text/icon buttons.
-pub(in crate::gui) fn bottom_toolbar_warning(ui: &mut Ui) -> egui::Response {
-    let size = BOTTOM_TOOLBAR_WARNING_SIZE;
-    let height = ui.spacing().interact_size.y.max(size);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, height), egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let image_rect = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size));
-        egui::Image::new(egui::include_image!("../../../assets/icons/warning.svg"))
-            .tint(ui.visuals().warn_fg_color)
-            .paint_at(ui, image_rect);
     }
     response
 }
@@ -153,12 +137,6 @@ impl App {
                                     "Install all enabled mods in the active profile"
                                 },
                             );
-                            // This toolbar is right-to-left, so the next widget sits
-                            // immediately to the left of Install mods.
-                            if pending_installation && self.install_state.integrate_rid.is_none() {
-                                crate::gui::app::toolbar::bottom_toolbar_warning(ui)
-                                .on_hover_text(installation_tooltip.as_str());
-                            }
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -547,8 +525,9 @@ mod bottom_toolbar_tests {
             "mintfixed_history_toolbar",
         ];
         for id in ids {
-            // Two frames also exercise the panel's remembered height.
-            for _ in 0..2 {
+            // Compare normal and pending styling while exercising remembered height.
+            let mut normal_rects = None;
+            for pending in [false, true] {
                 let _ = ctx.run(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -562,17 +541,25 @@ mod bottom_toolbar_tests {
                             ui.horizontal(|ui| {
                                 assert_eq!(ui.spacing().item_spacing.x, BOTTOM_TOOLBAR_GAP);
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    let install = ui.add(mint_text_button("Install mods")).rect;
-                                    let warning = bottom_toolbar_warning(ui).rect;
+                                    let button = if pending {
+                                        mint_text_button(
+                                            RichText::new("Install mods")
+                                                .color(ui.visuals().warn_fg_color),
+                                        )
+                                        .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                                    } else {
+                                        mint_text_button("Install mods")
+                                    };
+                                    let install = ui.add(button).rect;
                                     let refresh = ui.add(mint_text_button("Refresh")).rect;
-                                    (install, warning, refresh)
+                                    (install, refresh)
                                 })
                                 .inner
                             })
                             .inner
                         });
                         let panel = result.response.rect;
-                        let (install, warning, refresh) = result.inner;
+                        let (install, refresh) = result.inner;
                         let expected_height =
                             ctx.style().spacing.interact_size.y + BOTTOM_TOOLBAR_MARGIN.sum().y;
                         assert!(
@@ -584,20 +571,26 @@ mod bottom_toolbar_tests {
                             + (f32::from(BOTTOM_TOOLBAR_MARGIN.top)
                                 - f32::from(BOTTOM_TOOLBAR_MARGIN.bottom))
                                 * 0.5;
-                        for rect in [install, warning, refresh] {
+                        for rect in [install, refresh] {
                             assert!(
                                 (rect.center().y - expected_center).abs() <= 1.0,
                                 "{id}: control {rect:?}, panel {panel:?}"
                             );
                         }
-                        assert!((install.center().y - warning.center().y).abs() <= 1.0);
-                        assert!((refresh.center().y - warning.center().y).abs() <= 1.0);
+                        assert!((install.center().y - refresh.center().y).abs() <= 1.0);
                         assert!(
-                            (install.left() - warning.right() - BOTTOM_TOOLBAR_GAP).abs() <= 1.0
+                            (install.left() - refresh.right() - BOTTOM_TOOLBAR_GAP).abs() <= 1.0
                         );
-                        assert!(
-                            (warning.left() - refresh.right() - BOTTOM_TOOLBAR_GAP).abs() <= 1.0
-                        );
+                        if let Some((normal_install, normal_refresh)) = normal_rects {
+                            let normal_install: egui::Rect = normal_install;
+                            let normal_refresh: egui::Rect = normal_refresh;
+                            assert!((install.left() - normal_install.left()).abs() <= 1.0);
+                            assert!((install.right() - normal_install.right()).abs() <= 1.0);
+                            assert!((refresh.left() - normal_refresh.left()).abs() <= 1.0);
+                            assert!((refresh.right() - normal_refresh.right()).abs() <= 1.0);
+                        } else {
+                            normal_rects = Some((install, refresh));
+                        }
                     },
                 );
             }

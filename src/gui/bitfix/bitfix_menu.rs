@@ -490,11 +490,6 @@ impl App {
                     install = ui.add_enabled(
                         !self.bitfix_busy() && self.state.config.drg_pak_path.is_some(), button,
                     ).on_hover_text(tooltip).clicked();
-                    // Match the Mods toolbar: the triangle sits immediately left of Install.
-                    if pending && self.install_state.integrate_rid.is_none() {
-                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
-                        .on_hover_text(self.install_state.installation_tracker.tooltip());
-                    }
                     let uninstall_label = if self.state.config.bitfix_enabled {
                         "Uninstall mods and Bitfix"
                     } else {

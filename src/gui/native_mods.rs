@@ -1608,10 +1608,6 @@ impl App {
                         "Install the active profile without DLL mods".to_owned()
                     };
                     install = ui.add_enabled(can_install, button).on_hover_text(tooltip).clicked();
-                    if pending && self.install_state.integrate_rid.is_none() {
-                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
-                        .on_hover_text(self.install_state.installation_tracker.tooltip());
-                    }
                     let uninstall_label = if dlls_enabled {
                         "Uninstall mods and DLLs"
                     } else {

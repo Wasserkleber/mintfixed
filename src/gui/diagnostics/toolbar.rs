@@ -27,9 +27,6 @@ impl App {
                         .on_hover_text(&tooltip)
                         .on_disabled_hover_text("Wait for the current operation to finish or configure the DRG path in Settings.")
                         .clicked();
-                    if pending && self.install_state.integrate_rid.is_none() {
-                        crate::gui::app::toolbar::bottom_toolbar_warning(ui).on_hover_text(tooltip);
-                    }
                     match self.diagnostics.section {
                         Section::Overview => {
                             if ui.add_enabled(!self.diagnostics_busy(), mint_text_button("Refresh"))
