@@ -96,9 +96,9 @@ impl App {
                 if ui
                     .add_enabled(
                         self.state.config.local_mod_folder.is_some() && self.resolve_state.resolve_mod_rid.is_none(),
-                        egui::Button::new("Import .pak/.zip"),
+                        crate::gui::mint_text_button("Bulk add local mods"),
                     )
-                    .on_hover_text("Scan the local mods folder configured in Settings; manage exclusions in the import dialog")
+                    .on_hover_text("Add multiple local mod files from the folder configured in Settings to the active profile. Changes are only applied to the game when you click Install mods.")
                     .clicked()
                 {
                     open_local_folder_import = true;
@@ -127,7 +127,7 @@ impl App {
                     if is_committed(&resolve) {
                         if looks_like_structured_json(&self.resolve_state.resolve_mod) {
                             self.status_state.last_action = Some(LastAction::failure(
-                                "JSON cannot be added as mod URLs. Use Profiles > Import Profile (JSON).".into(),
+                                "JSON cannot be added as mod URLs. Use Profile Settings > Import Profile (JSON).".into(),
                             ));
                         } else {
                             message::ResolveMods::send(self, ctx, self.parse_mods(), false);
@@ -172,7 +172,7 @@ impl App {
 
                 let mut clicked = false;
                 egui::ComboBox::from_id_salt("mod_sort_by")
-                    .selected_text(format!("Sort by: {selected_text}"))
+                    .selected_text(format!("Sort: {selected_text}"))
                     .width(180.0)
                     .show_ui(ui, |ui| {
                         if ui.radio_value(&mut sort_category, None, "Manual")
@@ -362,7 +362,7 @@ impl App {
                                 // Never feed profile/group JSON keys (such as `id`) to mod providers.
                                 if looks_like_structured_json(s) {
                                     self.status_state.last_action = Some(LastAction::failure(
-                                        "Profile JSON detected. Open Profiles > Import Profile (JSON), click its text field, then paste.".into(),
+                                        "Profile JSON detected. Open Profile Settings > Import Profile (JSON), click its text field, then paste.".into(),
                                     ));
                                 } else {
                                     self.resolve_state.resolve_mod = s.trim().to_string();

@@ -10,7 +10,7 @@ pub(in crate::gui) fn controls(
 ) -> (bool, Option<String>) {
     let mut changed = false;
     let button = ui
-        .add(crate::gui::mint_text_button("Group Management"))
+        .add(crate::gui::mint_text_button("Group Settings"))
         .on_hover_text("Create, rename, duplicate, export, import or delete mod groups");
     let popup = button.id.with("groups-menu");
     let editor_id = popup.with("rename-editor");

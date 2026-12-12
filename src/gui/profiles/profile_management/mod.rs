@@ -38,7 +38,7 @@ pub(in crate::gui) fn ui<E, N>(
     N: NamedEntries<E>,
 {
     let response = ui
-        .add(crate::gui::mint_text_button("Profile Management"))
+        .add(crate::gui::mint_text_button("Profile Settings"))
         .on_hover_text("Create, rename, duplicate, export, import or delete mod profiles");
     let popup_id = ui.make_persistent_id(format!("manage-{name}"));
     let state_id = popup_id.with("fields");
