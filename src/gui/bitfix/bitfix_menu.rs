@@ -698,7 +698,6 @@ impl App {
                         ui.colored_label(ui.visuals().selection.stroke.color, "Release to import .lua scripts");
                     }
                 });
-            ui.add_space(6.0);
             let filter = self.bitfix_menu.search.to_lowercase();
             let can_reorder = can_edit && filter.is_empty();
             if !can_reorder && egui::DragAndDrop::payload::<BitfixScriptDrag>(ctx).is_some() {
