@@ -1579,12 +1579,11 @@ impl App {
     pub(in crate::gui) fn frame_native_mods_toolbar(&mut self, ctx: &egui::Context, pending: bool) {
         let mut install = false;
         let mut uninstall_requested = false;
-        egui::TopBottomPanel::bottom("mintfixed_native_mods_toolbar").show(ctx, |ui| {
+        crate::gui::app::toolbar::show_bottom_toolbar(ctx, "mintfixed_native_mods_toolbar", |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let dlls_enabled = self.state.config.native_mods_enabled;
                     let can_install = !self.diagnostics_busy()
@@ -1610,12 +1609,7 @@ impl App {
                     };
                     install = ui.add_enabled(can_install, button).on_hover_text(tooltip).clicked();
                     if pending && self.install_state.integrate_rid.is_none() {
-                        ui.add(
-                            egui::Image::new(egui::include_image!("../../assets/icons/warning.svg"))
-                                .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                                .tint(ui.visuals().warn_fg_color)
-                                .sense(egui::Sense::hover()),
-                        )
+                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
                         .on_hover_text(self.install_state.installation_tracker.tooltip());
                     }
                     let uninstall_label = if dlls_enabled {

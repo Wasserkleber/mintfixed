@@ -5,12 +5,11 @@ impl App {
     pub(in crate::gui) fn frame_history_toolbar(&mut self, ctx: &egui::Context, pending: bool) {
         let busy = self.diagnostics_busy();
         let mut install = false;
-        egui::TopBottomPanel::bottom("mintfixed_history_toolbar").show(ctx, |ui| {
+        crate::gui::app::toolbar::show_bottom_toolbar(ctx, "mintfixed_history_toolbar", |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
                 let path = self.state.dirs.data_dir.join("installation_history.json");
                 if ui.add(mint_text_button("Open history file"))
                     .on_hover_text("Open the local installation history JSON. It can contain local paths; review before sharing.")
@@ -43,10 +42,7 @@ impl App {
                     install = ui.add_enabled(!busy && self.state.config.drg_pak_path.is_some(), button)
                         .on_hover_text(tooltip).clicked();
                     if pending && self.install_state.integrate_rid.is_none() {
-                        ui.add(egui::Image::new(egui::include_image!("../../../assets/icons/warning.svg"))
-                            .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                            .tint(ui.visuals().warn_fg_color)
-                            .sense(egui::Sense::hover()))
+                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
                             .on_hover_text(self.install_state.installation_tracker.tooltip());
                     }
                     self.show_pak_fix_download_progress(ui);

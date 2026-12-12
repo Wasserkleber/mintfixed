@@ -435,12 +435,11 @@ impl App {
     pub(in crate::gui) fn frame_bitfix_toolbar(&mut self, ctx: &egui::Context, pending: bool) {
         let mut install = false;
         let mut uninstall_requested = false;
-        egui::TopBottomPanel::bottom("mintfixed_bitfix_toolbar").show(ctx, |ui| {
+        crate::gui::app::toolbar::show_bottom_toolbar(ctx, "mintfixed_bitfix_toolbar", |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
                 if ui.add_enabled(
                     self.state.config.drg_pak_path.is_some(),
                     mint_text_button("Open Bitfix folder"),
@@ -493,12 +492,7 @@ impl App {
                     ).on_hover_text(tooltip).clicked();
                     // Match the Mods toolbar: the triangle sits immediately left of Install.
                     if pending && self.install_state.integrate_rid.is_none() {
-                        ui.add(
-                            egui::Image::new(egui::include_image!("../../../assets/icons/warning.svg"))
-                                .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                                .tint(ui.visuals().warn_fg_color)
-                                .sense(egui::Sense::hover()),
-                        )
+                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
                         .on_hover_text(self.install_state.installation_tracker.tooltip());
                     }
                     let uninstall_label = if self.state.config.bitfix_enabled {

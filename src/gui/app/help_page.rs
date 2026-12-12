@@ -696,12 +696,11 @@ impl App {
     }
 
     pub(in crate::gui) fn frame_help_toolbar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("mintfixed_help_toolbar").show(ctx, |ui| {
+        crate::gui::app::toolbar::show_bottom_toolbar(ctx, "mintfixed_help_toolbar", |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
                 if ui
                     .add(mint_text_button("Copy system info"))
                     .on_hover_text(

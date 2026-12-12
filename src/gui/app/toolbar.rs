@@ -1,6 +1,72 @@
 // Main frame concern extracted from app/frame.rs; original statements and ordering preserved.
 use crate::gui::*;
 
+// All main tabs use the same bottom-toolbar geometry. Keep the existing
+// horizontal layout and widget IDs, with a small optical downward correction.
+const BOTTOM_TOOLBAR_MARGIN: egui::Margin = egui::Margin {
+    left: 8,
+    right: 8,
+    top: 2,
+    bottom: 1,
+};
+const BOTTOM_TOOLBAR_GAP: f32 = 4.0;
+const BOTTOM_TOOLBAR_WARNING_SIZE: f32 = 14.0;
+
+pub(in crate::gui) fn show_bottom_toolbar<R>(
+    ctx: &egui::Context,
+    id: &'static str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let style = ctx.style();
+    // Compact vertical padding with a half-point downward optical correction.
+    let height = style.spacing.interact_size.y + BOTTOM_TOOLBAR_MARGIN.sum().y;
+    let frame = egui::Frame::side_top_panel(&style).inner_margin(BOTTOM_TOOLBAR_MARGIN);
+    let response = egui::TopBottomPanel::bottom(id)
+        .frame(frame)
+        .default_height(height)
+        .min_height(height)
+        .show_separator_line(false)
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.x = BOTTOM_TOOLBAR_GAP;
+            add_contents(ui)
+        });
+
+    // A restrained, one-physical-pixel divider inside the upper edge.
+    // Do not add a frame stroke: it would change the panel's geometry.
+    let rect = response.response.rect;
+    let pixel = 1.0 / ctx.pixels_per_point();
+    if rect.height() >= pixel {
+        let color = crate::gui::widget_style::blend(
+            style.visuals.panel_fill,
+            style.visuals.widgets.noninteractive.bg_stroke.color,
+            65,
+        );
+        ctx.layer_painter(egui::LayerId::background()).line_segment(
+            [
+                egui::pos2(rect.left(), rect.top() + pixel * 0.5),
+                egui::pos2(rect.right(), rect.top() + pixel * 0.5),
+            ],
+            egui::Stroke::new(pixel, color),
+        );
+    }
+    response
+}
+
+/// The hit target takes the row height; the actual 14-point glyph is
+/// centered within it independently of the adjacent text/icon buttons.
+pub(in crate::gui) fn bottom_toolbar_warning(ui: &mut Ui) -> egui::Response {
+    let size = BOTTOM_TOOLBAR_WARNING_SIZE;
+    let height = ui.spacing().interact_size.y.max(size);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(size, height), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let image_rect = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size));
+        egui::Image::new(egui::include_image!("../../../assets/icons/warning.svg"))
+            .tint(ui.visuals().warn_fg_color)
+            .paint_at(ui, image_rect);
+    }
+    response
+}
+
 impl App {
     pub(in crate::gui) fn frame_toolbar(&mut self, ctx: &egui::Context) {
         // The record is invalidated before installation starts. Do not treat
@@ -41,13 +107,11 @@ impl App {
             .data(|data| data.get_temp::<bool>(launch_dialog_id))
             .unwrap_or(false);
         let mut launch_requested = false;
-        egui::TopBottomPanel::bottom("bottom_panel").show(ctx, |ui| {
+        crate::gui::app::toolbar::show_bottom_toolbar(ctx, "bottom_panel", |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                // Tighten button gaps without changing the two toolbar groups.
-                ui.spacing_mut().item_spacing.x = 4.0;
                 // Keep launching DRG next to the Crash Logger on the left.
                 ui.add_enabled_ui(
                     !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
@@ -92,14 +156,7 @@ impl App {
                             // This toolbar is right-to-left, so the next widget sits
                             // immediately to the left of Install mods.
                             if pending_installation && self.install_state.integrate_rid.is_none() {
-                                ui.add(
-                                    egui::Image::new(egui::include_image!(
-                                        "../../../assets/icons/warning.svg"
-                                    ))
-                                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                                    .tint(ui.visuals().warn_fg_color)
-                                    .sense(egui::Sense::hover()),
-                                )
+                                crate::gui::app::toolbar::bottom_toolbar_warning(ui)
                                 .on_hover_text(installation_tooltip.as_str());
                             }
                             if self.state.config.drg_pak_path.is_none() {
@@ -470,5 +527,80 @@ impl App {
             }),
             Err(err) => LastAction::failure(format!("Failed to launch DRG: {err}")),
         });
+    }
+}
+
+#[cfg(test)]
+mod bottom_toolbar_tests {
+    use super::*;
+
+    #[test]
+    fn bottom_toolbar_alignment_is_shared_by_all_main_tabs() {
+        let ctx = egui::Context::default();
+        let ids = [
+            "bottom_panel",
+            "mintfixed_diagnostics_toolbar",
+            "mintfixed_bitfix_toolbar",
+            "mintfixed_crash_reporter_toolbar",
+            "mintfixed_native_mods_toolbar",
+            "mintfixed_help_toolbar",
+            "mintfixed_history_toolbar",
+        ];
+        for id in ids {
+            // Two frames also exercise the panel's remembered height.
+            for _ in 0..2 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let result = show_bottom_toolbar(ctx, id, |ui| {
+                            ui.horizontal(|ui| {
+                                assert_eq!(ui.spacing().item_spacing.x, BOTTOM_TOOLBAR_GAP);
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let install = ui.add(mint_text_button("Install mods")).rect;
+                                    let warning = bottom_toolbar_warning(ui).rect;
+                                    let refresh = ui.add(mint_text_button("Refresh")).rect;
+                                    (install, warning, refresh)
+                                })
+                                .inner
+                            })
+                            .inner
+                        });
+                        let panel = result.response.rect;
+                        let (install, warning, refresh) = result.inner;
+                        let expected_height =
+                            ctx.style().spacing.interact_size.y + BOTTOM_TOOLBAR_MARGIN.sum().y;
+                        assert!(
+                            (panel.height() - expected_height).abs() <= 1.0,
+                            "{id}: {panel:?}"
+                        );
+                        assert!((panel.bottom() - 600.0).abs() <= 1.0, "{id}: {panel:?}");
+                        let expected_center = panel.center().y
+                            + (f32::from(BOTTOM_TOOLBAR_MARGIN.top)
+                                - f32::from(BOTTOM_TOOLBAR_MARGIN.bottom))
+                                * 0.5;
+                        for rect in [install, warning, refresh] {
+                            assert!(
+                                (rect.center().y - expected_center).abs() <= 1.0,
+                                "{id}: control {rect:?}, panel {panel:?}"
+                            );
+                        }
+                        assert!((install.center().y - warning.center().y).abs() <= 1.0);
+                        assert!((refresh.center().y - warning.center().y).abs() <= 1.0);
+                        assert!(
+                            (install.left() - warning.right() - BOTTOM_TOOLBAR_GAP).abs() <= 1.0
+                        );
+                        assert!(
+                            (warning.left() - refresh.right() - BOTTOM_TOOLBAR_GAP).abs() <= 1.0
+                        );
+                    },
+                );
+            }
+        }
     }
 }

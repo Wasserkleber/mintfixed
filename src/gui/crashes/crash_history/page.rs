@@ -609,12 +609,14 @@ impl App {
         let busy = self.crash_reporter_busy();
         let mut install = false;
         let mut uninstall_requested = false;
-        egui::TopBottomPanel::bottom("mintfixed_crash_reporter_toolbar").show(ctx, |ui| {
-            if self.consolidation.is_some() {
-                ui.disable();
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+        crate::gui::app::toolbar::show_bottom_toolbar(
+            ctx,
+            "mintfixed_crash_reporter_toolbar",
+            |ui| {
+                if self.consolidation.is_some() {
+                    ui.disable();
+                }
+                ui.horizontal(|ui| {
                 if ui
                     .add_enabled(
                         self.state.config.drg_pak_path.is_some(),
@@ -658,14 +660,7 @@ impl App {
                         .on_hover_text(tooltip)
                         .clicked();
                     if pending_installation && self.install_state.integrate_rid.is_none() {
-                        ui.add(
-                            egui::Image::new(egui::include_image!(
-                                "../../../../assets/icons/warning.svg"
-                            ))
-                            .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                            .tint(ui.visuals().warn_fg_color)
-                            .sense(egui::Sense::hover()),
-                        )
+                        crate::gui::app::toolbar::bottom_toolbar_warning(ui)
                         .on_hover_text(self.install_state.installation_tracker.tooltip());
                     }
                     let uninstall_label = if self.state.config.bundled_crash_reporter {
@@ -694,7 +689,8 @@ impl App {
                     self.frame_toolbar_status(ui, false);
                 });
             });
-        });
+            },
+        );
         if uninstall_requested {
             self.uninstall_active_mods();
         } else if install {
