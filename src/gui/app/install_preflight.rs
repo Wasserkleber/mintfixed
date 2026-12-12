@@ -51,6 +51,8 @@ impl App {
                     .join("\n\n")
             );
             let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
+            action.profile_id = self.active_profile_id();
+            action.open_mod_diagnostics = true;
             action.details = Some(details.clone());
             self.status_state.last_action = Some(action);
             self.status_state.status_details = Some(details);
@@ -109,6 +111,8 @@ impl App {
             details.push_str(&format!("\n\nCache update result:\n{previous}"));
         }
         let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
+        action.profile_id = self.active_profile_id();
+        action.open_mod_diagnostics = true;
         action.details = Some(details.clone());
         action.unavailable_locations = locations.clone();
         self.status_state.last_action = Some(action);

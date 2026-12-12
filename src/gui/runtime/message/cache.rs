@@ -1,4 +1,5 @@
 use super::{Message, MessageHandle};
+use crate::gui::app::state::ProblematicModKey;
 use crate::gui::{App, LastAction, WindowProviderParameters, request_counter::RequestID};
 use crate::providers::ProviderError;
 use tracing::{error, info, warn};
@@ -6,6 +7,7 @@ use tracing::{error, info, warn};
 #[derive(Debug)]
 pub struct UpdateCache {
     rid: RequestID,
+    recovered_metadata: Vec<u32>,
     // (references still missing metadata, cached mods, unavailable mod.io slugs)
     result: Result<(usize, usize, usize), ProviderError>,
 }
@@ -18,6 +20,17 @@ impl UpdateCache {
         let store = app.state.store.clone();
         let referenced = crate::mod_identity::all_specs(&app.state.mod_data);
         let strict = app.state.config.strict_cache_update;
+        let mut retry_metadata = Vec::new();
+        for id in app.status_state.metadata_failure_ids() {
+            let key = ProblematicModKey::Modio(id);
+            if let Some(spec) = referenced.iter().find_map(|spec| {
+                let info = store.get_mod_info(spec);
+                key.matches(spec, info.as_ref())
+                    .then(|| info.map_or_else(|| spec.clone(), |info| info.spec))
+            }) {
+                retry_metadata.push((id, spec));
+            }
+        }
         let mut in_active_profile = Vec::new();
         let data = &app.state.mod_data;
         data.for_each_mod(&data.active_profile, |mc| {
@@ -28,6 +41,7 @@ impl UpdateCache {
             referenced: in_active_profile,
         };
         let handle = tokio::spawn(async move {
+            let mut recovered_metadata = Vec::new();
             let res = async {
                 store.update_cache(&update).await?;
                 let mut missing = referenced
@@ -81,6 +95,24 @@ impl UpdateCache {
                     .ok();
                     ctx.request_repaint();
                 }
+                for (id, spec) in retry_metadata {
+                    if !store.modio_retry_due(&spec) {
+                        continue;
+                    }
+                    match store.resolve_mod(spec.clone(), true).await {
+                        Ok(_) => {
+                            store.clear_modio_unavailable(&spec);
+                            recovered_metadata.push(id);
+                        }
+                        Err(error) if crate::providers::modio::is_unavailable_error(&error) => {
+                            store.mark_modio_unavailable(&spec);
+                        }
+                        Err(error) if strict || error.is_expired_modio_token() => {
+                            return Err(error);
+                        }
+                        Err(error) => warn!("could not retry metadata for {} ({error})", spec.url),
+                    }
+                }
                 let remaining = missing
                     .iter()
                     .filter(|spec| store.get_mod_info(spec).is_none())
@@ -90,9 +122,13 @@ impl UpdateCache {
                 Ok::<(usize, usize, usize), ProviderError>((remaining, cached, unavailable))
             }
             .await;
-            tx.send(Message::UpdateCache(UpdateCache { rid, result: res }))
-                .await
-                .unwrap();
+            tx.send(Message::UpdateCache(UpdateCache {
+                rid,
+                result: res,
+                recovered_metadata,
+            }))
+            .await
+            .unwrap();
             ctx.request_repaint();
         });
         app.install_state.cache_recovery_progress = None;
@@ -107,6 +143,8 @@ impl UpdateCache {
 
     pub(super) fn receive(self, app: &mut App) {
         if Some(self.rid) == app.install_state.update_rid.as_ref().map(|r| r.rid) {
+            app.status_state
+                .clear_recovered_metadata(&self.recovered_metadata);
             let unavailable_details = match &self.result {
                 Ok((_, _, unavailable)) if *unavailable > 0 => {
                     Some(crate::gui::unavailable_mods::entries(

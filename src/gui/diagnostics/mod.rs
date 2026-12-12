@@ -39,6 +39,8 @@ pub(in crate::gui) struct DiagnosticsState {
     missing: Option<overview::MissingScan>,
     refresh_requested: bool,
     lint_profile_id: Option<String>,
+    lint_data_revision: Option<u64>,
+    status_profile_id: Option<String>,
 }
 
 impl DiagnosticsState {
@@ -78,6 +80,43 @@ impl App {
             || self.bitfix_menu.pending_conflict.is_some()
     }
 
+    pub(in crate::gui) fn active_profile_id(&self) -> Option<String> {
+        self.state
+            .mod_data
+            .profiles
+            .get(&self.state.mod_data.active_profile)
+            .map(|profile| profile.id.clone())
+    }
+
+    pub(in crate::gui) fn sync_profile_status(&mut self, ctx: &egui::Context) {
+        let active = self.active_profile_id();
+        let switched = self.diagnostics.status_profile_id != active;
+        let foreign_action = self
+            .status_state
+            .last_action
+            .as_ref()
+            .is_some_and(|action| {
+                action
+                    .profile_id
+                    .as_ref()
+                    .is_some_and(|id| active.as_ref() != Some(id))
+            });
+        if foreign_action {
+            self.status_state.last_action = None;
+        }
+        if switched || foreign_action {
+            self.status_state.status_details = None;
+            self.status_state.status_locations.clear();
+            self.status_state.live_unavailable_details = false;
+            ctx.data_mut(|data| {
+                data.remove::<(ModSpecification, Instant)>(egui::Id::new(
+                    "mintfixed-mod-error-focus",
+                ))
+            });
+        }
+        self.diagnostics.status_profile_id = active;
+    }
+
     pub(in crate::gui) fn prepare_diagnostics_lint(&mut self) {
         let profile_id = self
             .state
@@ -85,7 +124,10 @@ impl App {
             .profiles
             .get(&self.state.mod_data.active_profile)
             .map(|profile| profile.id.clone());
-        if self.diagnostics.lint_profile_id != profile_id {
+        let revision = self.state.mod_data.revision();
+        if self.diagnostics.lint_profile_id != profile_id
+            || self.diagnostics.lint_data_revision != Some(revision)
+        {
             if let Some(request) = self.lint_state.lint_rid.take() {
                 request.handle.abort();
             }
@@ -101,6 +143,7 @@ impl App {
             self.lint_state.lint_filter.clear();
             self.lint_state.lint_focus_filter.clear();
             self.diagnostics.lint_profile_id = profile_id;
+            self.diagnostics.lint_data_revision = Some(revision);
         }
     }
 }

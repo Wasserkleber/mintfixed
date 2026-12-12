@@ -88,10 +88,6 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         });
     };
     let path_mod_pak = installation.paks_path().join("mods_P.pak");
-    // No native DLL may run until the new pak, its lobby meta and the DLL set agree:
-    // `finish_install` publishes the allowlist last. A failed or interrupted install from here on
-    // leaves native loading off.
-    crate::native_mods::disable(&installation)?;
 
     let mut fsd_pak_reader = BufReader::new(fs::File::open(path_pak.as_ref())?);
     let fsd_pak = repak::PakBuilder::new().reader(&mut fsd_pak_reader)?;
@@ -160,43 +156,59 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         }?;
     }
 
-    // Resolve bitfix installation before building the replacement mod archive.
-    // Whether its proxy ends up active goes into the meta: an active bitfix tags the lobby.
-    let bitfix_active = if config.bitfix_enabled {
-        let bitfix_patches: Vec<_> = bitfix_patches
-            .iter()
-            .map(|(info, path)| (info.name.as_str(), path.as_path()))
-            .collect();
-        crate::bitfix::sync(&installation, &bitfix_patches)?
-    } else {
-        crate::bitfix::disable(&installation)?;
-        false
-    };
-    report.bitfix_active = bitfix_active;
-    if bitfix_active {
-        report.bitfix_scripts_installed = bitfix_patches.len();
-    }
-
-    #[cfg(feature = "hook")]
-    {
-        let path_hook_dll = installation
-            .binaries_directory()
-            .join(installation.installation_type.hook_dll_name());
-        let hook_dll = include_bytes!(env!("CARGO_CDYLIB_FILE_HOOK_hook"));
-        // Replace the hook whenever its contents change, even at the same size.
-        let needs_update = match fs::read(&path_hook_dll) {
-            Ok(installed) => installed.as_slice() != hook_dll.as_slice(),
-            Err(err) if err.kind() == ErrorKind::NotFound => true,
-            Err(err) => return Err(err.into()),
+    // The fingerprint needs the expected lobby tag, not a game-side write.
+    // Delay component mutations until the PAK has been fully prepared and verified.
+    let bitfix_enabled = config.bitfix_enabled;
+    let bitfix_active =
+        crate::bitfix::preview_active(&installation, bitfix_enabled, !bitfix_patches.is_empty())?;
+    let apply_components =
+        |report: &mut crate::installation::report::InstallReport| -> Result<(), IntegrationError> {
+            // Never allow native execution while the new PAK and DLL set are being published.
+            // finish_install republishes the approved allowlist last.
+            crate::native_mods::disable(&installation)?;
+            let actual = if bitfix_enabled {
+                let patches: Vec<_> = bitfix_patches
+                    .iter()
+                    .map(|(info, path)| (info.name.as_str(), path.as_path()))
+                    .collect();
+                crate::bitfix::sync(&installation, &patches)?
+            } else {
+                crate::bitfix::disable(&installation)?;
+                false
+            };
+            if actual != bitfix_active {
+                return Err(IntegrationError::GenericError {
+                    msg:
+                        "Bitfix state changed during installation; retry before publishing the PAK"
+                            .into(),
+                });
+            }
+            report.bitfix_active = actual;
+            if actual {
+                report.bitfix_scripts_installed = bitfix_patches.len();
+            }
+            #[cfg(feature = "hook")]
+            {
+                let path_hook_dll = installation
+                    .binaries_directory()
+                    .join(installation.installation_type.hook_dll_name());
+                let hook_dll = include_bytes!(env!("CARGO_CDYLIB_FILE_HOOK_hook"));
+                // Replace the hook whenever its contents change, even at the same size.
+                let needs_update = match fs::read(&path_hook_dll) {
+                    Ok(installed) => installed.as_slice() != hook_dll.as_slice(),
+                    Err(err) if err.kind() == ErrorKind::NotFound => true,
+                    Err(err) => return Err(err.into()),
+                };
+                if needs_update {
+                    info!(
+                        "Mintfixed: updating hook DLL (contents changed): {}",
+                        path_hook_dll.display()
+                    );
+                    fs::write(&path_hook_dll, hook_dll)?;
+                }
+            }
+            Ok(())
         };
-        if needs_update {
-            info!(
-                "Mintfixed: updating hook DLL (contents changed): {}",
-                path_hook_dll.display()
-            );
-            fs::write(&path_hook_dll, hook_dll)?;
-        }
-    }
 
     // Keep the installed mods_P.pak when nothing that goes into it changed. Every mod file
     // is still hashed; a failure to hash only means the pak is rebuilt.
@@ -272,6 +284,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         }
         info!("mods_P.pak is up to date (same MINT, game pak, settings and mod files): kept");
         if !conflict_report::needs_scan(conflict_request, &path_mod_pak) {
+            apply_components(&mut report)?;
             return finish_install(
                 &installation,
                 #[cfg(feature = "hook")]
@@ -612,6 +625,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         for (pak, (_, path)) in paks.iter().zip(&mods) {
             pak.verify_source(path)?;
         }
+        apply_components(&mut report)?;
         conflict_report::publish(conflict_request, &path_mod_pak, key, &report);
         return finish_install(
             &installation,
@@ -795,6 +809,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             }
         }
     }
+    apply_components(&mut report)?;
     output.commit()?;
     conflict_report::publish(conflict_request, &path_mod_pak, key, &report);
     info!(

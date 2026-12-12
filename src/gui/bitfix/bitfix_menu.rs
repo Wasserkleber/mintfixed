@@ -276,6 +276,7 @@ impl App {
             self.state.dirs.data_dir.clone(),
             self.diagnostics.take_force_conflict_scan(),
         );
+        self.install_state.install_profile_id = self.active_profile_id();
         self.install_state.integrate_rid = Some(message::Integrate::send(
             &mut self.request_counter,
             self.state.store.clone(),

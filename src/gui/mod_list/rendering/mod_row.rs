@@ -58,7 +58,7 @@
                         ctx.btn_remove = Some((group.map(str::to_owned), row_index, GroupRemovalMode::Confirm));
                     }
 
-                    let info = self.state.store.get_mod_info(&mc.spec);
+                    let info = cached_row_info!(self, &mc.spec);
 
                     let mod_row_errors = collect_mod_row_errors!(self, mc, info);
                     if enabled && parent_enabled && let Some(req) = &self.install_state.integrate_rid {
@@ -271,7 +271,7 @@
                             let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
                             if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
                                 ctx.open_mod_errors = true;
-                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), mc.spec.clone()));
+                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
                                 ui.ctx().request_repaint();
                             }
                         }
@@ -353,7 +353,7 @@
                             let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
                             if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
                                 ctx.open_mod_errors = true;
-                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), mc.spec.clone()));
+                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
                                 ui.ctx().request_repaint();
                             }
                         }

@@ -19,6 +19,7 @@ mod sync;
 
 pub(crate) use discovery::{import_existing, import_local_spec, persist_local_sources};
 pub use proxy::conflicting_proxy;
+pub(crate) use sync::preview_active;
 pub use sync::{disable, sync};
 
 const DLL: &[u8] = include_bytes!("../../assets/bitfix/bitfix.dll");

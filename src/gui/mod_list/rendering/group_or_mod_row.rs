@@ -60,7 +60,7 @@
                                 if crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                                     continue;
                                 }
-                                let info = self.state.store.get_mod_info(&mc.spec);
+                                let info = cached_row_info!(self, &mc.spec);
                                 let errors = collect_mod_row_errors!(self, mc, info);
                                 if !errors.is_empty() {
                                     let name = info.as_ref().map(|info| info.name.as_str())
@@ -80,10 +80,7 @@
                         let matching_mod_in_group = !search_needle.trim().is_empty()
                             && groups.get(group_name).is_some_and(|group| {
                                 group.mods.iter().any(|mc| {
-                                    let display_name = self
-                                        .state
-                                        .store
-                                        .get_mod_info(&mc.spec)
+                                    let display_name = cached_row_info!(self, &mc.spec)
                                         .map(|info| info.name)
                                         .unwrap_or_else(|| mc.spec.url.clone());
                                     display_name.to_lowercase().contains(&search_needle)

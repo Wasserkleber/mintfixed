@@ -25,6 +25,69 @@ pub fn disable(installation: &DRGInstallation) -> Result<(), IntegrationError> {
     sync_impl(installation, &[], false).map(|_| ())
 }
 
+/// Predict the Bitfix lobby tag without changing the proxy or scripts.
+pub(crate) fn preview_active(
+    installation: &DRGInstallation,
+    enabled: bool,
+    has_selected_scripts: bool,
+) -> Result<bool, IntegrationError> {
+    if !enabled {
+        return Ok(false);
+    }
+    let steam = matches!(installation.installation_type, DRGInstallationType::Steam);
+    if has_selected_scripts {
+        if !steam {
+            return Err(err(
+                "bitfix patches are only supported on the Steam version of DRG".into(),
+            ));
+        }
+        validate_activation(&installation.binaries_directory())?;
+        return Ok(true);
+    }
+    if !steam {
+        return Ok(false);
+    }
+    let bin = installation.binaries_directory();
+    let dir = bin.join(PATCH_DIR);
+    let active = remaining_manual_patches(&dir)?;
+    if active {
+        validate_activation(&bin)?;
+    }
+    Ok(active)
+}
+
+fn remaining_manual_patches(dir: &Path) -> std::io::Result<bool> {
+    let old: HashSet<String> = match fs::read_to_string(dir.join(MANIFEST)) {
+        Ok(text) => text.lines().map(str::to_string).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => HashSet::new(),
+        Err(error) => return Err(error),
+    };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lua"))
+            || !path.is_file()
+        {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(old.contains::<str>(name.as_ref())
+            || (cfg!(windows) && old.iter().any(|old| old.eq_ignore_ascii_case(&name))))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn sync_impl(
     installation: &DRGInstallation,
     patches: &[(&str, &Path)],
@@ -112,4 +175,22 @@ fn sync_impl(
     activate(&bin)?;
     info!("bitfix: {} patch(es) installed", installed.len());
     Ok(true)
+}
+
+#[cfg(test)]
+mod deferred_component_tests {
+    use super::*;
+
+    #[test]
+    fn final_correctness_preview_excludes_managed_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::write(path.join("managed.lua"), b"-- managed").unwrap();
+        fs::write(path.join(MANIFEST), "managed.lua").unwrap();
+        assert!(!remaining_manual_patches(path).unwrap());
+        fs::write(path.join("manual.LUA"), b"-- manual").unwrap();
+        assert!(remaining_manual_patches(path).unwrap());
+        assert!(path.join("managed.lua").is_file());
+        assert!(path.join(MANIFEST).is_file());
+    }
 }

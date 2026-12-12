@@ -30,6 +30,7 @@ type IntegrationResult = (
 pub struct Integrate {
     rid: RequestID,
     archive_evidence: ArchiveEvidenceList,
+    recovered_downloads: Vec<ProblematicModKey>,
     result: Result<IntegrationResult, IntegrationError>,
 }
 
@@ -51,6 +52,7 @@ impl Integrate {
             rid,
             handle: tokio::task::spawn(async move {
                 let archive_evidence = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let mut recovered_downloads = Vec::new();
                 let res = integrate_async(
                     store,
                     ctx.clone(),
@@ -62,6 +64,7 @@ impl Integrate {
                     gate,
                     conflict_request,
                     Arc::clone(&archive_evidence),
+                    &mut recovered_downloads,
                 )
                 .await;
                 let archive_evidence = std::mem::take(
@@ -73,6 +76,7 @@ impl Integrate {
                     rid,
                     result: res,
                     archive_evidence,
+                    recovered_downloads,
                 })))
                 .await
                 .unwrap();
@@ -86,6 +90,8 @@ impl Integrate {
         if Some(self.rid) == app.install_state.integrate_rid.as_ref().map(|r| r.rid) {
             app.diagnostics.invalidate_conflict_report();
             let capture = app.install_state.history_capture.take();
+            app.status_state
+                .clear_recovered_downloads(&self.recovered_downloads);
             match self.result {
                 Ok((report, record, validated)) => {
                     app.status_state.clear_validated_mod_errors(&validated);
@@ -124,7 +130,12 @@ impl Integrate {
                         _ => false,
                     };
                     if !expired_token {
-                        app.status_state.record_integration_errors(&e);
+                        if let IntegrationError::ProviderError { source } = &e {
+                            app.status_state
+                                .record_problematic_mod(source.opt_mod_id(), e.to_string());
+                        } else {
+                            app.status_state.record_integration_errors(&e);
+                        }
                         app.status_state
                             .attach_archive_evidence(self.archive_evidence);
                         let mut summary = e.to_string();
@@ -141,6 +152,9 @@ impl Integrate {
                             summary.push_str(". See Diagnostics.");
                         }
                         let mut action = LastAction::failure(summary);
+                        action.open_mod_diagnostics = aggregate.is_some()
+                            || e.mod_info().is_some()
+                            || e.opt_mod_id().is_some();
                         if let Some(errors) = aggregate {
                             action.details = Some(
                                 errors
@@ -153,6 +167,11 @@ impl Integrate {
                         app.status_state.last_action = Some(action);
                     }
                 }
+            }
+            if let Some(action) = &mut app.status_state.last_action {
+                action.profile_id = app.install_state.install_profile_id.take();
+            } else {
+                app.install_state.install_profile_id = None;
             }
             app.install_state.integrate_rid = None;
         }
@@ -188,6 +207,7 @@ async fn integrate_async(
     gate: Arc<crate::state::installation_state::InstallGate>,
     conflict_request: (PathBuf, bool),
     archive_evidence: Arc<std::sync::Mutex<ArchiveEvidenceList>>,
+    recovered_downloads: &mut Vec<ProblematicModKey>,
 ) -> Result<IntegrationResult, IntegrationError> {
     let mut entries = entries;
     if !config.bitfix_enabled {
@@ -198,7 +218,16 @@ async fn integrate_async(
     }
     let mut refreshed = HashSet::new();
     let (selection, paths, resolved) = loop {
-        match prepare_installation(&store, ctx.clone(), &entries, rid, message_tx.clone()).await {
+        match prepare_installation(
+            &store,
+            ctx.clone(),
+            &entries,
+            rid,
+            message_tx.clone(),
+            recovered_downloads,
+        )
+        .await
+        {
             Ok(prepared) => break prepared,
             Err(error) => {
                 let Some(spec) = missing_file_refresh_spec(&error, &mut refreshed) else {
@@ -349,6 +378,7 @@ async fn prepare_installation(
     entries: &[crate::state::InstallEntry],
     rid: RequestID,
     message_tx: Sender<Message>,
+    recovered_downloads: &mut Vec<ProblematicModKey>,
 ) -> Result<
     (
         crate::installation::validation::InstallSelection,
@@ -437,6 +467,14 @@ async fn prepare_installation(
         .await;
     // Drain the first attempt's progress before a retry can publish new progress.
     let _ = progress_task.await;
+    recovered_downloads.extend(selection.mods.iter().zip(&outcomes).filter_map(
+        |(info, outcome)| {
+            outcome
+                .as_ref()
+                .ok()
+                .map(|_| ProblematicModKey::archive(info))
+        },
+    ));
     let paths = collect_download_results(&selection.mods, outcomes)?;
     Ok((selection, paths, mods))
 }

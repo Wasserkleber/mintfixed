@@ -312,6 +312,8 @@ pub struct App {
 }
 
 struct LastAction {
+    profile_id: Option<String>,
+    open_mod_diagnostics: bool,
     details: Option<String>,
     unavailable_locations: Vec<unavailable_mods::Location>,
     timestamp: Instant,
@@ -320,6 +322,8 @@ struct LastAction {
 impl LastAction {
     fn success(msg: String) -> Self {
         Self {
+            profile_id: None,
+            open_mod_diagnostics: false,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),
@@ -328,6 +332,8 @@ impl LastAction {
     }
     fn failure(msg: String) -> Self {
         Self {
+            profile_id: None,
+            open_mod_diagnostics: false,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),
@@ -342,6 +348,8 @@ impl LastAction {
     }
     fn from_status(status: LastActionStatus) -> Self {
         Self {
+            profile_id: None,
+            open_mod_diagnostics: false,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),

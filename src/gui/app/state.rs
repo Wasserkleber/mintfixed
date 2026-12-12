@@ -39,6 +39,7 @@ pub(in crate::gui) struct InstallUiState {
     pub(in crate::gui) pak_fix_scan: Option<MessageHandle<()>>,
     pub(in crate::gui) pak_fix_identities:
         Option<crate::gui::dialogs::pak_fix_identity::IdentitySnapshot>,
+    pub(in crate::gui) install_profile_id: Option<String>,
     pub(in crate::gui) integrate_rid:
         Option<MessageHandle<HashMap<ModSpecification, SpecFetchProgress>>>,
     // Tracks only installations started by Update Cache, not manual installations.
@@ -64,6 +65,7 @@ impl Default for InstallUiState {
             installation_tracker: Default::default(),
             history_capture: None,
             install_gate: Default::default(),
+            install_profile_id: None,
             integrate_rid: None,
             pak_fix_download: None,
             pak_fix_scan: None,
@@ -130,6 +132,7 @@ pub(in crate::gui) enum ModErrorKind {
     Pak,
     FileAccess,
     Provider,
+    ProviderMetadata,
     Other,
 }
 
@@ -205,7 +208,7 @@ impl StatusUiState {
             self.append_problematic_error(
                 ProblematicModKey::Modio(id),
                 message,
-                ModErrorKind::Provider,
+                ModErrorKind::ProviderMetadata,
             );
         }
     }
@@ -231,6 +234,7 @@ impl StatusUiState {
         message: String,
         kind: ModErrorKind,
     ) {
+        self.mod_error_revision = None;
         let error = ModError {
             message,
             kind,
@@ -242,7 +246,11 @@ impl StatusUiState {
             .find(|(existing, _)| *existing == key)
         {
             // A temporary download failure must not discard confirmed archive evidence.
-            if kind == ModErrorKind::Provider && existing.evidence.is_some() {
+            if matches!(
+                kind,
+                ModErrorKind::Provider | ModErrorKind::ProviderMetadata
+            ) && existing.evidence.is_some()
+            {
                 return;
             }
             *existing = error;
@@ -275,6 +283,31 @@ impl StatusUiState {
                 ModErrorKind::from_integration(error),
             );
         }
+    }
+
+    pub(in crate::gui) fn metadata_failure_ids(&self) -> Vec<u32> {
+        self.mod_errors
+            .iter()
+            .filter_map(|(key, error)| match key {
+                ProblematicModKey::Modio(id) if error.kind == ModErrorKind::ProviderMetadata => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(in crate::gui) fn clear_recovered_metadata(&mut self, recovered: &[u32]) {
+        self.mod_errors.retain(|(key, error)| {
+            !(error.kind == ModErrorKind::ProviderMetadata
+                && matches!(key, ProblematicModKey::Modio(id) if recovered.contains(id)))
+        });
+    }
+
+    pub(in crate::gui) fn clear_recovered_downloads(&mut self, recovered: &[ProblematicModKey]) {
+        self.mod_errors.retain(|(key, error)| {
+            error.kind != ModErrorKind::Provider || !recovered.contains(key)
+        });
     }
 
     pub(in crate::gui) fn remove_problematic_key(&mut self, removed: &ProblematicModKey) {
@@ -845,6 +878,42 @@ mod persistent_mod_error_tests {
                 .unwrap()
                 .0,
             second_key
+        );
+    }
+}
+
+#[cfg(test)]
+mod final_diagnostics_correctness_tests {
+    use super::*;
+
+    #[test]
+    fn final_correctness_recovery_clears_only_the_verified_error_kind() {
+        let mut status = StatusUiState::default();
+        let failed_download = ProblematicModKey::ModioArchive(42, 100);
+        let broken_archive = ProblematicModKey::ModioArchive(42, 101);
+        status.record_problematic_mod(Some(42), "metadata failed".into());
+        status.record_problematic_mod(Some(43), "unrelated metadata failed".into());
+        status.append_problematic_error(
+            failed_download.clone(),
+            "download failed".into(),
+            ModErrorKind::Provider,
+        );
+        status.append_problematic_error(
+            broken_archive.clone(),
+            "missing pak".into(),
+            ModErrorKind::MissingPak,
+        );
+        status.clear_recovered_metadata(&[42]);
+        assert_eq!(status.metadata_failure_ids(), vec![43]);
+        assert_eq!(
+            status.problematic_error_kind(&failed_download),
+            ModErrorKind::Provider
+        );
+        status.clear_recovered_downloads(&[failed_download, broken_archive.clone()]);
+        assert_eq!(status.problematic_errors().count(), 2);
+        assert_eq!(
+            status.problematic_error_kind(&broken_archive),
+            ModErrorKind::MissingPak
         );
     }
 }

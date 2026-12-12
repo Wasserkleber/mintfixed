@@ -8,11 +8,15 @@ impl eframe::App for App {
         if self.consolidation.is_none() {
             group_controls::update_external_file_drag(ctx, frame);
         }
+        self.prepare_diagnostics_lint();
         self.frame_begin(ctx);
         self.prepare_diagnostics_lint();
+        self.sync_profile_status(ctx);
         self.refresh_unavailable_overview();
         self.poll_diagnostics_missing(ctx);
         self.frame_overlays(ctx);
+        self.prepare_diagnostics_lint();
+        self.sync_profile_status(ctx);
         self.route_logs_diagnostics(ctx);
         self.frame_navigation(ctx);
         if self.main_tab != MainTab::History {

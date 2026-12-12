@@ -286,6 +286,7 @@ impl App {
                     .unwrap()
                     .handle
                     .abort();
+                let profile_id = self.install_state.install_profile_id.take();
                 self.install_state.history_capture = None;
                 self.install_state.install_phase = message::InstallPhase::Resolving;
                 if self.install_state.cache_install_rid.take().is_some() {
@@ -306,6 +307,9 @@ impl App {
                 } else {
                     self.status_state.last_action =
                         Some(LastAction::info("Installation cancelled".into()));
+                }
+                if let Some(action) = &mut self.status_state.last_action {
+                    action.profile_id = profile_id;
                 }
             }
             ui.spinner();
@@ -417,7 +421,7 @@ impl App {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                             let summary = format!("({}): {}", last_action.timeago(), message);
                             if status_message(ui, &summary) {
-                                if outcome == "Error" && message.ends_with("See Diagnostics.") {
+                                if last_action.open_mod_diagnostics {
                                     self.status_state.status_details = None;
                                     self.status_state.status_locations.clear();
                                     self.status_state.live_unavailable_details = false;

@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 pub(super) struct MissingScan {
     checked: std::time::Instant,
+    has_paths: bool,
     previous: Vec<String>,
     profile: String,
     revision: u64,
@@ -864,9 +865,19 @@ mod conflict_header_session_tests {
     }
 }
 
+type EnabledErrorSpecs = Option<Arc<Vec<(ModSpecification, Option<ModInfo>)>>>;
+type EnabledErrorRevision = (String, u64, (u64, u64), bool, bool);
+
 impl App {
     pub(in crate::gui) fn poll_diagnostics_missing(&mut self, ctx: &egui::Context) {
-        ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        if self
+            .diagnostics
+            .missing
+            .as_ref()
+            .is_some_and(|scan| scan.has_paths)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        }
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         // Never start concurrent filesystem scans or inspect archives during a write.
@@ -882,7 +893,8 @@ impl App {
         let needs_scan = self.diagnostics.refresh_requested
             || self.diagnostics.missing.as_ref().is_none_or(|scan| {
                 !scan.current(&profile, revision)
-                    || scan.checked.elapsed() >= std::time::Duration::from_secs(3)
+                    || (scan.has_paths
+                        && scan.checked.elapsed() >= std::time::Duration::from_secs(3))
             });
         if !needs_scan {
             return;
@@ -892,18 +904,24 @@ impl App {
             .diagnostics
             .missing
             .as_ref()
+            .filter(|scan| scan.profile == profile)
             .map(|scan| scan.paths().to_vec())
             .unwrap_or_default();
-        let paths = crate::mod_identity::all_specs(&self.state.mod_data)
+        let paths = ActiveDiagnosticScope::new(&self.state.mod_data, &profile)
+            .paths
             .into_iter()
-            .filter(|spec| !crate::gui::native_mods::not_in_mods_list(spec))
-            .filter(|spec| crate::state::local_files::looks_like_local_path(&spec.url))
-            .map(|spec| spec.url)
+            .filter(|path| crate::state::local_files::looks_like_local_path(path))
+            .filter(|path| {
+                !crate::gui::native_mods::not_in_mods_list(&ModSpecification::new(path.clone()))
+            })
             .collect::<Vec<_>>();
+        let has_paths = !paths.is_empty();
         let result = Arc::new(OnceLock::new());
         let worker_result = Arc::clone(&result);
         let repaint = ctx.clone();
-        if let Err(error) = std::thread::Builder::new()
+        if !has_paths {
+            let _ = result.set(Ok(Vec::new()));
+        } else if let Err(error) = std::thread::Builder::new()
             .name("mintfixed-diagnostics-missing".into())
             .spawn(move || {
                 let _ = worker_result.set(Ok(missing_paths(paths)));
@@ -912,8 +930,12 @@ impl App {
         {
             let _ = result.set(Err(format!("Could not start missing-file scan: {error}")));
         }
+        if has_paths {
+            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        }
         self.diagnostics.missing = Some(MissingScan {
             checked: std::time::Instant::now(),
+            has_paths,
             previous,
             profile,
             revision,
@@ -934,33 +956,55 @@ impl App {
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         let mut show_target = None;
-        let mut focus = ui.ctx().data_mut(|data| {
-            let id = egui::Id::new("mintfixed-mod-error-focus");
-            let focus = data.get_temp::<ModSpecification>(id);
-            data.remove::<ModSpecification>(id);
-            focus
-        });
-        let enabled_specs = self
-            .state
-            .mod_data
-            .try_ordered_install_entries(&profile)
-            .ok()
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .filter(|entry| {
-                        mint_lib::mod_replacements::removal_for(&entry.spec).is_none()
-                            && (self.state.config.bitfix_enabled
-                                || !crate::bitfix::is_patch_spec(&entry.spec))
-                            && (self.state.config.native_mods_enabled
-                                || !crate::native_mods::is_native_spec(&entry.spec))
-                    })
-                    .map(|entry| {
-                        let info = self.state.store.get_mod_info(&entry.spec);
-                        (entry.spec, info)
-                    })
-                    .collect::<Vec<_>>()
-            });
+        let focus_id = egui::Id::new("mintfixed-mod-error-focus");
+        let pending_focus = ui
+            .ctx()
+            .data(|data| data.get_temp::<(ModSpecification, Instant)>(focus_id))
+            .filter(|(_, since)| since.elapsed() < Duration::from_secs(30));
+        let mut focus = pending_focus.as_ref().map(|(spec, _)| spec.clone());
+
+        let enabled_revision = (
+            profile.clone(),
+            revision,
+            self.state.store.metadata_revision(),
+            self.state.config.bitfix_enabled,
+            self.state.config.native_mods_enabled,
+        );
+        let enabled_id = egui::Id::new("diagnostics-enabled-error-specs");
+        let cached = ui
+            .ctx()
+            .data(|data| data.get_temp::<(EnabledErrorRevision, EnabledErrorSpecs)>(enabled_id));
+        let enabled_specs = if let Some((_, specs)) =
+            cached.filter(|(key, _)| key == &enabled_revision)
+        {
+            specs
+        } else {
+            let specs = self
+                .state
+                .mod_data
+                .try_ordered_install_entries(&profile)
+                .ok()
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .filter(|entry| {
+                            mint_lib::mod_replacements::removal_for(&entry.spec).is_none()
+                                && (self.state.config.bitfix_enabled
+                                    || !crate::bitfix::is_patch_spec(&entry.spec))
+                                && (self.state.config.native_mods_enabled
+                                    || !crate::native_mods::is_native_spec(&entry.spec))
+                        })
+                        .map(|entry| {
+                            let info = self.state.store.get_mod_info(&entry.spec);
+                            (entry.spec, info)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map(Arc::new);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(enabled_id, (enabled_revision, specs.clone())));
+            specs
+        };
         let mut remove_error_target = None;
         let mut show_lint = false;
         let mut rescan_conflicts = false;
@@ -968,8 +1012,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 3.0;
             let scope = ActiveDiagnosticScope::new(&self.state.mod_data, &profile);
             let errors: Vec<_> = self.status_state.problematic_errors().filter_map(|(key, message)| {
-                let locations: Vec<_> = self.diagnostic_mod_error_locations(&key).into_iter()
-                    .filter(|location| scope.includes_location(location)).collect();
+                let locations = self.diagnostic_mod_error_locations_scoped(&key, Some(&scope));
                 (!locations.is_empty()).then_some((key, message, locations))
             }).collect();
             let count = errors.len();
@@ -1362,6 +1405,14 @@ impl App {
                 }
             });
         });
+        if focus.is_none() {
+            ui.ctx()
+                .data_mut(|data| data.remove::<(ModSpecification, Instant)>(focus_id));
+        } else {
+            // A worker normally requests repaint on completion; also bound the
+            // lifetime of targets for errors which have since disappeared.
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
         if let Some(location) = remove_error_target {
             self.remove_diagnostic_mod_error(location, ui.ctx());
         } else if let Some(target) = show_target {
@@ -1530,7 +1581,7 @@ fn diagnostic_mod_error_description(kind: ModErrorKind, detail: &str) -> (&'stat
         ModErrorKind::MissingPak => ("Missing PAK", "ZIP archive does not contain a PAK file."),
         ModErrorKind::Pak => ("PAK error", detail),
         ModErrorKind::FileAccess => ("File access error", detail),
-        ModErrorKind::Provider => ("Provider error", detail),
+        ModErrorKind::Provider | ModErrorKind::ProviderMetadata => ("Provider error", detail),
         ModErrorKind::Other => ("Mod error", detail),
     }
 }
@@ -1539,6 +1590,14 @@ impl App {
     fn diagnostic_mod_error_locations(
         &self,
         key: &crate::gui::app::state::ProblematicModKey,
+    ) -> Vec<DiagnosticModErrorLocation> {
+        self.diagnostic_mod_error_locations_scoped(key, None)
+    }
+
+    fn diagnostic_mod_error_locations_scoped(
+        &self,
+        key: &crate::gui::app::state::ProblematicModKey,
+        scope: Option<&ActiveDiagnosticScope>,
     ) -> Vec<DiagnosticModErrorLocation> {
         let mut locations = Vec::new();
         let mut add =
@@ -1557,6 +1616,9 @@ impl App {
                 }
             };
         for (profile, data) in &self.state.mod_data.profiles {
+            if scope.is_some_and(|scope| scope.profile_id.is_none() || scope.profile != *profile) {
+                continue;
+            }
             for entry in &data.mods {
                 if let ModOrGroup::Individual(member) = entry {
                     add(member, Some(profile.as_str()), None);
@@ -1564,6 +1626,9 @@ impl App {
             }
         }
         for (group, data) in &self.state.mod_data.groups {
+            if scope.is_some_and(|scope| !scope.groups.contains(group)) {
+                continue;
+            }
             for member in &data.mods {
                 add(member, None, Some(group.as_str()));
             }
@@ -1590,7 +1655,7 @@ impl App {
             .problematic_errors()
             .any(|(key, _)| key == location.key)
             || !self
-                .diagnostic_mod_error_locations(&location.key)
+                .diagnostic_mod_error_locations_scoped(&location.key, Some(&scope))
                 .iter()
                 .filter(|current| scope.includes_location(current))
                 .any(|current| {
@@ -1657,18 +1722,29 @@ impl App {
             return;
         }
         self.status_state.mod_error_revision = Some(revision);
-        let removed: Vec<_> = self
+        let keys: Vec<_> = self
             .status_state
             .problematic_errors()
             .map(|(key, _)| key)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let specs: Vec<_> = crate::mod_identity::all_specs(&self.state.mod_data)
+            .into_iter()
+            .map(|spec| {
+                let info = self.state.store.get_mod_info(&spec);
+                (spec, info)
+            })
+            .collect();
+        let removed: Vec<_> = keys
+            .into_iter()
             .filter(|key| {
-                self.diagnostic_mod_error_locations(key).is_empty()
-                    && !crate::mod_identity::all_specs(&self.state.mod_data)
-                        .iter()
-                        .any(|spec| {
-                            self.state.store.get_mod_info(spec).is_none()
-                                && self.status_state.unresolved_archive_reference(key, spec)
-                        })
+                !specs.iter().any(|(spec, info)| {
+                    key.matches(spec, info.as_ref())
+                        || (info.is_none()
+                            && self.status_state.unresolved_archive_reference(key, spec))
+                })
             })
             .collect();
         for key in removed {

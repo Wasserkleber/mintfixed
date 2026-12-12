@@ -126,6 +126,10 @@ impl LintMods {
                     }
                 }
             }
+            let profile_id = app.active_profile_id();
+            if let Some(action) = &mut app.status_state.last_action {
+                action.profile_id = profile_id;
+            }
             app.lint_state.lint_rid = None;
         }
     }

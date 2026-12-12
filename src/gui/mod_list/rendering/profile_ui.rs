@@ -309,9 +309,25 @@ impl App {
                 Vec::new()
             };
             let profile_end = profile.mods.len();
+            // Share one per-source snapshot between headers, sorted rows and members.
+            let row_metadata =
+                std::cell::RefCell::new(HashMap::<ModSpecification, Option<ModInfo>>::new());
+            let row_errors =
+                std::cell::RefCell::new(HashMap::<ModSpecification, Vec<String>>::new());
+            macro_rules! cached_row_info {
+                ($app:ident, $spec:expr) => {{
+                    let spec: &ModSpecification = $spec;
+                    row_metadata
+                        .borrow_mut()
+                        .entry(spec.clone())
+                        .or_insert_with(|| $app.state.store.get_mod_info(spec))
+                        .clone()
+                }};
+            }
             // Share the exact error conditions between individual rows and group headers.
             macro_rules! collect_mod_row_errors {
                 ($app:ident, $mc:ident, $info:ident) => {{
+                    row_errors.borrow_mut().entry($mc.spec.clone()).or_insert_with(|| {
                     let mut errors = Vec::new();
                     if let Some(rule) = mint_lib::mod_replacements::removal_for(&$mc.spec) {
                         errors.push(format!("{} will be skipped during installation. {}", rule.original_name, rule.description));
@@ -324,6 +340,7 @@ impl App {
                     }
                     $app.status_state.append_matching_mod_errors(&$mc.spec, $info.as_ref(), &mut errors);
                     errors
+                    }).clone()
                 }};
             }
             let row_has_error = std::cell::Cell::new(false);
@@ -337,7 +354,7 @@ impl App {
                     })
                 } else {
                     sorted_mod_indices(None, items, sorting_config.as_ref(), |spec| {
-                        self.state.store.get_mod_info(spec)
+                        cached_row_info!(self, spec)
                     })
                 };
                 for (visual_index, flat_index) in order.into_iter().enumerate() {
