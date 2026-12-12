@@ -991,6 +991,135 @@ fn diagnostic_fallbacks(reasons: &[String], details: &[PendingChange]) -> Vec<Pe
         .collect()
 }
 
+// Keep the full verification reasons and diagnostic rows intact. Only the
+// toolbar presentation groups component files into a human-readable summary.
+fn tooltip_component_file(detail: &PendingChange) -> Option<&str> {
+    if detail.specification.is_some() {
+        return None;
+    }
+    [
+        "Installed file changed: ",
+        "Installed file missing or unreadable: ",
+        "Unexpected installed file: ",
+    ]
+    .iter()
+    .find_map(|prefix| detail.description.strip_prefix(*prefix))
+}
+
+fn crash_reporter_marker_version(name: &str) -> Option<&str> {
+    let version = name.strip_prefix("bpcrash-")?.strip_suffix(".installed")?;
+    // Require a recognizable release version, not a temporary marker file.
+    let core = version.split_once('-').map_or(version, |(core, _)| core);
+    if core.split('.').count() != 3
+        || !core
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+    {
+        return None;
+    }
+    Some(version)
+}
+
+fn component_tooltip_reasons(reasons: &[String], details: &[PendingChange]) -> Vec<String> {
+    const REPORTER: &str = "BP-Crash-Reporter";
+    let mut result = Vec::new();
+    let mut emitted_files = std::collections::BTreeSet::new();
+    for reason in reasons {
+        let setting = match reason.as_str() {
+            "BP-Crash-Reporter setting changed" | "Crash reporter setting changed" => {
+                Some((REPORTER, "Crash Reporter"))
+            }
+            "DLL Mods setting changed" => Some(("DLL Mods", "DLL Mods")),
+            "Bitfix changed" => Some(("Bitfix", "Bitfix")),
+            _ => None,
+        };
+        if let Some((group, label)) = setting {
+            let transition = details.iter().find(|detail| {
+                detail.group == group
+                    && detail.specification.is_none()
+                    && matches!(
+                        detail.description.as_str(),
+                        "Disabled -> Enabled" | "Enabled -> Disabled"
+                    )
+            });
+            if let Some(transition) = transition {
+                let state = if transition.tone == ChangeTone::Added {
+                    "enabled"
+                } else {
+                    "disabled"
+                };
+                result.push(format!("{label} {state}"));
+                // Bitfix can have script changes as well as a setting transition.
+                if group == "Bitfix"
+                    && details
+                        .iter()
+                        .any(|d| d.group == group && d.specification.is_some())
+                {
+                    result.push("Bitfix scripts changed".into());
+                }
+                continue;
+            }
+        }
+        let Some(name) = reason.strip_prefix("Installed file changed: ") else {
+            result.push(reason.clone());
+            continue;
+        };
+        // A basename alone is not sufficient to classify a file. Use the
+        // path-derived groups in Diagnostics; preserve ambiguous reasons.
+        let mut groups = details
+            .iter()
+            .filter(|detail| tooltip_component_file(detail) == Some(name))
+            .map(|detail| detail.group);
+        let Some(group) = groups.next() else {
+            result.push(reason.clone());
+            continue;
+        };
+        if !matches!(group, REPORTER | "Bitfix" | "DLL Mods") || groups.any(|other| other != group)
+        {
+            result.push(reason.clone());
+            continue;
+        }
+        if !emitted_files.insert(group) {
+            continue;
+        }
+        if group == REPORTER {
+            let versions = |tone| {
+                details
+                    .iter()
+                    .filter(|d| d.group == REPORTER && d.tone == tone)
+                    .filter_map(tooltip_component_file)
+                    .filter_map(crash_reporter_marker_version)
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            let old = versions(ChangeTone::Removed);
+            let new = versions(ChangeTone::Added);
+            if old.len() == 1
+                && new.len() == 1
+                && old != new
+                && !reasons.iter().any(|r| r == "DRG installation changed")
+                && let (Some(old), Some(new)) = (old.first(), new.first())
+            {
+                result.push(format!("Crash Reporter updated ({old} -> {new})"));
+            } else {
+                result.push("Crash Reporter files changed".into());
+            }
+        } else {
+            let summary = if group == "Bitfix" {
+                "Bitfix files changed"
+            } else {
+                "Installed DLL files changed"
+            };
+            if !reasons.iter().any(|r| r == summary) {
+                result.push(summary.into());
+            }
+        }
+    }
+    result
+}
+
 #[derive(Default)]
 pub(crate) struct Tracker {
     record_path: Option<PathBuf>,
@@ -1019,7 +1148,7 @@ impl Tracker {
 
     fn pending_tooltip(&self) -> Option<String> {
         const MAX_VISIBLE: usize = 8;
-        let reasons = self.pending_reasons();
+        let reasons = component_tooltip_reasons(self.pending_reasons(), &self.details);
         if reasons.is_empty() {
             return None;
         }
@@ -1361,6 +1490,135 @@ mod tests {
             diagnostic_fallbacks(&["No verified installation record".into()], &[]).len(),
             1
         );
+    }
+
+    #[test]
+    fn installation_state_tooltip_groups_crash_reporter_version_update() {
+        let reasons = [
+            "Mintfixed build changed",
+            "Installed file changed: bpcrash-1.8.1.installed",
+            "Installed file changed: bpcrash-1.9.0.installed",
+            "Installed file changed: bpcrash.exe",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let details = vec![
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Removed,
+                None,
+                "Installed file missing or unreadable: bpcrash-1.8.1.installed",
+            ),
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Added,
+                None,
+                "Unexpected installed file: bpcrash-1.9.0.installed",
+            ),
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Modified,
+                None,
+                "Installed file changed: bpcrash.exe",
+            ),
+        ];
+        let tracker = Tracker {
+            reasons,
+            details,
+            ..Default::default()
+        };
+        assert_eq!(
+            tracker.tooltip(),
+            "Installation required\n- Mintfixed build changed\n- Crash Reporter updated (1.8.1 -> 1.9.0)"
+        );
+        assert!(
+            tracker
+                .update_cache_tooltip()
+                .contains("Crash Reporter updated (1.8.1 -> 1.9.0)")
+        );
+        assert_eq!(tracker.pending_reasons().len(), 4);
+        assert_eq!(tracker.diagnostic_changes().count(), 3);
+    }
+
+    #[test]
+    fn installation_state_tooltip_groups_component_files_without_guessing_versions() {
+        let reasons = [
+            "BP-Crash-Reporter setting changed",
+            "Installed file changed: bpcrash.exe",
+            "Installed file changed: bpcrash-1.9.0.installed",
+            "Installed file changed: d3d9.dll",
+            "Installed file changed: fix.lua",
+            "Installed DLL files changed",
+            "Installed file changed: mods_P.pak",
+        ]
+        .map(str::to_owned);
+        let details = vec![
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Added,
+                None,
+                "Disabled -> Enabled",
+            ),
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Modified,
+                None,
+                "Installed file changed: bpcrash.exe",
+            ),
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Added,
+                None,
+                "Unexpected installed file: bpcrash-1.9.0.installed",
+            ),
+            PendingChange::new(
+                "Bitfix",
+                ChangeTone::Modified,
+                None,
+                "Installed file changed: d3d9.dll",
+            ),
+            PendingChange::new(
+                "Bitfix",
+                ChangeTone::Modified,
+                None,
+                "Installed file changed: fix.lua",
+            ),
+        ];
+        assert_eq!(
+            component_tooltip_reasons(&reasons, &details),
+            [
+                "Crash Reporter enabled",
+                "Crash Reporter files changed",
+                "Bitfix files changed",
+                "Installed DLL files changed",
+                "Installed file changed: mods_P.pak"
+            ]
+        );
+        assert_eq!(component_tooltip_reasons(&reasons, &[]), reasons);
+        assert_eq!(
+            crash_reporter_marker_version("bpcrash-1.9.0.installed.new"),
+            None
+        );
+    }
+
+    #[test]
+    fn installation_state_tooltip_preserves_ambiguous_file_changes() {
+        let reasons = ["Installed file changed: shared.dll".to_owned()];
+        let details = [
+            PendingChange::new(
+                "BP-Crash-Reporter",
+                ChangeTone::Modified,
+                None,
+                "Installed file changed: shared.dll",
+            ),
+            PendingChange::new(
+                "Installation files and verification",
+                ChangeTone::Modified,
+                None,
+                "Installed file changed: shared.dll",
+            ),
+        ];
+        assert_eq!(component_tooltip_reasons(&reasons, &details), reasons);
     }
 
     fn fixture() -> Fingerprint {
