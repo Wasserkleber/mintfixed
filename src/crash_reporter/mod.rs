@@ -32,10 +32,10 @@ pub(crate) use windows_process::stop;
 #[cfg(target_os = "windows")]
 use windows_process::target_game_is_running;
 
-const VERSION: &str = "1.8.1";
-const ZIP_URL: &str = "https://github.com/Elytras/BP-Crash-Reporter/releases/download/1.8.1/bpcrash-1.8.1-windows.zip";
-// Pinned to the checksum published with upstream release 1.8.1.
-const ZIP_SHA256: &str = "cf260277780a08bcdfac700ca546100d90db6feb0384381c9c74b638d6313cc4";
+const VERSION: &str = "1.9.0";
+const ZIP_URL: &str = "https://github.com/Elytras/BP-Crash-Reporter/releases/download/1.9.0/bpcrash-1.9.0-windows.zip";
+// Pinned to the checksum published with upstream release 1.9.0.
+const ZIP_SHA256: &str = "a132d8f4363d4ae5f0b6f7f5192c61af2750baa06fa97d9502c23196b5fae1b3";
 const MAX_ZIP_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_EXE_BYTES: u64 = 16 * 1024 * 1024;
 
