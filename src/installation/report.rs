@@ -1,7 +1,10 @@
 //! Successful-install counts and skipped occurrences, captured before deduplication.
 #[derive(Debug, Default)]
 pub(crate) struct InstallReport {
+    /// Total installed entries, including DLLs; kept for existing consumers.
     pub installed: usize,
+    /// Of the total, DLLs successfully included in the native execution allowlist.
+    pub native_installed: usize,
     pub skipped: Vec<SkippedMod>,
     pub diagnostics_errors: Vec<String>,
     pub bitfix_active: bool,
@@ -28,6 +31,10 @@ pub(crate) struct AssetConflictItem {
 }
 
 pub(crate) const REMOVAL_REASON: &str = "known broken mod (removal rule)";
+pub(crate) const NATIVE_NONLOCAL_REASON: &str = "native DLL mods must be local files";
+pub(crate) const NATIVE_UNREADABLE_REASON: &str = "native DLL could not be read";
+pub(crate) const NATIVE_UNTRUSTED_REASON: &str =
+    "native DLL not trusted (never reviewed, or the file changed since)";
 
 #[derive(Debug)]
 pub(crate) struct SkippedMod {
@@ -38,22 +45,54 @@ pub(crate) struct SkippedMod {
 
 impl InstallReport {
     pub fn summary(&self) -> String {
-        let mods = if self.installed == 1 { "mod" } else { "mods" };
-        let removed = self
+        let ordinary = self.installed.saturating_sub(self.native_installed);
+        let mods = if ordinary == 1 { "mod" } else { "mods" };
+        let dlls = if self.native_installed == 1 {
+            "DLL"
+        } else {
+            "DLLs"
+        };
+        let count = |reason: &str| {
+            self.skipped
+                .iter()
+                .filter(|entry| entry.reason == reason)
+                .count()
+        };
+        let removed = count(REMOVAL_REASON);
+        let untrusted = count(NATIVE_UNTRUSTED_REASON);
+        let unreadable = count(NATIVE_UNREADABLE_REASON);
+        let nonlocal = count(NATIVE_NONLOCAL_REASON);
+        let duplicate_count =
+            count("same resolved mod file") + count("identical local/HTTP file contents");
+        let other = self
             .skipped
-            .iter()
-            .filter(|entry| entry.reason == REMOVAL_REASON)
-            .count();
-        let duplicate_count = self.skipped.len() - removed;
+            .len()
+            .saturating_sub(removed + untrusted + unreadable + nonlocal + duplicate_count);
         let duplicates = if duplicate_count == 1 {
             "duplicate"
         } else {
             "duplicates"
         };
-        let mut summary = format!(
-            "Installed {} {mods}. Skipped {duplicate_count} {duplicates}.",
-            self.installed,
-        );
+        let installed = match (ordinary, self.native_installed) {
+            (0, n) if n > 0 => format!("Installed {n} {dlls}."),
+            (n, d) if d > 0 => format!("Installed {n} {mods} and {d} {dlls}."),
+            (n, _) => format!("Installed {n} {mods}."),
+        };
+        let mut summary = format!("{installed} Skipped {duplicate_count} {duplicates}.");
+        for (n, reason) in [
+            (untrusted, "untrusted"),
+            (unreadable, "unreadable"),
+            (nonlocal, "non-local"),
+        ] {
+            if n > 0 {
+                let label = if n == 1 { "DLL" } else { "DLLs" };
+                summary.push_str(&format!(" Skipped {n} {reason} {label}."));
+            }
+        }
+        if other > 0 {
+            let label = if other == 1 { "entry" } else { "entries" };
+            summary.push_str(&format!(" Skipped {other} other {label}."));
+        }
         if removed > 0 {
             let label = if removed == 1 { "mod" } else { "mods" };
             summary.push_str(&format!(" Skipped {removed} known broken {label}."));
@@ -104,6 +143,49 @@ impl InstallReport {
 #[cfg(test)]
 mod tests {
     use super::InstallReport;
+
+    #[test]
+    fn summary_counts_dlls_and_skip_reasons_separately() {
+        use super::{
+            NATIVE_NONLOCAL_REASON, NATIVE_UNREADABLE_REASON, NATIVE_UNTRUSTED_REASON,
+            REMOVAL_REASON, SkippedMod,
+        };
+        let skipped = [
+            NATIVE_UNTRUSTED_REASON,
+            NATIVE_UNTRUSTED_REASON,
+            NATIVE_UNREADABLE_REASON,
+            NATIVE_NONLOCAL_REASON,
+            "same resolved mod file",
+            "identical local/HTTP file contents",
+            REMOVAL_REASON,
+            "another reason",
+        ]
+        .into_iter()
+        .map(|reason| SkippedMod {
+            name: "example".into(),
+            location: "profile".into(),
+            reason,
+        })
+        .collect();
+        let mut report = InstallReport {
+            installed: 188,
+            native_installed: 12,
+            skipped,
+            asset_conflicts: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            report.summary(),
+            "Installed 176 mods and 12 DLLs. Skipped 2 duplicates. Skipped 2 untrusted DLLs. Skipped 1 unreadable DLL. Skipped 1 non-local DLL. Skipped 1 other entry. Skipped 1 known broken mod."
+        );
+        report.installed = 1;
+        report.native_installed = 1;
+        report.skipped.clear();
+        assert_eq!(report.summary(), "Installed 1 DLL. Skipped 0 duplicates.");
+        report.installed = 0;
+        report.native_installed = 0;
+        assert_eq!(report.summary(), "Installed 0 mods. Skipped 0 duplicates.");
+    }
 
     #[test]
     fn summary_includes_only_successful_components() {

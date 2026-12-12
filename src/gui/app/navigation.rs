@@ -281,7 +281,7 @@ fn navigation_header(
                     let native_mods = draw_tab(
                         ui,
                         MainTab::NativeMods,
-                        "Native Mods",
+                        "DLLs",
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/native_mods.svg"
                         )),

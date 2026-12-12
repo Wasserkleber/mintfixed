@@ -147,6 +147,10 @@ pub struct Config {
     /// Native Lua binary patches are explicitly opt-in, including for existing configs.
     #[serde(default)]
     pub bitfix_enabled: bool,
+    /// Global opt-in for DLL integration. Existing configs retain their previous behavior;
+    /// newly created configs default to off.
+    #[serde(default = "default_true")]
+    pub native_mods_enabled: bool,
     /// Open a separate Windows console for GUI launches, on the next restart.
     #[serde(default)]
     pub show_startup_console: bool,
@@ -167,6 +171,9 @@ pub struct Config {
     /// reviewed. A changed file is untrusted again.
     #[serde(default)]
     pub native_mods_trusted: std::collections::BTreeMap<String, String>,
+    /// Last explicitly confirmed ordered DLL snapshot; not a trust or authorization grant.
+    #[serde(default)]
+    pub native_mods_last_confirmation: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -247,11 +254,13 @@ impl Default for Config!["0.0.0"] {
             show_changelog: true,
             bundled_crash_reporter: true,
             bitfix_enabled: false,
+            native_mods_enabled: false,
             show_startup_console: false,
             strict_cache_update: false,
             archive_unused_on_update: false,
             installation_history_enabled: true,
             native_mods_trusted: Default::default(),
+            native_mods_last_confirmation: None,
         }
     }
 }
@@ -261,6 +270,7 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
         MetaConfig {
             bundled_crash_reporter: value.bundled_crash_reporter,
             bitfix_enabled: value.bitfix_enabled,
+            native_mods_enabled: value.native_mods_enabled,
             native_mods_trusted: value.native_mods_trusted.clone(),
             native_mods_approved: None,
             native_data_dir: None,
@@ -273,6 +283,24 @@ mod state_config_save_failure_tests {
     use super::*;
 
     #[test]
+    fn native_mods_master_switch_defaults_off_and_preserves_legacy_authorization() {
+        let mut fresh = <Config!["0.0.0"]>::default();
+        assert!(!fresh.native_mods_enabled);
+        fresh
+            .native_mods_trusted
+            .insert("a.dll".into(), "hash".into());
+        let mut old = serde_json::to_value(&fresh).unwrap();
+        old.as_object_mut().unwrap().remove("native_mods_enabled");
+        let loaded: Config!["0.0.0"] = serde_json::from_value(old).unwrap();
+        assert!(loaded.native_mods_enabled);
+        assert_eq!(loaded.native_mods_trusted, fresh.native_mods_trusted);
+        let roundtrip: Config!["0.0.0"] =
+            serde_json::from_value(serde_json::to_value(&fresh).unwrap()).unwrap();
+        assert!(!roundtrip.native_mods_enabled);
+        assert_eq!(roundtrip.native_mods_trusted, fresh.native_mods_trusted);
+    }
+
+    #[test]
     fn bitfix_defaults_to_off_for_new_and_legacy_configurations() {
         let fresh = <Config!["0.0.0"]>::default();
         assert!(!fresh.bitfix_enabled);
@@ -280,6 +308,26 @@ mod state_config_save_failure_tests {
         legacy.as_object_mut().unwrap().remove("bitfix_enabled");
         let loaded: Config!["0.0.0"] = serde_json::from_value(legacy).unwrap();
         assert!(!loaded.bitfix_enabled);
+    }
+
+    #[test]
+    fn native_confirmation_receipt_defaults_to_none_and_roundtrips() {
+        let mut config = VersionAnnotatedConfig::default();
+        assert!(config.native_mods_last_confirmation.is_none());
+        config.native_mods_last_confirmation = Some("receipt".into());
+        let value = serde_json::to_value(&config).unwrap();
+        let loaded: VersionAnnotatedConfig = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            loaded.native_mods_last_confirmation.as_deref(),
+            Some("receipt")
+        );
+        let mut legacy = value;
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("native_mods_last_confirmation");
+        let loaded: VersionAnnotatedConfig = serde_json::from_value(legacy).unwrap();
+        assert!(loaded.native_mods_last_confirmation.is_none());
     }
 
     #[test]

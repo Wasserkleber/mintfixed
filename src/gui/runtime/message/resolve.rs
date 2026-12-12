@@ -72,9 +72,15 @@ impl ResolveMods {
         ctx: &egui::Context,
         specs: Vec<ModSpecification>,
     ) {
+        if !app.state.config.native_mods_enabled {
+            app.status_state.last_action = Some(LastAction::failure(
+                "DLL mods are disabled globally.".into(),
+            ));
+            return;
+        }
         if specs.is_empty() || !specs.iter().all(crate::native_mods::is_native_spec) {
             app.status_state.last_action = Some(LastAction::failure(
-                "The Native Mods tab only accepts .dll files.".into(),
+                "The DLLs tab only accepts .dll files.".into(),
             ));
             return;
         }
@@ -303,6 +309,8 @@ impl ResolveMods {
                     // `resolve_mods` returns a HashMap, so its iteration order cannot
                     // be used to reconstruct the order of pasted mods.
                     // Insert explicit mods in reverse order at index 0.
+                    let native_only = !self.specs.is_empty()
+                        && self.specs.iter().all(crate::native_mods::is_native_spec);
                     let mut ordered_mods = Vec::with_capacity(resolved_mods.len());
                     ordered_mods.extend(
                         crate::mod_identity::take_explicit(
@@ -410,16 +418,20 @@ impl ResolveMods {
                     if app.resolve_state.resolve_mod == self.input {
                         app.resolve_state.resolve_mod.clear();
                     }
-                    app.status_state.last_action = Some(LastAction::success(format!(
-                        "Added {} mod{} to {}",
-                        explicit_inserted + dependencies_inserted,
-                        if explicit_inserted + dependencies_inserted == 1 {
-                            ""
-                        } else {
-                            "s"
-                        },
-                        destination
-                    )));
+                    if native_only {
+                        app.install_state
+                            .installation_tracker
+                            .recheck_preserving_record();
+                    }
+                    let added = explicit_inserted + dependencies_inserted;
+                    let message = if native_only {
+                        let label = if added == 1 { "DLL mod" } else { "DLL mods" };
+                        format!("Added {added} {label} to {destination}")
+                    } else {
+                        let label = if added == 1 { "mod" } else { "mods" };
+                        format!("Added {added} {label} to {destination}")
+                    };
+                    app.status_state.last_action = Some(LastAction::success(message));
                 }
                 Err(ProviderError::NoProvider { url: _, factory }) => {
                     app.window_provider_parameters =

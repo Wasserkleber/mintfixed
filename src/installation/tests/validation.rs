@@ -497,6 +497,7 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
     assert_eq!(selected.skipped[1].location, entries[2].location);
     let report = crate::installation::report::InstallReport {
         installed: 1,
+        native_installed: 0,
         skipped: selected.skipped,
         diagnostics_errors: Vec::new(),
         bitfix_active: false,

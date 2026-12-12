@@ -114,10 +114,17 @@ pub(crate) struct Fingerprint {
     game_file: FileStamp,
     bundled_crash_reporter: bool,
     bitfix_enabled: bool,
+    /// Old fingerprints predate the master switch and allowed native mods.
+    #[serde(default = "legacy_native_mods_enabled")]
+    native_mods_enabled: bool,
     /// Native DLL trust: a granted or revoked trust changes what an install would do.
     #[serde(default)]
     native_mods_trusted: std::collections::BTreeMap<String, String>,
     entries: Vec<Entry>,
+}
+
+fn legacy_native_mods_enabled() -> bool {
+    true
 }
 
 impl Fingerprint {
@@ -140,6 +147,9 @@ impl Fingerprint {
         let entries = entries
             .iter()
             .filter(|entry| config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+            .filter(|entry| {
+                config.native_mods_enabled || !crate::native_mods::is_native_spec(&entry.spec)
+            })
             .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
             .map(|entry| {
                 let local = !entry.spec.url.contains("://");
@@ -165,6 +175,7 @@ impl Fingerprint {
             game_file: FileStamp::read(game_pak)?,
             bundled_crash_reporter: config.bundled_crash_reporter,
             bitfix_enabled: config.bitfix_enabled,
+            native_mods_enabled: config.native_mods_enabled,
             native_mods_trusted: config.native_mods_trusted.clone(),
             entries,
         })
@@ -330,9 +341,22 @@ impl Record {
         {
             reasons.push("Bitfix changed".into());
         }
-        if before.native_mods_trusted != desired.native_mods_trusted {
-            reasons.push("Native mod trust changed".into());
+        if before.native_mods_enabled != desired.native_mods_enabled {
+            reasons.push("DLL Mods setting changed".into());
         }
+        if before.native_mods_trusted != desired.native_mods_trusted {
+            reasons.push("DLL trust changed".into());
+        }
+        let is_dll = |entry: &&Entry| {
+            crate::native_mods::is_native_spec(&ModSpecification::new(entry.specification.clone()))
+        };
+        let (old_dlls, old_paks): (Vec<_>, Vec<_>) = old_mods.iter().copied().partition(is_dll);
+        let (new_dlls, new_paks): (Vec<_>, Vec<_>) = new_mods.iter().copied().partition(is_dll);
+        dll_change_reasons(&old_dlls, &new_dlls, &mut reasons);
+        if old_dlls == new_dlls && old_paks == new_paks && old_mods != new_mods {
+            reasons.push("Mod and DLL relative load order changed".into());
+        }
+        let (old_mods, new_mods) = (old_paks, new_paks);
         if old_mods != new_mods {
             let mut old = old_mods
                 .iter()
@@ -372,6 +396,7 @@ impl Record {
         match actual {
             None => reasons.push("An installed component is missing or unreadable".into()),
             Some(actual) => {
+                let mut native_component_changed = false;
                 for path in self
                     .components
                     .keys()
@@ -379,6 +404,10 @@ impl Record {
                     .collect::<std::collections::BTreeSet<_>>()
                 {
                     if !same_component(self.components.get(path), actual.get(path)) {
+                        if is_native_component(path) {
+                            native_component_changed = true;
+                            continue;
+                        }
                         reasons.push(format!(
                             "Installed file changed: {}",
                             path.file_name()
@@ -387,10 +416,68 @@ impl Record {
                         ));
                     }
                 }
+                if native_component_changed {
+                    reasons.push("Installed DLL files changed".into());
+                }
             }
         }
         reasons
     }
+}
+
+// Report changes to the enabled DLL set, not to the unrelated PAK mod list.
+// A fingerprint cannot distinguish a newly imported DLL from a newly enabled one.
+fn dll_change_reasons(old: &[&Entry], new: &[&Entry], reasons: &mut Vec<String>) {
+    let mut old_specs = old.iter().map(|e| &e.specification).collect::<Vec<_>>();
+    let mut new_specs = new.iter().map(|e| &e.specification).collect::<Vec<_>>();
+    old_specs.sort();
+    new_specs.sort();
+    if old_specs != new_specs {
+        reasons.push("DLL selection changed".into());
+    } else {
+        if old
+            .iter()
+            .map(|e| &e.specification)
+            .ne(new.iter().map(|e| &e.specification))
+        {
+            reasons.push("DLL load order changed".into());
+        }
+        let mut old_versions = old
+            .iter()
+            .map(|e| (&e.specification, &e.resolved, &e.local_digest))
+            .collect::<Vec<_>>();
+        let mut new_versions = new
+            .iter()
+            .map(|e| (&e.specification, &e.resolved, &e.local_digest))
+            .collect::<Vec<_>>();
+        old_versions.sort();
+        new_versions.sort();
+        if old_versions != new_versions {
+            reasons.push("DLL file contents changed".into());
+        }
+    }
+}
+
+fn is_native_component(path: &Path) -> bool {
+    use mint_lib::native_manifest::{BOOTSTRAP, DIR, LEGACY_DIR, MANIFEST, is_safe_name};
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case(BOOTSTRAP) {
+        return true;
+    }
+    let parent = path.parent();
+    let native_storage = parent
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(DIR));
+    let legacy_storage = parent
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(LEGACY_DIR));
+    (native_storage || legacy_storage)
+        && (name.eq_ignore_ascii_case(MANIFEST) || is_safe_name(name))
 }
 
 fn read_record(path: &Path) -> Option<Record> {
@@ -422,6 +509,9 @@ impl HistoryCapture {
             .ok()?
             .into_iter()
             .filter(|entry| bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+            .filter(|entry| {
+                state.config.native_mods_enabled || !crate::native_mods::is_native_spec(&entry.spec)
+            })
             .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
             .map(|entry| entry.spec.url)
             .collect();
@@ -707,6 +797,15 @@ impl Tracker {
         self.installation_required()
     }
 
+    /// Re-evaluate the installed baseline against the current profile and outputs.
+    /// A trust or setting change is not a new installation: keep its old record
+    /// so the tooltip can explain exactly what changed. Discard stale workers.
+    pub(crate) fn recheck_preserving_record(&mut self) {
+        self.last_checked = None;
+        self.checking = None;
+        self.revisions = None;
+    }
+
     pub(crate) fn invalidate(&mut self, state: &State) {
         self.set_record(state, None);
     }
@@ -751,6 +850,7 @@ mod tests {
             },
             bundled_crash_reporter: true,
             bitfix_enabled: false,
+            native_mods_enabled: true,
             native_mods_trusted: Default::default(),
             entries: vec![
                 Entry {
@@ -788,6 +888,35 @@ mod tests {
         desired.bitfix_enabled = false;
         desired.entries[0].specification = "another".into();
         assert!(!capture.matches(&desired));
+    }
+
+    #[test]
+    fn installation_state_recheck_preserves_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let record = Record {
+            schema: SCHEMA,
+            fingerprint: fixture(),
+            components: BTreeMap::new(),
+        };
+        write_atomic(&path, &Some(record.clone())).unwrap();
+        let mut tracker = Tracker {
+            record_path: Some(path.clone()),
+            last_checked: Some(Instant::now()),
+            ..Default::default()
+        };
+        let revision = (1, 2, (3, 4));
+        let (_tx, rx) = mpsc::channel();
+        tracker.revisions = Some(revision);
+        tracker.checking = Some((revision, rx));
+        tracker.reasons.push("DLL trust changed".into());
+        tracker.recheck_preserving_record();
+        assert_eq!(read_record(&path), Some(record));
+        assert_eq!(tracker.record_path, Some(path));
+        assert!(tracker.last_checked.is_none());
+        assert!(tracker.revisions.is_none());
+        assert!(tracker.checking.is_none());
+        assert!(tracker.installation_required());
     }
 
     #[test]
@@ -935,6 +1064,91 @@ mod tests {
         let mut after = before.clone();
         after.entries.swap(1, 2);
         assert_eq!(changes(&after), ["Bitfix changed"]);
+    }
+
+    #[test]
+    fn installation_state_dll_changes_are_reported_separately() {
+        let mut before = fixture();
+        before.native_mods_enabled = true;
+        for name in [r"C:\mods\first.dll", r"C:\mods\second.dll"] {
+            before.entries.push(Entry {
+                specification: name.into(),
+                resolved: None,
+                local_digest: Some([1; 32]),
+            });
+        }
+        let record = Record {
+            schema: SCHEMA,
+            fingerprint: before.clone(),
+            components: BTreeMap::new(),
+        };
+        let changes = |after: &Fingerprint| record.reasons(after, Some(BTreeMap::new()));
+        let mut after = before.clone();
+        after.entries.push(Entry {
+            specification: r"C:\mods\third.dll".into(),
+            resolved: None,
+            local_digest: Some([1; 32]),
+        });
+        assert_eq!(changes(&after), ["DLL selection changed"]);
+        let mut after = before.clone();
+        after.entries.pop();
+        assert_eq!(changes(&after), ["DLL selection changed"]);
+        let mut after = before.clone();
+        after.entries.swap(2, 3);
+        assert_eq!(changes(&after), ["DLL load order changed"]);
+        let mut after = before.clone();
+        after.entries[2].local_digest = Some([2; 32]);
+        assert_eq!(changes(&after), ["DLL file contents changed"]);
+        let mut after = before.clone();
+        after
+            .native_mods_trusted
+            .insert(r"C:\mods\first.dll".into(), "hash".into());
+        assert_eq!(changes(&after), ["DLL trust changed"]);
+        let mut after = before.clone();
+        after.entries.swap(1, 2);
+        assert_eq!(changes(&after), ["Mod and DLL relative load order changed"]);
+    }
+
+    #[test]
+    fn installation_state_groups_native_component_changes() {
+        let before = fixture();
+        let stamp = Some(ComponentStamp {
+            metadata: before.game_file.clone(),
+            digest: Some([3; 32]),
+        });
+        let paths = [
+            "game/Binaries/Win64/mint_native.txt",
+            "data/native_mods/install-id/mint_installed.txt",
+            "data/native_mods/install-id/mintmod_first.dll",
+            "data/native_mods/install-id/mintmod_second.dll",
+            "game/Binaries/Win64/bitfix/mint_installed.txt",
+            "game/Binaries/Win64/d3d9.dll",
+        ];
+        let components: BTreeMap<_, _> = paths
+            .iter()
+            .map(|path| (PathBuf::from(path), stamp.clone()))
+            .collect();
+        let record = Record {
+            schema: SCHEMA,
+            fingerprint: before.clone(),
+            components: components.clone(),
+        };
+        assert!(record.reasons(&before, Some(components.clone())).is_empty());
+        let mut actual = components;
+        for path in &paths[..4] {
+            actual.remove(Path::new(path));
+        }
+        assert_eq!(
+            record.reasons(&before, Some(actual.clone())),
+            ["Installed DLL files changed"]
+        );
+        actual.remove(Path::new(paths[4]));
+        actual.remove(Path::new(paths[5]));
+        let reasons = record.reasons(&before, Some(actual));
+        assert_eq!(reasons.len(), 3);
+        assert!(reasons.contains(&"Installed DLL files changed".to_owned()));
+        assert!(reasons.contains(&"Installed file changed: mint_installed.txt".to_owned()));
+        assert!(reasons.contains(&"Installed file changed: d3d9.dll".to_owned()));
     }
 
     #[test]

@@ -145,6 +145,9 @@ async fn integrate_async(
     if !config.bitfix_enabled {
         entries.retain(|entry| !crate::bitfix::is_patch_spec(&entry.spec));
     }
+    if !config.native_mods_enabled {
+        entries.retain(|entry| !crate::native_mods::is_native_spec(&entry.spec));
+    }
     let mut refreshed = HashSet::new();
     let (selection, paths, resolved) = loop {
         match prepare_installation(&store, ctx.clone(), &entries, rid, message_tx.clone()).await {

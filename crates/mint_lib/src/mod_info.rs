@@ -210,6 +210,9 @@ pub struct MetaConfig {
     /// Integration-only opt-in; the game hook does not need this setting.
     #[serde(skip)]
     pub bitfix_enabled: bool,
+    /// Integration-only master switch; not part of game-side metadata.
+    #[serde(skip)]
+    pub native_mods_enabled: bool,
     /// Integration-only: native (DLL) mods the user trusted, path -> SHA-256. The hook reads
     /// the allowlist the game-folder pointer names instead.
     #[serde(skip)]

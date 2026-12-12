@@ -26,7 +26,10 @@ impl App {
         let missing_files = unavailable_mods::install_blockers(
             data,
             &data.active_profile,
-            |spec| missing_local_files::is_missing_local_path(&spec.url),
+            |spec| {
+                (self.state.config.native_mods_enabled || !crate::native_mods::is_native_spec(spec))
+                    && missing_local_files::is_missing_local_path(&spec.url)
+            },
             |spec| spec.url.clone(),
         );
         if !missing_files.is_empty() {
@@ -60,7 +63,8 @@ impl App {
             data,
             &data.active_profile,
             |spec| {
-                mint_lib::mod_replacements::removal_for(spec).is_none()
+                (self.state.config.native_mods_enabled || !crate::native_mods::is_native_spec(spec))
+                    && mint_lib::mod_replacements::removal_for(spec).is_none()
                     && store.is_modio_unavailable(spec)
                     && !store.has_cached_modio_download(spec)
             },

@@ -1,7 +1,7 @@
 //! The Native Mods tab: native (DLL) mods of the active profile, kept apart from PAK mods and
 //! Bitfix. Adding, enabling, removing, trusting and revoking DLLs, their hashes and what the
-//! loader did with them at the last game start all live here, under a warning that never goes
-//! away. See docs/native_mods.md.
+//! loader did with them at the last game start all live here, under a session-dismissible risk
+//! warning. See docs/native_mods.md.
 //!
 //! Trust is per exact file (path + SHA-256), off by default, and given one DLL at a time in the
 //! review dialog. Nothing that changes trust runs while an install or cache update does: the
@@ -16,19 +16,14 @@ use crate::gui::*;
 use crate::native_mods::{is_native_spec, is_trusted};
 
 pub(in crate::gui) const REDIRECT_HINT: &str =
-    "Native DLL mods cannot be added here. Open the Native Mods tab in the navigation header.";
-
-const RISK: &str = "A native mod is a program, not a game asset. It runs inside DRG with your full \
-user rights: it can read or upload any file you can, steal saved logins and sessions, change or \
-delete your data and saves, and install other software. Nothing sandboxes it. Neither Mintfixed nor \
-mod.io has reviewed it, and a matching hash or a supported API version says nothing about whether \
-it is safe. Only trust a DLL you built yourself or whose author you trust as much as any program \
-you run.";
+    "Native DLL mods cannot be added here. Open the DLLs tab in the navigation header.";
 
 const BUSY_HINT: &str = "Wait for the running installation or cache update to finish.";
 
 #[derive(Default)]
 pub(in crate::gui) struct NativeModsUi {
+    // UI session state only: reset by Default on every application launch.
+    warning_dismissed: bool,
     review: Option<Review>,
     /// Newly added untrusted DLLs whose review opens next, one after another.
     queue: VecDeque<String>,
@@ -36,6 +31,8 @@ pub(in crate::gui) struct NativeModsUi {
     /// DLLs whose review already opened on its own this session.
     prompted: HashSet<String>,
     seen_revision: Option<u64>,
+    input: String,
+    search: String,
 }
 
 /// An install held for the confirmation, with what the dialog shows: every native DLL as hashed
@@ -48,6 +45,39 @@ struct PendingInstall {
 
 /// The exact `path -> SHA-256` set a confirmation approves: what the worker must find.
 type Approved = BTreeMap<String, String>;
+
+/// Receipt for exactly the ordered DLL rows shown in the confirmation. Ordinary
+/// PAK mods and Bitfix scripts are intentionally excluded. Hash fresh file
+/// contents, not the page's display cache; this receipt is not a trust grant.
+fn native_confirmation_key(
+    pak: &Path,
+    natives: &[(String, Trust, Option<String>)],
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let rows: Vec<_> = natives
+        .iter()
+        .map(|(path, trust, sha)| {
+            let state = match trust {
+                Trust::Trusted => "trusted",
+                Trust::Untrusted => "untrusted",
+                Trust::Changed => "changed",
+                Trust::Unreadable => "unreadable",
+                Trust::Hashing => "hashing",
+            };
+            (path, state, sha)
+        })
+        .collect();
+    let encoded = serde_json::to_vec(&("mintfixed-dll-confirmation-v1", pak, rows)).ok()?;
+    Some(hex::encode(Sha256::digest(encoded)))
+}
+
+fn confirmed_native_files(natives: &[(String, Trust, Option<String>)]) -> Approved {
+    natives
+        .iter()
+        .filter(|(_, trust, _)| *trust == Trust::Trusted)
+        .filter_map(|(path, _, sha)| Some((path.clone(), sha.as_ref()?.clone())))
+        .collect()
+}
 
 struct Review {
     path: String,
@@ -148,17 +178,38 @@ fn status_hover(r: &crate::native_mods::StatusRow) -> String {
 }
 
 /// The warning on the page and in both dialogs, in the app's own icon and colours.
+// Draw at the final physical pixel size, like the Bitfix list glyphs.
+fn native_warning_icon(ui: &mut Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let scale = ui.ctx().pixels_per_point();
+    let physical_width = (1.25 * scale).round().max(1.0);
+    // Odd-width strokes are centered on half-pixels, even-width strokes on whole pixels.
+    let offset = (physical_width % 2.0) * 0.5;
+    let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
+    let point = |x: f32, y: f32| egui::pos2(snap(rect.left() + x), snap(rect.top() + y));
+    let stroke = egui::Stroke::new(physical_width / scale, color);
+    let painter = ui.painter();
+    painter.add(egui::Shape::line(
+        vec![
+            point(7.0, 2.5),
+            point(9.0, 2.5),
+            point(14.5, 12.5),
+            point(13.5, 14.0),
+            point(2.5, 14.0),
+            point(1.5, 12.5),
+            point(7.0, 2.5),
+        ],
+        stroke,
+    ));
+    painter.line_segment([point(8.0, 6.0), point(8.0, 9.0)], stroke);
+    painter.circle_filled(point(8.0, 11.5), physical_width * 0.55 / scale, color);
+}
+
 fn warning(ui: &mut Ui, title: &str) {
-    let color = ui.visuals().warn_fg_color;
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::Image::new(egui::include_image!("../../assets/icons/warning.svg"))
-                .fit_to_exact_size(egui::vec2(16.0, 16.0))
-                .tint(color),
-        );
-        ui.label(RichText::new(title).strong().color(color));
-    });
-    ui.label(RISK);
+    ui.colored_label(ui.visuals().warn_fg_color, title);
 }
 
 /// One DLL of the active profile, with each kind of state kept apart.
@@ -180,6 +231,232 @@ impl Row {
     }
 }
 
+fn native_row_matches(row: &Row, filter: &str) -> bool {
+    filter.is_empty()
+        || row.path.to_lowercase().contains(filter)
+        || row
+            .group
+            .as_ref()
+            .is_some_and(|g| g.0.to_lowercase().contains(filter))
+}
+
+fn native_input_specs(input: &str) -> Result<Vec<ModSpecification>, &'static str> {
+    input
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let path = line
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(line);
+            let spec = ModSpecification::new(path.to_owned());
+            if path.contains("://") || !is_native_spec(&spec) || !Path::new(path).is_absolute() {
+                return Err(
+                    "Enter absolute local .dll file paths, one per line. URLs are not supported.",
+                );
+            }
+            Ok(spec)
+        })
+        .collect()
+}
+
+// Draw the DLL chip at list-icon size using Bitfix's pixel-aligned vector style.
+#[derive(Clone)]
+struct NativeDllDrag {
+    id: String,
+    press_origin: egui::Pos2,
+    row_origin: egui::Pos2,
+}
+
+fn native_dll_drag_handle(ui: &mut Ui, id: &str, row_origin: egui::Pos2, enabled: bool) {
+    // Same grip geometry as Drag::handle in the Mods list.
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(18.0, ui.spacing().interact_size.y),
+        if enabled {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let center = rect.center();
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    for offset in [-4.0, 0.0, 4.0] {
+        ui.painter().hline(
+            center.x - 5.0..=center.x + 5.0,
+            center.y + offset,
+            (1.5, color),
+        );
+    }
+    if enabled {
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::Grab)
+            .on_hover_text("Drag to move");
+        if response.drag_started()
+            && let Some(press_origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            response.dnd_set_drag_payload(NativeDllDrag {
+                id: id.to_owned(),
+                press_origin,
+                row_origin,
+            });
+            ui.ctx().request_repaint();
+        }
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    } else {
+        response
+            .on_hover_text("Clear search and finish active operations to reorder standalone DLLs. Shared-group members retain their group order.");
+    }
+}
+
+fn paint_native_dll_drag_row(
+    ui: &mut Ui,
+    id: &str,
+    draw: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let Some(drag) =
+        egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx()).filter(|drag| drag.id == id)
+    else {
+        return draw(ui);
+    };
+    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+        return draw(ui);
+    };
+    // Match Mods: paint the moving row above the list, but leave its original hitbox in place.
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("moving-native-dll-row"));
+    let painted = ui.scope_builder(egui::UiBuilder::new().layer_id(layer), |preview_ui| {
+        preview_ui.set_clip_rect(egui::Rect::EVERYTHING);
+        draw(preview_ui)
+    });
+    let current = painted.inner.rect.min;
+    let delta = (pointer - drag.press_origin) + (drag.row_origin - current);
+    ui.ctx()
+        .transform_layer_shapes(layer, egui::emath::TSTransform::from_translation(delta));
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    painted.inner
+}
+
+fn native_dll_drop_slot(ui: &Ui, rect: egui::Rect, index: usize) -> Option<(usize, egui::Rect)> {
+    let half_gap = ui.spacing().item_spacing.y * 0.5;
+    let mut hit = rect;
+    hit.min.y -= half_gap;
+    hit.max.y += half_gap;
+    if !ui.rect_contains_pointer(hit) {
+        return None;
+    }
+    let pointer = ui.ctx().pointer_interact_pos()?;
+    let after = pointer.y > rect.center().y;
+    let y = if after { rect.bottom() } else { rect.top() };
+    // Same rounded, inset insertion marker as the Mods list.
+    let marker = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, y),
+        egui::vec2((rect.width() - 16.0).max(0.0), 3.0),
+    );
+    Some((index + usize::from(after), marker))
+}
+
+fn native_dll_drag_auto_scroll(ui: &Ui) {
+    if egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx()).is_none() {
+        return;
+    }
+    let (pointer, down, dt) =
+        ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down(), i.stable_dt));
+    let view = ui.clip_rect();
+    let Some(pointer) = pointer.filter(|p| view.contains(*p) && down) else {
+        return;
+    };
+    if view.height() <= 0.0 {
+        return;
+    }
+    // Same speed and edge band as the Mods list.
+    let band = 80.0_f32.min(view.height() * 0.45);
+    let top = ((view.top() + band - pointer.y) / band).clamp(0.0, 1.0);
+    let bottom = ((pointer.y - (view.bottom() - band)) / band).clamp(0.0, 1.0);
+    let delta = (top * top - bottom * bottom) * 2_400.0 * dt.clamp(0.0, 0.05);
+    if delta != 0.0 {
+        ui.scroll_with_delta(egui::vec2(0.0, delta));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+// Reorder only the standalone DLL slots. PAKs and shared-group entries retain
+// their exact positions; never mutate a shared group from this tab.
+fn move_native_dll_slots<T>(items: &mut [T], slots: &[usize], from: usize, slot: usize) -> bool {
+    if from >= slots.len()
+        || slot > slots.len()
+        || slots.iter().any(|&i| i >= items.len())
+        || slots.windows(2).any(|p| p[0] >= p[1])
+    {
+        return false;
+    }
+    let destination = slot - usize::from(slot > from);
+    if destination == from {
+        return false;
+    }
+    if from < destination {
+        for i in from..destination {
+            items.swap(slots[i], slots[i + 1]);
+        }
+    } else {
+        for i in (destination..from).rev() {
+            items.swap(slots[i], slots[i + 1]);
+        }
+    }
+    true
+}
+
+fn native_row_glyph(ui: &mut Ui, enabled: bool) {
+    let (rect, badge) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let color = if enabled {
+            if ui.visuals().dark_mode {
+                egui::Color32::from_rgb(178, 155, 203)
+            } else {
+                egui::Color32::from_rgb(121, 89, 156)
+            }
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let scale = ui.ctx().pixels_per_point();
+        let physical_width = (1.25 * scale).round().max(1.0);
+        let offset = (physical_width % 2.0) * 0.5;
+        let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
+        let point = |x: f32, y: f32| egui::pos2(snap(rect.left() + x), snap(rect.top() + y));
+        let stroke = egui::Stroke::new(physical_width / scale, color);
+        let painter = ui.painter();
+        painter.rect_stroke(
+            egui::Rect::from_min_max(point(4.0, 4.0), point(12.0, 12.0)),
+            egui::CornerRadius::same(1),
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+        for p in [6.25, 9.75] {
+            painter.line_segment([point(p, 1.5), point(p, 4.0)], stroke);
+            painter.line_segment([point(p, 12.0), point(p, 14.5)], stroke);
+            painter.line_segment([point(1.5, p), point(4.0, p)], stroke);
+            painter.line_segment([point(12.0, p), point(14.5, p)], stroke);
+        }
+    }
+    badge.on_hover_text("Local native DLL");
+}
+
+fn native_status_color(ui: &Ui, state: mint_lib::native_manifest::LoadState) -> egui::Color32 {
+    use mint_lib::native_manifest::LoadState;
+    match state {
+        LoadState::Loaded => ui.visuals().text_color(),
+        LoadState::Pending => ui.visuals().weak_text_color(),
+        LoadState::Mapping | LoadState::Initializing => ui.visuals().warn_fg_color,
+        _ => ui.visuals().error_fg_color,
+    }
+}
+
 impl App {
     /// Called by `start_integrate_job`. Hashes every native DLL of the install afresh (the
     /// display cache never decides authorization). With no trusted DLL among them the install
@@ -190,6 +467,10 @@ impl App {
         mods: &[crate::state::InstallEntry],
         fsd_pak: &Path,
     ) -> Option<BTreeMap<String, String>> {
+        if !self.state.config.native_mods_enabled {
+            self.remember_native_confirmation(None);
+            return Some(Approved::new());
+        }
         let trusted = &self.state.config.native_mods_trusted;
         let natives: Vec<(String, Trust, Option<String>)> = mods
             .iter()
@@ -203,8 +484,16 @@ impl App {
                 )
             })
             .collect();
-        if !natives.iter().any(|(_, t, _)| *t == Trust::Trusted) {
-            return Some(Approved::new());
+        let approved = confirmed_native_files(&natives);
+        if approved.is_empty() {
+            self.remember_native_confirmation(None);
+            return Some(approved);
+        }
+        let key = native_confirmation_key(fsd_pak, &natives);
+        if key.is_some() && key == self.state.config.native_mods_last_confirmation {
+            // Still pass freshly verified path/hash pairs to the worker. Its exact-set
+            // check and final live-trust validation remain mandatory.
+            return Some(approved);
         }
         self.native_mods.pending_install = Some(PendingInstall {
             mods: mods.to_vec(),
@@ -216,6 +505,9 @@ impl App {
 
     /// The dialogs, drawn over every tab.
     pub(in crate::gui) fn show_native_mods(&mut self, ctx: &egui::Context) {
+        if !self.state.config.native_mods_enabled {
+            return;
+        }
         self.native_mods_auto_review(ctx);
         if self.native_mods.review.is_none()
             && let Some(path) = self.native_mods.queue.pop_front()
@@ -291,47 +583,53 @@ impl App {
         let queued = self.native_mods.queue.len();
         let (mut close, mut trust, mut revoke) = (false, false, false);
         egui::Modal::new(egui::Id::new("mint-native-review")).show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            ui.heading("Review native DLL");
-            warning(ui, "This file is a program, not a PAK mod");
-            ui.add_space(6.0);
-            ui.label(format!("File: {}", review.path));
-            match &review.sha {
-                Ok(sha) => ui.monospace(format!("SHA-256: {sha}")),
-                Err(e) => ui.colored_label(ui.visuals().error_fg_color, format!("Cannot read the file: {e}")),
-            };
-            if review.sha.is_err() && has_trust {
-                ui.label("You trusted this path before. Its trust can still be revoked.");
+            // Compact DLL review; the exact file identity is still available in Details.
+            ui.set_max_width(440.0);
+            ui.heading("Review DLL");
+            ui.label(RichText::new(file_name(&review.path)).color(widget_style::heading_color(ui.visuals())))
+                .on_hover_text(&review.path);
+            ui.horizontal(|ui| {
+                let color = ui.visuals().warn_fg_color;
+                native_warning_icon(ui, color);
+                ui.label(RichText::new("DLLs run with your full user rights").strong().color(color));
+            });
+            ui.label("DLLs can steal credentials, delete files or install malware. Mintfixed does not vet them.");
+            if let Err(e) = &review.sha {
+                ui.colored_label(ui.visuals().error_fg_color, "File missing or unreadable")
+                    .on_hover_text(e);
+            } else if has_trust && !trusted {
+                ui.colored_label(ui.visuals().warn_fg_color, "File changed since it was trusted.");
             }
-            ui.label("Trust is tied to this exact file. If it changes, it is untrusted again and not installed until you review it again.");
+            ui.collapsing("File details", |ui| {
+                ui.label(&review.path);
+                if let Ok(sha) = &review.sha {
+                    ui.monospace(format!("SHA-256: {sha}"));
+                }
+                ui.weak("Changing the file requires a new review.");
+            });
             if queued > 0 {
-                ui.weak(format!("{queued} more DLL(s) wait for review after this one."));
+                ui.weak(format!("{queued} more DLL(s) to review"));
             }
             ui.separator();
             if trusted {
-                ui.label("You trust this exact file.");
+                ui.label(RichText::new("Trusted").color(ui.visuals().warn_fg_color));
             } else {
-                ui.checkbox(
-                    &mut review.ack,
-                    "I built this DLL myself or trust its author as much as any program I run, and I accept that it runs at my own risk.",
-                );
+                ui.checkbox(&mut review.ack, "I trust this DLL and accept the risks.");
             }
             ui.horizontal(|ui| {
                 if trusted {
-                    close = ui.add(mint_text_button("Keep trusting it")).clicked();
+                    close = ui.add(mint_text_button("Close")).clicked();
                 } else {
-                    trust = ui
-                        .add_enabled(
-                            review.ack && review.sha.is_ok() && !busy,
-                            mint_text_button(RichText::new("Trust this DLL").color(ui.visuals().warn_fg_color)),
-                        )
-                        .on_disabled_hover_text(if busy { BUSY_HINT } else { "Tick the box first." })
-                        .clicked();
+                    trust = ui.add_enabled(
+                        review.ack && review.sha.is_ok() && !busy,
+                        mint_text_button(RichText::new("Trust DLL").color(ui.visuals().warn_fg_color)),
+                    )
+                    .on_disabled_hover_text(if busy { BUSY_HINT } else { "A readable DLL and explicit consent are required." })
+                    .clicked();
                 }
-                let label = if has_trust { "Don't trust it (revoke)" } else { "Don't trust it" };
-                revoke = ui
-                    .add_enabled(!(busy && has_trust), mint_text_button(label))
-                    .on_hover_text("It will not be installed, and an installed copy is removed from the game.")
+                let label = if has_trust { "Revoke trust" } else { "Cancel" };
+                revoke = ui.add_enabled(!(busy && has_trust), mint_text_button(label))
+                    .on_hover_text(if has_trust { "Withdraw permission for this DLL to load again." } else { "Leave this DLL untrusted." })
                     .on_disabled_hover_text(BUSY_HINT)
                     .clicked();
             });
@@ -348,7 +646,7 @@ impl App {
                     t.insert(path, sha);
                 },
                 true,
-                format!("Trusted {name}: it runs with your full rights after the next Install"),
+                format!("Trusted {name}"),
             );
         } else if revoke
             && self
@@ -363,8 +661,21 @@ impl App {
                     t.remove(&path);
                 },
                 false,
-                format!("Trust revoked for {name}"),
+                format!("Revoked trust for {name}"),
             );
+        }
+    }
+
+    /// Save a receipt only for a selection the user explicitly confirmed.
+    /// A failed save must not create a durable or in-memory remembered approval.
+    fn remember_native_confirmation(&mut self, key: Option<String>) {
+        if self.state.config.native_mods_last_confirmation == key {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.state.config.native_mods_last_confirmation, key);
+        if let Err(error) = self.state.config.save() {
+            self.state.config.native_mods_last_confirmation = previous;
+            tracing::warn!("Could not save DLL confirmation receipt: {error}");
         }
     }
 
@@ -374,40 +685,134 @@ impl App {
         };
         let natives = &pending.natives;
         let (mut go, mut cancel) = (false, false);
-        egui::Modal::new(egui::Id::new("mint-native-install-confirmation")).show(ctx, |ui| {
-            ui.set_max_width(560.0);
-            ui.heading("This install runs native code");
-            warning(ui, "These DLLs will run with your full rights");
-            ui.add_space(6.0);
-            for (path, trust, sha) in natives {
-                if *trust == Trust::Trusted {
-                    ui.label(RichText::new(format!("Will run: {}", file_name(path))).strong())
-                        .on_hover_text(path);
-                    ui.monospace(format!("    SHA-256 {}", sha.as_deref().unwrap_or("")));
-                } else {
-                    ui.weak(format!("Skipped, not trusted: {}", file_name(path)))
-                        .on_hover_text(path);
-                }
-            }
-            ui.add_space(6.0);
-            ui.weak("Only these exact files are approved. If any of them changes, or another DLL becomes trusted, before the install copies them, it stops and asks again.");
-            ui.horizontal(|ui| {
-                go = ui
-                    .add(mint_text_button(
-                        RichText::new("Install and run them").color(ui.visuals().warn_fg_color),
-                    ))
-                    .clicked();
-                cancel = ui.add(mint_text_button("Cancel")).clicked();
+        // Keep the approval actions outside the scrolling content, even with many DLLs.
+        // Tight bottom margin for the DLL confirmation only.
+        let mut confirmation_frame = egui::Frame::popup(&ctx.style());
+        confirmation_frame.inner_margin.top = 4;
+        confirmation_frame.inner_margin.bottom = 2;
+        egui::Modal::new(egui::Id::new("mint-native-install-confirmation"))
+            .frame(confirmation_frame)
+            .show(ctx, |ui| {
+                let screen = ctx.screen_rect();
+                let width = (screen.width() - 48.0).clamp(120.0, 500.0);
+                ui.set_width(width);
+                ui.set_max_width(width);
+                // Compact inline confirmation heading.
+                let count = natives
+                    .iter()
+                    .filter(|(_, trust, _)| *trust == Trust::Trusted)
+                    .count();
+                let height = ui.text_style_height(&egui::TextStyle::Heading);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Layout::left_to_right(Align::Max),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.heading("Install DLL mods");
+                        ui.weak(format!(
+                            "{count} trusted | {} skipped",
+                            natives.len() - count
+                        ));
+                    },
+                );
+                ui.add(egui::Separator::default().spacing(2.0));
+                // Confirmation uses the short warning heading only.
+                warning(
+                    ui,
+                    "Only trusted DLLs will run with your full user rights after installation",
+                );
+                ui.add_space(4.0);
+
+                // Budget for the header, warning, explanatory text and fixed footer.
+                let body_height = (screen.height() - 195.0).clamp(28.0, 300.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("mintfixed_dll_confirmation_compact_v2")
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (index, (path, trust, sha)) in natives.iter().enumerate() {
+                            let approved = *trust == Trust::Trusted;
+                            let detail = format!(
+                                "{}\nSHA-256: {}",
+                                path,
+                                sha.as_deref().unwrap_or("Unavailable")
+                            );
+                            mod_list_style::row_frame(ui, index, false, None, false, false).show(
+                                ui,
+                                |ui| {
+                                    // A bare with_layout can consume the scroll viewport's remaining height.
+                                    // Bound the row before using the right-to-left layout.
+                                    let height = ui.spacing().interact_size.y;
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), height),
+                                        egui::Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let status_color = if approved {
+                                                ui.visuals().warn_fg_color
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            };
+                                            ui.label(
+                                                RichText::new(if approved {
+                                                    "Trusted"
+                                                } else {
+                                                    "Skipped"
+                                                })
+                                                .color(status_color)
+                                                .small(),
+                                            )
+                                            .on_hover_text(&detail);
+                                            let color = if approved {
+                                                widget_style::heading_color(ui.visuals())
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            };
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(ui.available_width().max(0.0), height),
+                                                egui::Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(file_name(path))
+                                                                .color(color),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&detail);
+                                                },
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        }
+                    });
+                // Compact confirmation footer.
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Separator::default().spacing(2.0));
+                let height = ui.spacing().interact_size.y;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Layout::right_to_left(Align::Center),
+                    |ui| {
+                        go = ui
+                            .add(mint_text_button(
+                                RichText::new("Install mods and DLLs")
+                                    .color(ui.visuals().warn_fg_color),
+                            ))
+                            .clicked();
+                        cancel = ui.add(mint_text_button("Cancel")).clicked();
+                    },
+                );
             });
-        });
         if go {
             let pending = self.native_mods.pending_install.take().unwrap();
-            let approved: Approved = pending
-                .natives
-                .into_iter()
-                .filter(|(_, t, _)| *t == Trust::Trusted)
-                .filter_map(|(path, _, sha)| Some((path, sha?)))
-                .collect();
+            let approved = confirmed_native_files(&pending.natives);
+            self.remember_native_confirmation(native_confirmation_key(
+                &pending.pak,
+                &pending.natives,
+            ));
             self.start_integrate_job_confirmed(ctx, pending.mods, pending.pak, approved);
         } else if cancel {
             self.native_mods.pending_install = None;
@@ -436,7 +841,7 @@ impl App {
         if granting && let Err(e) = saved {
             config.native_mods_trusted = before;
             self.status_state.last_action = Some(LastAction::failure(format!(
-                "Could not save native mod trust: {e}"
+                "Could not save DLL trust: {e}"
             )));
             return;
         }
@@ -456,6 +861,7 @@ impl App {
         let not_saved = saved
             .err()
             .map(|e| format!(" It could not be saved ({e}): it applies until Mintfixed restarts."));
+        let change_succeeded = pruned.is_ok() && not_saved.is_none();
         self.status_state.last_action = Some(match (pruned, not_saved) {
             (Err(e), _) => LastAction::failure(format!(
                 "{done} in Mintfixed, but the game's native mod list could not be rewritten: {e}. The DLL may still load: close DRG and run Install or Uninstall."
@@ -469,11 +875,17 @@ impl App {
                 "{done}; {} DLL(s) removed from the game.",
                 p.dropped
             )),
-            (Ok(_), None) => LastAction::warning(done),
+            (Ok(_), None) => LastAction::success(done),
         });
-        self.install_state
-            .installation_tracker
-            .invalidate(&self.state);
+        if change_succeeded {
+            self.install_state
+                .installation_tracker
+                .recheck_preserving_record();
+        } else {
+            self.install_state
+                .installation_tracker
+                .invalidate(&self.state);
+        }
     }
 
     fn native_rows(&self, ctx: &egui::Context) -> Vec<Row> {
@@ -516,10 +928,114 @@ impl App {
         rows
     }
 
+    /// Global switch; profile entries and per-file trust survive disabling.
+    fn native_mods_enable_control(&mut self, ui: &mut Ui) {
+        let mut enabled = self.state.config.native_mods_enabled;
+        let busy = self.install_operation_busy() || self.diagnostics_busy();
+        let changed = ui.add_enabled_ui(!busy, |ui| {
+            ui.add(toggle_switch(&mut enabled))
+                .on_hover_text("Enable native DLL mods globally. Enabling applies on the next Install. Disabling withdraws loader authorization immediately for future game launches. Close DRG first: already running native code cannot be stopped.")
+                .changed()
+        }).inner;
+        if changed {
+            self.set_native_mods_enabled(enabled);
+        }
+        let enabled = self.state.config.native_mods_enabled;
+        let color = if enabled {
+            ui.visuals().text_color()
+        } else {
+            widget_style::secondary_text_color(ui.visuals())
+        };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = ["Enabled", "Disabled"]
+            .into_iter()
+            .map(|label| {
+                ui.painter()
+                    .layout_no_wrap(label.to_owned(), font.clone(), color)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+            .ceil();
+        ui.add_sized(
+            egui::vec2(width, ui.spacing().interact_size.y),
+            egui::Label::new(
+                RichText::new(if enabled { "Enabled" } else { "Disabled" }).color(color),
+            )
+            .halign(Align::Max),
+        );
+    }
+
+    fn set_native_mods_enabled(&mut self, enabled: bool) {
+        if self.install_operation_busy() || self.diagnostics_busy() {
+            return;
+        }
+        let previous = self.state.config.native_mods_enabled;
+        if previous == enabled {
+            return;
+        }
+        // Withdraw before saving off: a failed withdrawal must not be reported as disabled.
+        // Do not remove trust, profile entries, or persistent DLL data.
+        if !enabled {
+            let result = crate::native_mods::with_live_trust(|_| -> Result<(), String> {
+                if let Some(pak) = self.state.config.drg_pak_path.as_ref() {
+                    let installation =
+                        mint_lib::DRGInstallation::from_pak_path(pak).map_err(|e| e.to_string())?;
+                    crate::native_mods::disable(&installation).map_err(|e| e.to_string())?;
+                }
+                crate::native_mods::withdraw_all(&self.state.dirs.data_dir)
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            });
+            if let Err(error) = result {
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not fully disable DLL Mods: {error}. Close DRG and retry. Some authorization may already have been withdrawn."
+                )));
+                self.install_state
+                    .installation_tracker
+                    .invalidate(&self.state);
+                return;
+            }
+        }
+        let previous_confirmation = self.state.config.native_mods_last_confirmation.clone();
+        self.state.config.native_mods_enabled = enabled;
+        if !enabled {
+            self.state.config.native_mods_last_confirmation = None;
+        }
+        if let Err(error) = self.state.config.save() {
+            self.state.config.native_mods_enabled = previous;
+            self.state.config.native_mods_last_confirmation = previous_confirmation;
+            self.status_state.last_action = Some(LastAction::failure(format!(
+                "Could not save DLL Mods setting: {error}. Previously withdrawn authorization is not restored; run Install again if needed."
+            )));
+            self.install_state
+                .installation_tracker
+                .invalidate(&self.state);
+            return;
+        }
+        self.native_mods.review = None;
+        self.native_mods.pending_install = None;
+        self.native_mods.queue.clear();
+        self.native_mods.prompted.clear();
+        self.native_mods.seen_revision = None;
+        self.install_state
+            .installation_tracker
+            .recheck_preserving_record();
+        self.status_state.last_action = Some(LastAction::success(if enabled {
+            "DLL Mods enabled. Reinstall to apply.".into()
+        } else {
+            "DLL Mods disabled for future launches".into()
+        }));
+    }
+
     pub(in crate::gui) fn frame_native_mods_page(&mut self, ctx: &egui::Context) {
         let busy = self.diagnostics_busy();
         let trust_busy = self.install_operation_busy();
-        let rows = self.native_rows(ctx);
+        let rows = if self.state.config.native_mods_enabled {
+            self.native_rows(ctx)
+        } else {
+            Vec::new()
+        };
         let installation = self
             .state
             .config
@@ -537,14 +1053,27 @@ impl App {
         let elsewhere = installation
             .as_ref()
             .is_some_and(|i| crate::native_mods::points_elsewhere(i, &data_dir));
-        let (mut add, mut revoke_all) = (false, false);
+        let mut browse = false;
+        let mut submit = false;
+        let mut revoke_all = false;
         let mut review = None;
         let mut toggle = None;
         let mut remove = None;
+        let mut move_request = None;
+        let drag_profile = self
+            .state
+            .mod_data
+            .profiles
+            .get(&self.state.mod_data.active_profile)
+            .map(|p| p.id.clone())
+            .unwrap_or_default();
+        let standalone: Vec<&Row> = rows.iter().filter(|row| row.group.is_none()).collect();
+        let drag_key = |id: &str| format!("{:?}/{:?}", drag_profile, id);
         Self::navigation_page_panel(ctx).show(ctx, |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
             }
+            // Same header proportions and tint as Bitfix and Crash Reporter.
             let fill = widget_style::blend(ui.visuals().panel_fill, ui.visuals().text_color(), 10);
             egui::Frame::new()
                 .fill(fill)
@@ -552,144 +1081,288 @@ impl App {
                 .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.heading(
-                            RichText::new("Native Mods")
-                                .color(widget_style::heading_color(ui.visuals())),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "DLL mods of profile {}. PAK mods stay on the Mods tab.",
-                                self.state.mod_data.active_profile
-                            ))
-                            .color(widget_style::secondary_text_color(ui.visuals())),
-                        );
-                    });
+                    let height = ui.text_style_height(&egui::TextStyle::Heading)
+                        .max(ui.spacing().interact_size.y)
+                        .max(22.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), height),
+                        egui::Layout::right_to_left(Align::Center),
+                        |ui| {
+                            self.native_mods_enable_control(ui);
+                            ui.add_space(8.0);
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                let color = widget_style::heading_color(ui.visuals());
+                                ui.add(egui::Image::new(egui::include_image!("../../assets/icons/native_mods.svg"))
+                                    .fit_to_exact_size(egui::vec2(18.0, 18.0)).tint(color));
+                                // Align title and description at their lower edge, as on Bitfix.
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), height),
+                                    egui::Layout::left_to_right(Align::Max),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.heading(RichText::new("DLL Mods").color(color));
+                                        let description = format!("Native code extensions for {}.", self.state.mod_data.active_profile);
+                                        ui.add(egui::Label::new(RichText::new(&description)
+                                            .color(widget_style::secondary_text_color(ui.visuals()))).truncate())
+                                            .on_hover_text(description);
+                                    },
+                                );
+                            });
+                        },
+                    );
                 });
-            ui.add_space(Self::PAGE_HEADER_GAP);
-            // Never collapsible, never dismissable.
+            ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
+            // Session-only dismissal; trust and installation dialogs still show the full risk.
+            if !self.native_mods.warning_dismissed {
+                let warn_color = ui.visuals().warn_fg_color;
+                egui::Frame::new()
+                    .fill(widget_style::blend(ui.visuals().panel_fill, warn_color, 7))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        widget_style::blend(ui.visuals().panel_fill, warn_color, 65),
+                    ))
+                    .corner_radius(4_u8)
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if ui.scope(|ui| {
+                                    // Dismiss uses the warning palette instead of the default grey button.
+                                    let panel = ui.visuals().panel_fill;
+                                    let widgets = &mut ui.visuals_mut().widgets;
+                                    widgets.inactive.weak_bg_fill = widget_style::blend(panel, warn_color, 7);
+                                    widgets.inactive.bg_stroke = egui::Stroke::new(1.0, widget_style::blend(panel, warn_color, 45));
+                                    widgets.hovered.weak_bg_fill = widget_style::blend(panel, warn_color, 18);
+                                    widgets.hovered.bg_stroke = egui::Stroke::new(1.0, warn_color);
+                                    widgets.active.weak_bg_fill = widget_style::blend(panel, warn_color, 28);
+                                    widgets.active.bg_stroke = egui::Stroke::new(1.0, warn_color);
+                                    ui.add(egui::Button::new(RichText::new("Dismiss").color(warn_color)))
+                                }).inner
+                                    .on_hover_text("Hide this warning until Mintfixed restarts")
+                                    .clicked()
+                                {
+                                    self.native_mods.warning_dismissed = true;
+                                    ui.ctx().request_repaint();
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    native_warning_icon(ui, warn_color);
+                                    ui.add(egui::Label::new(RichText::new("DLL mods run with your full user rights")
+                                        .strong().color(warn_color)).truncate());
+                                });
+                            });
+                        });
+                        ui.label("DLLs can steal credentials, delete files or install malware. Only load DLLs you trust.");
+                    });
+            }
+            if !self.state.config.native_mods_enabled {
+                return;
+            }
+            // Match the Mods/Bitfix import panel: flexible text input, browse and search.
             egui::Frame::new()
-                .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                .fill(fill)
                 .corner_radius(4_u8)
-                .inner_margin(egui::Margin::same(8))
+                .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    warning(ui, "Native mods are programs with your full rights");
-                });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                add = ui
-                    .add_enabled(!busy, mint_text_button("Add .dll files…"))
-                    .on_hover_text("Add DLLs to the active profile. Each one stays untrusted until you review it.")
-                    .on_disabled_hover_text(BUSY_HINT)
-                    .clicked();
-                if !self.state.config.native_mods_trusted.is_empty() {
-                    revoke_all = ui
-                        .add_enabled(!trust_busy, mint_text_button("Revoke all trust"))
-                        .on_hover_text("Untrust every DLL in every profile and remove installed copies from the game.")
-                        .on_disabled_hover_text(BUSY_HINT)
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            browse = ui.add(mint_text_button("Browse .dll files"))
+                                .on_hover_text("Select local DLLs. Each must still be reviewed and trusted individually.")
+                                .clicked();
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                let input_id = ui.make_persistent_id("native_dll_import_input");
+                                let enter = ui.is_enabled()
+                                    && ui.memory(|memory| memory.has_focus(input_id))
+                                    && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                                ui.add(egui::TextEdit::multiline(&mut self.native_mods.input)
+                                    .id(input_id)
+                                    .hint_text("Add local .dll paths...")
+                                    .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                                    .desired_rows(1)
+                                    .desired_width(ui.available_width()))
+                                    .on_hover_text("Enter to add; Shift+Enter for another line. One local DLL path per line. URLs are not supported.");
+                                if enter && !self.native_mods.input.trim().is_empty() {
+                                    ui.memory_mut(|memory| memory.surrender_focus(input_id));
+                                    submit = true;
+                                }
+                            });
+                        });
+                        });
+                    }).response.on_disabled_hover_text(BUSY_HINT);
+                    ui.horizontal(|ui| {
+                        revoke_all = ui.add_enabled(
+                            !trust_busy && !self.state.config.native_mods_trusted.is_empty(),
+                            mint_text_button("Revoke all trust"),
+                        )
+                        .on_hover_text("Revoke trust for every DLL in every profile and withdraw its installation authorization.")
+                        .on_disabled_hover_text(if trust_busy { BUSY_HINT } else { "No trusted DLLs" })
                         .clicked();
-                }
-                if trust_busy {
-                    ui.weak("Trust cannot change while an installation or cache update runs.");
-                }
-            });
+                        ui.add_space(12.0);
+                        let search = &mut self.native_mods.search;
+                        let filter = search.to_lowercase();
+                        let show_clear = !search.is_empty();
+                        let any_matches = filter.is_empty() || rows.iter().any(|row| native_row_matches(row, &filter));
+                        let (response, clear_clicked) = crate::gui::search_field::show(ui, search, any_matches, show_clear);
+                        if clear_clicked {
+                            search.clear();
+                            response.request_focus();
+                        }
+                    });
+                });
             if elsewhere {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
                     "The game's native mods were installed from another application data folder. Install from here to replace them.",
                 );
             }
-            ui.add_space(4.0);
+            let filter = self.native_mods.search.to_lowercase();
+            let can_reorder = !busy && ui.is_enabled() && filter.is_empty() && standalone.len() > 1;
+            if let Some(drag) = egui::DragAndDrop::payload::<NativeDllDrag>(ctx)
+                && (!can_reorder || !standalone.iter().any(|row| drag_key(&row.id) == drag.id))
+            {
+                egui::DragAndDrop::clear_payload(ctx);
+            }
             egui::ScrollArea::vertical()
                 .id_salt("mintfixed_native_mods_page")
                 .show(ui, |ui| {
-                    if rows.is_empty() {
-                        ui.weak("No native DLL mods in this profile.");
-                    }
-                    for (index, row) in rows.iter().enumerate() {
+                    let mut visible = 0;
+                    let mut target = None;
+                    for row in &rows {
+                        if !native_row_matches(row, &filter) {
+                            continue;
+                        }
                         let entry = installed.iter().find(|e| e.source == row.path);
-                        mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let remove_hint = match &row.group {
-                                    Some((group, ..)) => format!("Remove from shared group {group}: from EVERY profile that uses it (asks first)"),
-                                    None => "Remove from this profile".to_owned(),
+                        let frame = mod_list_style::row_frame(ui, visible, false, None, false, false);
+                        visible += 1;
+                        let key = drag_key(&row.id);
+                        let row_response = ui.push_id((&row.id, row.group.as_ref().map(|g| &g.1)), |ui| {
+                            paint_native_dll_drag_row(ui, &key, |ui| {
+                                let row_origin = ui.next_widget_position();
+                                frame.show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                // Bitfix-style compact DLL row: remove, enable, copy, glyph, name.
+                                let (trust_text, trust_color, trust_hint) = match row.trust {
+                                    Trust::Trusted => ("Trusted", ui.visuals().warn_fg_color, "You have approved this DLL. This does not guarantee its safety."),
+                                    Trust::Untrusted => ("Not trusted", ui.visuals().weak_text_color(), "This DLL cannot be installed until you trust it."),
+                                    Trust::Changed => ("Changed", ui.visuals().error_fg_color, "The DLL changed since you trusted it. Review it again."),
+                                    Trust::Unreadable => ("Unreadable", ui.visuals().error_fg_color, "The original file is missing or unreadable."),
+                                    Trust::Hashing => ("Hashing...", ui.visuals().weak_text_color(), "Calculating the source file hash."),
                                 };
-                                if ui.add_enabled_ui(!busy, |ui| icon_buttons::delete_button(ui)
-                                    .on_hover_text_at_pointer(remove_hint)
-                                    .clicked()).inner
-                                {
-                                    remove = Some((row.id.clone(), row.group.as_ref().map(|g| g.0.clone()), row.path.clone()));
-                                }
-                                let mut enabled = row.enabled;
-                                let toggle_hint = if row.group.is_some() {
-                                    "Enable or disable this group member in this profile only"
-                                } else {
-                                    "Enable or disable this DLL in this profile"
-                                };
-                                if ui.add_enabled_ui(!busy, |ui| ui.add(toggle_switch(&mut enabled))
-                                    .on_hover_text(toggle_hint)
-                                    .changed()).inner
-                                {
-                                    toggle = Some((row.id.clone(), row.group.as_ref().map(|g| g.1.clone()), enabled));
-                                }
-                                ui.label(RichText::new(file_name(&row.path)).strong())
-                                    .on_hover_text(&row.path);
-                                if let Some((group, _, group_on)) = &row.group {
-                                    ui.weak(if *group_on {
-                                        format!("in group {group}")
-                                    } else {
-                                        format!("in group {group} (group off in this profile)")
-                                    });
-                                }
-                                let (text, color) = match row.trust {
-                                    Trust::Trusted => ("Trusted", ui.visuals().warn_fg_color),
-                                    Trust::Untrusted => ("Not trusted", ui.visuals().weak_text_color()),
-                                    Trust::Changed => ("Changed since you trusted it", ui.visuals().error_fg_color),
-                                    Trust::Unreadable => ("File missing or unreadable", ui.visuals().error_fg_color),
-                                    Trust::Hashing => ("Hashing…", ui.visuals().weak_text_color()),
-                                };
-                                ui.label(RichText::new(text).color(color));
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.add_enabled(row.trust != Trust::Hashing, mint_text_button("Review…")).clicked() {
-                                        review = Some(row.path.clone());
-                                    }
+                                let outcome = entry.and_then(|e| {
+                                    status.as_ref().and_then(|(_, rows)| crate::native_mods::status_for(rows, e))
                                 });
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                let sha = row.sha.as_deref().unwrap_or("-");
-                                ui.monospace(RichText::new(format!("SHA-256 {}", &sha[..sha.len().min(16)])).small())
-                                    .on_hover_text(sha);
-                                ui.weak(if row.effective() { "Profile: on" } else { "Profile: off" })
-                                    .on_hover_text("Whether the next Install includes it: its switch, and its group's switch in this profile.");
-                                ui.weak(match entry {
-                                    None => "Not authorized to load",
-                                    Some(e) if row.sha.as_deref() == Some(e.sha256.as_str()) => "Authorized to load",
-                                    Some(_) => "An older copy is authorized: run Install",
-                                })
-                                .on_hover_text("Whether the game's allowlist (written by the last Install) lets it load at the next game start.");
-                                if let (Some(e), Some(installation)) = (entry, &installation) {
-                                    ui.weak(if crate::native_mods::copy_present(installation, &data_dir, e) {
-                                        "Copy present"
-                                    } else {
-                                        "Copy missing"
-                                    });
-                                    let outcome = status
-                                        .as_ref()
-                                        .and_then(|(_, rows)| crate::native_mods::status_for(rows, e));
-                                    match outcome {
-                                        Some(r) => {
-                                            ui.weak(format!("Last game start: {}", r.state.describe()))
-                                                .on_hover_text(status_hover(r));
-                                        }
-                                        None => {
-                                            ui.weak("Not started with this copy yet");
+                                // Compact trust tooltip; hashes remain in the Review dialog.
+                                let load_hint = match entry {
+                                    None => "Not installed".to_owned(),
+                                    Some(e) => {
+                                        let current = row.sha.as_deref() == Some(e.sha256.as_str());
+                                        let present = installation.as_ref().is_some_and(|i| crate::native_mods::copy_present(i, &data_dir, e));
+                                        if !present {
+                                            "Installed copy missing".to_owned()
+                                        } else if !current {
+                                            "Older version installed".to_owned()
+                                        } else {
+                                            outcome.map(|r| format!("Last game start: {}", r.state.describe()))
+                                                .unwrap_or_else(|| "Installed".to_owned())
                                         }
                                     }
-                                }
-                            });
-                        });
+                                };
+                                let detail = format!("{trust_hint}\n{load_hint}");
+                                ui.horizontal(|ui| {
+                                    // Reserve the security actions before allocating the filename.
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.add_enabled(row.trust != Trust::Hashing, mint_text_button("Review"))
+                                            .on_hover_text("Review the DLL's exact hash and manage its trust")
+                                            .clicked() {
+                                            review = Some(row.path.clone());
+                                        }
+                                        ui.label(RichText::new(trust_text).color(trust_color))
+                                            .on_hover_text(&detail);
+                                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                            native_dll_drag_handle(ui, &key, row_origin, can_reorder && row.group.is_none());
+                                            let remove_hint = match &row.group {
+                                                Some((group, ..)) => format!("Remove from shared group {group}: from EVERY profile that uses it (asks first)"),
+                                                None => "Remove from this profile".to_owned(),
+                                            };
+                                            if ui.add_enabled_ui(!busy, |ui| {
+                                                icon_buttons::delete_button(ui).on_hover_text_at_pointer(remove_hint).clicked()
+                                            }).inner {
+                                                remove = Some((row.id.clone(), row.group.as_ref().map(|g| g.0.clone()), row.path.clone()));
+                                            }
+                                            let mut enabled = row.enabled;
+                                            let toggle_hint = if row.group.is_some() {
+                                                "Enable or disable this group member in this profile only"
+                                            } else {
+                                                "Enable or disable this DLL in this profile"
+                                            };
+                                            if ui.add_enabled_ui(!busy, |ui| {
+                                                ui.add(toggle_switch(&mut enabled)).on_hover_text(toggle_hint).changed()
+                                            }).inner {
+                                                toggle = Some((row.id.clone(), row.group.as_ref().map(|g| g.1.clone()), enabled));
+                                            }
+                                            if icon_buttons::copy_url_button(ui, None)
+                                                .on_hover_text_at_pointer("Copy file path").clicked() {
+                                                ui.ctx().copy_text(row.path.clone());
+                                                LastAction::queue_success(ui.ctx(), "File path copied to clipboard".into());
+                                            }
+                                            native_row_glyph(ui, row.effective());
+                                            ui.scope(|ui| {
+                                                if !row.effective() {
+                                                    let visuals = ui.visuals_mut();
+                                                    visuals.hyperlink_color = visuals.text_color();
+                                                }
+                                                let name = file_name(&row.path);
+                                                // The existing shared highlighter uses byte offsets;
+                                                // only feed it ASCII matches, never unsafe Unicode slices.
+                                                let needle = if name.is_ascii() && filter.is_ascii() { filter.as_str() } else { "" };
+                                                let mut job = searchable_text(name, needle, TextFormat {
+                                                    color: ui.visuals().hyperlink_color,
+                                                    ..Default::default()
+                                                }).job;
+                                                if let Some((group, _, group_on)) = &row.group {
+                                                    let group_color = if *group_on {
+                                                        let tint = self.state.mod_data.groups.get(group).and_then(|g| g.tint_color.as_deref());
+                                                        mod_list_style::group_header_text_color(ui, tint).unwrap_or_else(|| ui.visuals().weak_text_color())
+                                                    } else {
+                                                        ui.visuals().weak_text_color()
+                                                    };
+                                                    let label = if *group_on { format!("  [{group}]") } else { format!("  [{group} off]") };
+                                                    job.append(&label, 0.0, TextFormat { color: group_color, ..Default::default() });
+                                                }
+                                                job.wrap.max_rows = 1;
+                                                job.wrap.max_width = ui.available_width().max(0.0);
+                                                // Same safe file-location action as Bitfix, never execute a DLL.
+                                                let _ = Drag::select_name(ui, "", &row.id, job, &row.path, false);
+                                            });
+                                        });
+                                    });
+                                });
+                            }).response
+                            })
+                        }).inner;
+                        if can_reorder && target.is_none() && row.group.is_none()
+                            && egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx()).is_some()
+                            && let Some(index) = standalone.iter().position(|r| r.id == row.id)
+                        {
+                            target = native_dll_drop_slot(ui, row_response.rect, index);
+                        }
+                    }
+                    if let Some((slot, marker)) = target
+                        && let Some(drag) = egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx())
+                    {
+                        ui.painter().rect_filled(marker, egui::CornerRadius::same(2), ui.visuals().selection.stroke.color);
+                        if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+                            if let Some(row) = standalone.iter().find(|r| drag_key(&r.id) == drag.id) {
+                                move_request = Some((row.id.clone(), slot));
+                            }
+                            egui::DragAndDrop::clear_payload(ui.ctx());
+                        }
+                    }
+                    if can_reorder { native_dll_drag_auto_scroll(ui); }
+                    if visible == 0 {
+                        ui.weak(if filter.is_empty() { "No native DLL mods in this profile." } else { "No matching native mods." });
                     }
                     if let Some((session, rows)) = &status {
                         ui.add_space(8.0);
@@ -697,21 +1370,37 @@ impl App {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|now| (now.as_millis().saturating_sub(session.started_unix_ms) / 60_000) as u64)
                             .unwrap_or(0);
-                        ui.label(RichText::new(format!("Loader, latest game start ({ago} min ago)")).strong());
-                        if rows.is_empty() {
-                            ui.weak("No native DLL was authorized.");
-                        }
-                        if rows.iter().any(|r| r.state.in_progress()) {
-                            ui.weak("A step below did not finish: the game crashed, hung or was closed there (or is still starting).");
-                        }
-                        for r in rows {
-                            ui.label(format!("{}: {}", r.name, r.state.describe()))
-                                .on_hover_text(status_hover(r));
-                        }
+                        let incomplete = rows.iter().any(|r| r.state.in_progress());
+                        let heading = format!("Last game start ({ago} min ago) - {} DLLs", rows.len());
+                        egui::CollapsingHeader::new(RichText::new(heading).color(if incomplete { ui.visuals().warn_fg_color } else { widget_style::heading_color(ui.visuals()) }))
+                            .id_salt("native_loader_history")
+                            .default_open(incomplete)
+                            .show(ui, |ui| {
+                                if rows.is_empty() {
+                                    ui.weak("No native DLL was authorized.");
+                                }
+                                if incomplete {
+                                    ui.colored_label(ui.visuals().warn_fg_color, "A loader step did not finish: the game may still be starting, or it crashed, hung or was closed.");
+                                }
+                                for (index, r) in rows.iter().enumerate() {
+                                    mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                            ui.label(RichText::new(r.state.describe()).color(native_status_color(ui, r.state)))
+                                                .on_hover_text(status_hover(r));
+                                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                                ui.add(egui::Label::new(r.name.as_str()).truncate()).on_hover_text(status_hover(r));
+                                            });
+                                        });
+                                        });
+                                    });
+                                }
+                            });
                     }
                 });
         });
-        if add
+        if browse
             && let Some(files) = rfd::FileDialog::new()
                 .add_filter("Native DLL mods", &["dll"])
                 .pick_files()
@@ -723,15 +1412,45 @@ impl App {
                 .collect();
             message::ResolveMods::send_native(self, ctx, specs);
         }
+        if submit {
+            match native_input_specs(&self.native_mods.input) {
+                Ok(specs) if !specs.is_empty() => {
+                    // The resolver and the existing per-DLL review queue remain authoritative.
+                    if self.resolve_state.resolve_mod_rid.is_none() {
+                        message::ResolveMods::send_native(self, ctx, specs);
+                        if self.resolve_state.resolve_mod_rid.is_some() {
+                            self.native_mods.input.clear();
+                        }
+                    } else {
+                        self.status_state.last_action = Some(LastAction::failure(
+                            "An addition is already running.".into(),
+                        ));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.status_state.last_action = Some(LastAction::failure(error.into()))
+                }
+            }
+        }
         if revoke_all {
+            let count = self.state.config.native_mods_trusted.len();
+            let label = if count == 1 { "DLL" } else { "DLLs" };
             self.change_native_trust(
                 BTreeMap::clear,
                 false,
-                "All native DLL trust revoked".into(),
+                format!("Revoked trust for {count} {label}"),
             );
         }
         if let Some(path) = review {
             self.open_native_review(path);
+        }
+        // Resolve against live profile IDs only after rendering; do not combine with removal.
+        if remove.is_none()
+            && toggle.is_none()
+            && let Some((id, slot)) = move_request
+        {
+            self.native_move_individual(&id, slot);
         }
         if let Some((id, group_entry, enabled)) = toggle {
             self.native_set_enabled(&id, group_entry.as_deref(), enabled);
@@ -741,9 +1460,38 @@ impl App {
         }
     }
 
+    fn native_move_individual(&mut self, id: &str, slot: usize) {
+        let active = self.state.mod_data.active_profile.clone();
+        let moved = {
+            let data = self.state.mod_data.deref_mut().deref_mut();
+            let Some(profile) = data.profiles.get_mut(&active) else {
+                return;
+            };
+            let slots: Vec<usize> = profile
+                .mods
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| match item {
+                    crate::state::ModOrGroup::Individual(mc) if is_native_spec(&mc.spec) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            let Some(from) = slots.iter().position(|&i| {
+                matches!(&profile.mods[i], crate::state::ModOrGroup::Individual(mc) if mc.id == id)
+            }) else {
+                return;
+            };
+            move_native_dll_slots(&mut profile.mods, &slots, from, slot)
+        };
+        if moved {
+            self.save_native_mod_data();
+        }
+    }
+
     /// A DLL's switch in the active profile. For a shared group's member that is this profile's
     /// member override, as on the Mods tab: never the group's own entry, which every profile shares.
     fn native_set_enabled(&mut self, id: &str, group_entry: Option<&str>, enabled: bool) {
+        let mut changed_name = None;
         let active = self.state.mod_data.active_profile.clone();
         let data = self.state.mod_data.deref_mut().deref_mut();
         if let Some(profile) = data.profiles.get_mut(&active) {
@@ -752,7 +1500,10 @@ impl App {
                     crate::state::ModOrGroup::Individual(mc)
                         if group_entry.is_none() && mc.id == id =>
                     {
-                        mc.enabled = enabled;
+                        if mc.enabled != enabled {
+                            mc.enabled = enabled;
+                            changed_name = Some(file_name(&mc.spec.url).to_owned());
+                        }
                     }
                     crate::state::ModOrGroup::Group {
                         id: entry,
@@ -764,15 +1515,22 @@ impl App {
                             .groups
                             .get_mut(group_name)
                             .and_then(|g| g.mods.iter_mut().find(|mc| mc.id == id))
+                            && member_overrides.enabled(mc) != enabled
                         {
                             member_overrides.set(mc, enabled);
+                            changed_name = Some(file_name(&mc.spec.url).to_owned());
                         }
                     }
                     _ => {}
                 }
             }
         }
-        self.save_native_mod_data();
+        if let Some(name) = changed_name
+            && self.save_native_mod_data()
+        {
+            let action = if enabled { "Enabled" } else { "Disabled" };
+            self.status_state.last_action = Some(LastAction::success(format!("{action} {name}")));
+        }
     }
 
     /// Remove a DLL as its row's button says: from this profile, or (a shared group's member)
@@ -788,26 +1546,39 @@ impl App {
             }
             None => {
                 let active = self.state.mod_data.active_profile.clone();
+                let mut removed = false;
                 if let Some(profile) = self.state.mod_data.profiles.get_mut(&active) {
+                    let before = profile.mods.len();
                     profile.mods.retain(
                         |item| !matches!(item, crate::state::ModOrGroup::Individual(mc) if mc.id == id),
                     );
+                    removed = profile.mods.len() != before;
                 }
-                self.save_native_mod_data();
+                if removed && self.save_native_mod_data() {
+                    self.status_state.last_action =
+                        Some(LastAction::success(format!("Removed {}", file_name(path))));
+                }
             }
         }
     }
 
-    fn save_native_mod_data(&mut self) {
+    fn save_native_mod_data(&mut self) -> bool {
         if let Err(e) = self.state.mod_data.save() {
             self.status_state.last_action = Some(LastAction::failure(format!(
                 "Could not save the profile: {e}"
             )));
+            false
+        } else {
+            self.install_state
+                .installation_tracker
+                .recheck_preserving_record();
+            true
         }
     }
 
     pub(in crate::gui) fn frame_native_mods_toolbar(&mut self, ctx: &egui::Context, pending: bool) {
         let mut install = false;
+        let mut uninstall_requested = false;
         egui::TopBottomPanel::bottom("mintfixed_native_mods_toolbar").show(ctx, |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
@@ -815,27 +1586,66 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let button = if pending {
-                        mint_text_button(
-                            RichText::new("Install mods").color(ui.visuals().warn_fg_color),
-                        )
-                        .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                    let dlls_enabled = self.state.config.native_mods_enabled;
+                    let can_install = !self.diagnostics_busy()
+                        && !self.install_operation_busy()
+                        && self.state.config.drg_pak_path.is_some();
+                    let install_label = if dlls_enabled {
+                        "Install mods and DLLs"
                     } else {
-                        mint_text_button("Install mods")
+                        "Install mods"
                     };
-                    install = ui
-                        .add_enabled(
-                            !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
-                            button,
+                    let button = if pending {
+                        mint_text_button(RichText::new(install_label).color(ui.visuals().warn_fg_color))
+                            .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                    } else {
+                        mint_text_button(install_label)
+                    };
+                    let tooltip = if pending {
+                        self.install_state.installation_tracker.tooltip()
+                    } else if dlls_enabled {
+                        "Install the active profile, including enabled, explicitly trusted DLL mods".to_owned()
+                    } else {
+                        "Install the active profile without DLL mods".to_owned()
+                    };
+                    install = ui.add_enabled(can_install, button).on_hover_text(tooltip).clicked();
+                    if pending && self.install_state.integrate_rid.is_none() {
+                        ui.add(
+                            egui::Image::new(egui::include_image!("../../assets/icons/warning.svg"))
+                                .fit_to_exact_size(egui::vec2(14.0, 14.0))
+                                .tint(ui.visuals().warn_fg_color)
+                                .sense(egui::Sense::hover()),
                         )
-                        .on_hover_text("Install the active profile, its trusted DLLs included")
+                        .on_hover_text(self.install_state.installation_tracker.tooltip());
+                    }
+                    let uninstall_label = if dlls_enabled {
+                        "Uninstall mods and DLLs"
+                    } else {
+                        "Uninstall mods"
+                    };
+                    uninstall_requested = ui
+                        .add_enabled(can_install, mint_text_button(uninstall_label))
+                        .on_hover_text("Remove installed mods and deactivate native DLLs; keep saved profiles, DLL entries and trust records")
                         .clicked();
+                    self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
+                    let settings_icon = egui::Image::new(egui::include_image!("../../assets/icons/settings.svg"))
+                        .fit_to_exact_size(egui::vec2(14.0, 14.0))
+                        .tint(ui.visuals().text_color());
+                    if ui
+                        .add(egui::Button::image(settings_icon))
+                        .on_hover_text("Open settings")
+                        .clicked()
+                    {
+                        self.settings_window = Some(WindowSettings::new(&self.state));
+                    }
                     self.frame_toolbar_status(ui, false);
                 });
             });
         });
-        if install {
+        if uninstall_requested {
+            self.uninstall_active_mods();
+        } else if install {
             self.start_install_for_active(ctx);
         }
     }
@@ -912,6 +1722,198 @@ mod tests {
             .mod_data
             .for_each_enabled_mod(profile, |mc| out.push(mc.id.clone()));
         out
+    }
+
+    #[test]
+    fn native_import_accepts_only_absolute_local_dll_paths() {
+        let root = std::env::temp_dir();
+        let a = root.join("a.dll");
+        let b = root.join("with spaces.DLL");
+        let input = format!("{}\n\"{}\"\n", a.display(), b.display());
+        let specs = native_input_specs(&input).unwrap();
+        assert_eq!(specs.len(), 2);
+        assert_eq!(Path::new(&specs[0].url), a.as_path());
+        assert_eq!(Path::new(&specs[1].url), b.as_path());
+        assert!(native_input_specs("https://example.com/a.dll").is_err());
+        assert!(native_input_specs("relative.dll").is_err());
+        assert!(
+            native_input_specs(&format!(
+                "{}\n{}",
+                a.display(),
+                root.join("bad.pak").display()
+            ))
+            .is_err()
+        );
+        assert!(native_input_specs(" \n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn native_search_matches_paths_and_shared_groups() {
+        let row = Row {
+            id: "test".into(),
+            path: "Example/SomeMod.dll".into(),
+            enabled: true,
+            group: Some(("Shared Utilities".into(), "group".into(), true)),
+            trust: Trust::Untrusted,
+            sha: None,
+        };
+        assert!(native_row_matches(&row, "somemod"));
+        assert!(native_row_matches(&row, "shared utilities"));
+        assert!(native_row_matches(&row, ""));
+        assert!(!native_row_matches(&row, "missing"));
+    }
+
+    #[test]
+    fn master_switch_preserves_profile_and_trust() {
+        let (_dir, mut app) = app();
+        shared(&mut app);
+        app.state.config.drg_pak_path = None;
+        app.state.config.native_mods_enabled = true;
+        app.state
+            .config
+            .native_mods_trusted
+            .insert("C:/m/own.dll".into(), "hash".into());
+        let before = enabled_in(&app, "P");
+        let trust = app.state.config.native_mods_trusted.clone();
+        app.set_native_mods_enabled(false);
+        assert!(!app.state.config.native_mods_enabled);
+        assert_eq!(enabled_in(&app, "P"), before);
+        assert_eq!(app.state.config.native_mods_trusted, trust);
+        assert_eq!(
+            app.native_mods_allow_install(&[], Path::new("unused")),
+            Some(Approved::new())
+        );
+        app.set_native_mods_enabled(true);
+        assert!(app.state.config.native_mods_enabled);
+        assert_eq!(app.state.config.native_mods_trusted, trust);
+    }
+
+    #[test]
+    fn dll_drag_reorders_only_eligible_slots() {
+        let mut items = ["a.dll", "ordinary.pak", "b.dll", "shared group", "c.dll"];
+        let slots = [0, 2, 4];
+        assert!(move_native_dll_slots(&mut items, &slots, 0, 3));
+        assert_eq!(
+            items,
+            ["b.dll", "ordinary.pak", "c.dll", "shared group", "a.dll"]
+        );
+        assert!(move_native_dll_slots(&mut items, &slots, 2, 0));
+        assert_eq!(
+            items,
+            ["a.dll", "ordinary.pak", "b.dll", "shared group", "c.dll"]
+        );
+        assert!(!move_native_dll_slots(&mut items, &slots, 1, 2));
+        assert!(!move_native_dll_slots(&mut items, &slots, 3, 0));
+        assert!(!move_native_dll_slots(&mut items, &slots, 0, 4));
+    }
+
+    #[test]
+    fn dll_drag_leaves_shared_groups_and_other_profiles_unchanged() {
+        let (_dir, mut app) = app();
+        shared(&mut app);
+        app.state
+            .mod_data
+            .profiles
+            .get_mut("P")
+            .unwrap()
+            .mods
+            .push(ModOrGroup::Individual(dll("second")));
+        app.native_move_individual("own", 2);
+        let mods = &app.state.mod_data.profiles["P"].mods;
+        assert!(matches!(&mods[0], ModOrGroup::Individual(mc) if mc.id == "second"));
+        assert!(matches!(&mods[1], ModOrGroup::Group { group_name, .. } if group_name == "G"));
+        assert!(matches!(&mods[2], ModOrGroup::Individual(mc) if mc.id == "own"));
+        assert_eq!(enabled_in(&app, "Q"), vec!["g".to_owned()]);
+        app.native_move_individual("g", 0);
+        assert_eq!(enabled_in(&app, "Q"), vec!["g".to_owned()]);
+    }
+
+    #[test]
+    fn native_confirmation_receipt_matches_exact_order_hash_trust_and_game() {
+        let pak = Path::new("game.pak");
+        let mut rows = vec![
+            ("a.dll".to_owned(), Trust::Trusted, Some("a".to_owned())),
+            ("b.dll".to_owned(), Trust::Trusted, Some("b".to_owned())),
+        ];
+        let key = native_confirmation_key(pak, &rows).unwrap();
+        assert_eq!(
+            native_confirmation_key(pak, &rows).as_deref(),
+            Some(key.as_str())
+        );
+        assert_ne!(
+            native_confirmation_key(Path::new("other.pak"), &rows).as_deref(),
+            Some(key.as_str())
+        );
+        rows.swap(0, 1);
+        assert_ne!(
+            native_confirmation_key(pak, &rows).as_deref(),
+            Some(key.as_str())
+        );
+        rows.swap(0, 1);
+        rows[0].2 = Some("changed hash".to_owned());
+        assert_ne!(
+            native_confirmation_key(pak, &rows).as_deref(),
+            Some(key.as_str())
+        );
+        rows[0].2 = Some("a".to_owned());
+        rows[0].1 = Trust::Untrusted;
+        assert_ne!(
+            native_confirmation_key(pak, &rows).as_deref(),
+            Some(key.as_str())
+        );
+        assert!(!confirmed_native_files(&rows).contains_key("a.dll"));
+        rows[0].1 = Trust::Trusted;
+        rows.pop();
+        assert_ne!(
+            native_confirmation_key(pak, &rows).as_deref(),
+            Some(key.as_str())
+        );
+    }
+
+    #[test]
+    fn native_confirmation_reuses_only_an_explicit_matching_receipt() {
+        let (dir, mut app) = app();
+        app.state.config.native_mods_enabled = true;
+        app.state.config.native_mods_last_confirmation = None;
+        let dll = dir.path().join("test.dll");
+        std::fs::write(&dll, b"test bytes").unwrap();
+        let path = dll.to_string_lossy().into_owned();
+        let sha = crate::native_mods::sha256_file(&dll).unwrap();
+        app.state
+            .config
+            .native_mods_trusted
+            .insert(path.clone(), sha.clone());
+        let entry = crate::state::InstallEntry {
+            spec: ModSpecification::new(path.clone()),
+            location: "test".into(),
+        };
+        let pak = dir.path().join("game.pak");
+        let entries = vec![entry];
+        assert!(app.native_mods_allow_install(&entries, &pak).is_none());
+        // Merely opening (or cancelling) a dialog never records consent.
+        app.native_mods.pending_install = None;
+        assert!(app.native_mods_allow_install(&entries, &pak).is_none());
+        let pending = app.native_mods.pending_install.take().unwrap();
+        app.remember_native_confirmation(native_confirmation_key(&pending.pak, &pending.natives));
+        let expected = Approved::from([(path.clone(), sha)]);
+        assert_eq!(
+            app.native_mods_allow_install(&entries, &pak),
+            Some(expected.clone())
+        );
+        let mut changed = entries;
+        changed.push(crate::state::InstallEntry {
+            spec: ModSpecification::new("ordinary.pak".into()),
+            location: "test".into(),
+        });
+        assert_eq!(
+            app.native_mods_allow_install(&changed, &pak),
+            Some(expected)
+        );
+        assert!(app.native_mods.pending_install.is_none());
+        std::fs::write(&dll, b"different bytes").unwrap();
+        let new_sha = crate::native_mods::sha256_file(&dll).unwrap();
+        app.state.config.native_mods_trusted.insert(path, new_sha);
+        assert!(app.native_mods_allow_install(&changed, &pak).is_none());
     }
 
     #[test]

@@ -402,6 +402,16 @@ impl App {
         }
         self.status_state.last_action = None;
         if let Some(pak_path) = &self.state.config.drg_pak_path {
+            let had_dll_authorization = mint_lib::DRGInstallation::from_pak_path(pak_path)
+                .ok()
+                .is_some_and(|installation| {
+                    let bin = installation.binaries_directory();
+                    bin.join(mint_lib::native_manifest::BOOTSTRAP).exists()
+                        || bin
+                            .join(mint_lib::native_manifest::LEGACY_DIR)
+                            .join(mint_lib::native_manifest::MANIFEST)
+                            .exists()
+                });
             let mut mods = HashSet::default();
             let active_profile = self.state.mod_data.active_profile.clone();
             self.state
@@ -424,7 +434,11 @@ impl App {
             debug!("uninstalling mods: pak_path = {}", pak_path.display());
             self.status_state.last_action =
                 Some(match uninstall(pak_path, mods, &self.state.dirs.data_dir) {
-                    Ok(()) => LastAction::success("Successfully uninstalled mods".to_string()),
+                    Ok(()) => LastAction::success(if had_dll_authorization {
+                        "Uninstalled mods and disabled DLL loading".into()
+                    } else {
+                        "Successfully uninstalled mods".into()
+                    }),
                     Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
                 });
         }

@@ -123,6 +123,9 @@ async fn resolve_selection_and_integrate<P: AsRef<Path>>(
     let entries: Vec<_> = entries
         .iter()
         .filter(|entry| state.config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+        .filter(|entry| {
+            state.config.native_mods_enabled || !crate::native_mods::is_native_spec(&entry.spec)
+        })
         .cloned()
         .collect();
     let mod_specs: Vec<_> = entries

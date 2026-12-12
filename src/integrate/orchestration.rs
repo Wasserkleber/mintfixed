@@ -28,6 +28,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mintfixed_crash_vanilla_pak = path_pak.as_ref().to_path_buf();
     let mut report = crate::installation::report::InstallReport {
         installed: 0,
+        native_installed: 0,
         skipped,
         diagnostics_errors: Vec::new(),
         bitfix_active: false,
@@ -37,13 +38,15 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     };
     // Defense in depth for callers that supply already-resolved mod inputs.
     // Keep source locations aligned with the filtered inputs.
-    let (mods, locations) = if config.bitfix_enabled {
+    let (mods, locations) = if config.bitfix_enabled && config.native_mods_enabled {
         (mods, locations)
     } else {
         let mut filtered_mods = Vec::new();
         let mut filtered_locations = Vec::new();
         for (index, item) in mods.into_iter().enumerate() {
-            if !crate::bitfix::is_patch(&item.0) {
+            if (config.bitfix_enabled || !crate::bitfix::is_patch(&item.0))
+                && (config.native_mods_enabled || !crate::native_mods::is_native(&item.0))
+            {
                 filtered_mods.push(item);
                 if let Some(location) = locations.get(index) {
                     filtered_locations.push(location.clone());
@@ -77,6 +80,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &mut report.skipped,
     )?;
     report.installed -= native_count - native.len();
+    report.native_installed = native.len();
     let Ok(installation) = DRGInstallation::from_pak_path(&path_pak) else {
         return Err(IntegrationError::DrgInstallationNotFound {
             path: path_pak.as_ref().to_path_buf(),

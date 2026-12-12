@@ -18,6 +18,7 @@ impl Drag {
                     ext.eq_ignore_ascii_case("pak")
                         || ext.eq_ignore_ascii_case("zip")
                         || ext.eq_ignore_ascii_case("lua")
+                        || ext.eq_ignore_ascii_case("dll")
                 })
             || path.exists()
     }
@@ -161,6 +162,7 @@ mod tests {
         assert!(Drag::is_local_mod_path("missing/mod.ZIP"));
         assert!(Drag::is_local_mod_path(r"C:\Mods\Missing.PAK"));
         assert!(Drag::is_local_mod_path("missing/fix.lua"));
+        assert!(Drag::is_local_mod_path("missing/mod.DLL"));
         assert!(Drag::is_local_mod_path(r"C:\Mods\Missing.LUA"));
     }
 

@@ -37,7 +37,9 @@ use mint_lib::native_manifest::{
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::installation::report::SkippedMod;
+use crate::installation::report::{
+    NATIVE_NONLOCAL_REASON, NATIVE_UNREADABLE_REASON, NATIVE_UNTRUSTED_REASON, SkippedMod,
+};
 use crate::integrate::IntegrationError;
 use crate::providers::{ModInfo, ModSpecification};
 
@@ -116,15 +118,15 @@ pub fn filter_trusted(
             });
         };
         if info.provider != "file" {
-            skip("native DLL mods must be local files");
+            skip(NATIVE_NONLOCAL_REASON);
             continue;
         }
         let Ok(sha) = sha256_file(&path) else {
-            skip("native DLL could not be read");
+            skip(NATIVE_UNREADABLE_REASON);
             continue;
         };
         if !is_trusted(trusted, &info.spec.url, Some(&sha)) {
-            skip("native DLL not trusted (never reviewed, or the file changed since)");
+            skip(NATIVE_UNTRUSTED_REASON);
             continue;
         }
         out.push(Trusted {
