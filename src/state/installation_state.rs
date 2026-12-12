@@ -326,7 +326,7 @@ impl Record {
             reasons.push("DRG game PAK changed".into());
         }
         if before.bundled_crash_reporter != desired.bundled_crash_reporter {
-            reasons.push("Crash reporter setting changed".into());
+            reasons.push("BP-Crash-Reporter setting changed".into());
         }
         // Compare Bitfix scripts separately from normal mods, without changing
         // the stored fingerprint or the pending-installation check.
@@ -650,14 +650,356 @@ fn persist_with_history(
     true
 }
 
+/// Diagnostic presentation only; the existing reasons remain the installation gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChangeTone {
+    Added,
+    Removed,
+    Modified,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PendingChange {
+    pub(crate) group: &'static str,
+    pub(crate) tone: ChangeTone,
+    pub(crate) specification: Option<String>,
+    pub(crate) description: String,
+}
+
+impl PendingChange {
+    fn new(
+        group: &'static str,
+        tone: ChangeTone,
+        specification: Option<&str>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            group,
+            tone,
+            specification: specification.map(str::to_owned),
+            description: description.into(),
+        }
+    }
+}
+
+type VerificationResult = (Vec<String>, Vec<PendingChange>);
+
+pub(crate) const PENDING_GROUPS: [&str; 5] = [
+    "Mods",
+    "Bitfix",
+    "DLL Mods",
+    "BP-Crash-Reporter",
+    "Installation files and verification",
+];
+
+fn entry_group(entry: &Entry) -> &'static str {
+    let spec = ModSpecification::new(entry.specification.clone());
+    if crate::bitfix::is_patch_spec(&spec) {
+        "Bitfix"
+    } else if crate::native_mods::is_native_spec(&spec) {
+        "DLL Mods"
+    } else {
+        "Mods"
+    }
+}
+
+fn enabled_text(enabled: bool) -> &'static str {
+    if enabled { "Enabled" } else { "Disabled" }
+}
+
+fn entry_changes(
+    group: &'static str,
+    old: &[&Entry],
+    new: &[&Entry],
+    rows: &mut Vec<PendingChange>,
+) {
+    use ChangeTone::*;
+    // Pair occurrences, not just unique URLs: duplicates may exist in a profile.
+    let mut used = vec![false; old.len()];
+    let mut paired = Vec::new();
+    for entry in new {
+        let index = old
+            .iter()
+            .enumerate()
+            .position(|(i, previous)| !used[i] && *previous == *entry)
+            .or_else(|| {
+                old.iter().enumerate().position(|(i, previous)| {
+                    !used[i] && previous.specification == entry.specification
+                })
+            });
+        if let Some(i) = index {
+            used[i] = true;
+            paired.push((i, *entry));
+            let previous = old[i];
+            if previous.resolved != entry.resolved {
+                let description = match (&previous.resolved, &entry.resolved) {
+                    (Some(a), Some(b)) => format!("Resolved version changed: {a} -> {b}"),
+                    _ => "Resolved version changed".into(),
+                };
+                rows.push(PendingChange::new(
+                    group,
+                    Modified,
+                    Some(&entry.specification),
+                    description,
+                ));
+            }
+            if previous.local_digest != entry.local_digest {
+                rows.push(PendingChange::new(
+                    group,
+                    Modified,
+                    Some(&entry.specification),
+                    "Local file contents changed",
+                ));
+            }
+        } else {
+            rows.push(PendingChange::new(
+                group,
+                Added,
+                Some(&entry.specification),
+                "Selected for installation",
+            ));
+        }
+    }
+    for (i, entry) in old.iter().enumerate() {
+        if !used[i] {
+            rows.push(PendingChange::new(
+                group,
+                Removed,
+                Some(&entry.specification),
+                "Removed from installation",
+            ));
+        }
+    }
+    // Relative order of retained entries only: inserting/removing a mod is not a reorder.
+    if paired.windows(2).any(|w| w[0].0 > w[1].0) {
+        let mut old_order: Vec<_> = paired.iter().map(|(i, _)| *i).collect();
+        old_order.sort_unstable();
+        for (new_rank, (old_index, entry)) in paired.iter().enumerate() {
+            let old_rank = old_order
+                .binary_search(old_index)
+                .expect("paired index exists");
+            if old_rank != new_rank {
+                rows.push(PendingChange::new(
+                    group,
+                    Modified,
+                    Some(&entry.specification),
+                    format!("Relative load order: {} -> {}", old_rank + 1, new_rank + 1),
+                ));
+            }
+        }
+    }
+}
+
+fn detailed_changes(
+    record: &Record,
+    desired: &Fingerprint,
+    actual: Option<&BTreeMap<PathBuf, Option<ComponentStamp>>>,
+) -> Vec<PendingChange> {
+    use ChangeTone::*;
+    let before = &record.fingerprint;
+    let mut rows = Vec::new();
+    for (group, old, new) in [
+        ("Bitfix", before.bitfix_enabled, desired.bitfix_enabled),
+        (
+            "DLL Mods",
+            before.native_mods_enabled,
+            desired.native_mods_enabled,
+        ),
+        (
+            "BP-Crash-Reporter",
+            before.bundled_crash_reporter,
+            desired.bundled_crash_reporter,
+        ),
+    ] {
+        if old != new {
+            rows.push(PendingChange::new(
+                group,
+                if new { Added } else { Removed },
+                None,
+                format!("{} -> {}", enabled_text(old), enabled_text(new)),
+            ));
+        }
+    }
+    for group in ["Mods", "Bitfix", "DLL Mods"] {
+        let old: Vec<_> = before
+            .entries
+            .iter()
+            .filter(|e| entry_group(e) == group)
+            .collect();
+        let new: Vec<_> = desired
+            .entries
+            .iter()
+            .filter(|e| entry_group(e) == group)
+            .collect();
+        entry_changes(group, &old, &new, &mut rows);
+    }
+    for path in before
+        .native_mods_trusted
+        .keys()
+        .chain(desired.native_mods_trusted.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let old = before.native_mods_trusted.get(path);
+        let new = desired.native_mods_trusted.get(path);
+        if old != new {
+            let (tone, description) = match (old, new) {
+                (None, Some(_)) => (Added, "Trust granted"),
+                (Some(_), None) => (Removed, "Trust revoked"),
+                _ => (Modified, "Trusted file digest changed"),
+            };
+            rows.push(PendingChange::new(
+                "DLL Mods",
+                tone,
+                Some(path),
+                description,
+            ));
+        }
+    }
+    if before.mintfixed_version != desired.mintfixed_version {
+        rows.push(PendingChange::new(
+            "Installation files and verification",
+            Modified,
+            None,
+            format!(
+                "Mintfixed version: {} -> {}",
+                before.mintfixed_version, desired.mintfixed_version
+            ),
+        ));
+    } else if before.build_digest != desired.build_digest {
+        rows.push(PendingChange::new(
+            "Installation files and verification",
+            Modified,
+            None,
+            "Mintfixed build changed",
+        ));
+    }
+    if before.game_pak != desired.game_pak {
+        rows.push(PendingChange::new(
+            "Installation files and verification",
+            Modified,
+            None,
+            format!(
+                "DRG installation: {} -> {}",
+                before.game_pak.display(),
+                desired.game_pak.display()
+            ),
+        ));
+    } else if before.game_file != desired.game_file {
+        rows.push(PendingChange::new(
+            "Installation files and verification",
+            Modified,
+            None,
+            "DRG game PAK changed",
+        ));
+    }
+    if let Some(actual) = actual {
+        for path in record
+            .components
+            .keys()
+            .chain(actual.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if !same_component(record.components.get(path), actual.get(path)) {
+                let group = if is_native_component(path) {
+                    "DLL Mods"
+                } else if path
+                    .components()
+                    .any(|c| c.as_os_str() == "mintfixed-bpcrash")
+                {
+                    "BP-Crash-Reporter"
+                } else if path.components().any(|c| c.as_os_str() == "bitfix")
+                    || path
+                        .file_name()
+                        .is_some_and(|n| n == "d3d9.dll" || n == "d3d9.dll.disabled")
+                {
+                    "Bitfix"
+                } else {
+                    "Installation files and verification"
+                };
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let (tone, description) = match (
+                    record.components.get(path).and_then(Option::as_ref),
+                    actual.get(path).and_then(Option::as_ref),
+                ) {
+                    (Some(_), None) => (Removed, "Installed file missing or unreadable"),
+                    (None, Some(_)) => (Added, "Unexpected installed file"),
+                    _ => (Modified, "Installed file changed"),
+                };
+                rows.push(PendingChange::new(
+                    group,
+                    tone,
+                    None,
+                    format!("{description}: {name}"),
+                ));
+            }
+        }
+    }
+    rows
+}
+
+/// Generic reasons remain available for failed checks and relative cross-component ordering.
+fn diagnostic_fallbacks(reasons: &[String], details: &[PendingChange]) -> Vec<PendingChange> {
+    reasons
+        .iter()
+        .filter_map(|reason| {
+            let (group, covered) = match reason.as_str() {
+                "Bitfix changed" => ("Bitfix", details.iter().any(|d| d.group == "Bitfix")),
+                "BP-Crash-Reporter setting changed" | "Crash reporter setting changed" => (
+                    "BP-Crash-Reporter",
+                    details.iter().any(|d| d.group == "BP-Crash-Reporter"),
+                ),
+                "DLL Mods setting changed"
+                | "DLL trust changed"
+                | "DLL selection changed"
+                | "DLL load order changed"
+                | "DLL file contents changed"
+                | "Installed DLL files changed" => {
+                    ("DLL Mods", details.iter().any(|d| d.group == "DLL Mods"))
+                }
+                "Enabled mod selection changed"
+                | "Mod load order changed"
+                | "Mod versions or local file contents changed" => {
+                    ("Mods", details.iter().any(|d| d.group == "Mods"))
+                }
+                "Mintfixed build changed" => (
+                    "Installation files and verification",
+                    details
+                        .iter()
+                        .any(|d| d.description.starts_with("Mintfixed ")),
+                ),
+                "DRG installation changed" | "DRG game PAK changed" => (
+                    "Installation files and verification",
+                    details.iter().any(|d| d.description.starts_with("DRG ")),
+                ),
+                _ if reason.starts_with("Installed file changed: ") => (
+                    "Installation files and verification",
+                    details.iter().any(|d| {
+                        d.description == *reason
+                            || d.description.rsplit_once(": ").is_some_and(|(_, name)| {
+                                name == reason.trim_start_matches("Installed file changed: ")
+                            })
+                    }),
+                ),
+                _ => ("Installation files and verification", false),
+            };
+            (!covered)
+                .then(|| PendingChange::new(group, ChangeTone::Modified, None, reason.clone()))
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(crate) struct Tracker {
     record_path: Option<PathBuf>,
     persistence_failed: bool,
     last_checked: Option<Instant>,
     revisions: Option<Revision>,
-    checking: Option<(Revision, mpsc::Receiver<Vec<String>>)>,
+    checking: Option<(Revision, mpsc::Receiver<VerificationResult>)>,
     reasons: Vec<String>,
+    details: Vec<PendingChange>,
 }
 
 impl Tracker {
@@ -666,19 +1008,46 @@ impl Tracker {
         !self.reasons.is_empty()
     }
 
-    pub(crate) fn tooltip(&self) -> String {
-        if self.reasons.is_empty() {
-            return "Install all enabled mods in the active profile".into();
+    pub(crate) fn diagnostic_changes(&self) -> impl Iterator<Item = &PendingChange> {
+        self.details.iter()
+    }
+
+    /// Untruncated change categories shared by the toolbar tooltips.
+    pub(crate) fn pending_reasons(&self) -> &[String] {
+        &self.reasons
+    }
+
+    fn pending_tooltip(&self) -> Option<String> {
+        const MAX_VISIBLE: usize = 8;
+        let reasons = self.pending_reasons();
+        if reasons.is_empty() {
+            return None;
         }
-        format!(
-            "Installation required\n{}\n\nPress Install mods to apply changes.",
-            self.reasons
+        let mut lines = vec!["Installation required".to_owned()];
+        lines.extend(
+            reasons
                 .iter()
-                .take(8)
-                .map(|s| format!("• {s}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )
+                .take(MAX_VISIBLE)
+                .map(|reason| format!("- {reason}")),
+        );
+        if reasons.len() > MAX_VISIBLE {
+            let remaining = reasons.len() - MAX_VISIBLE;
+            lines.push(format!("+{remaining} more (see Diagnostics)"));
+        }
+        Some(lines.join("\n"))
+    }
+
+    pub(crate) fn tooltip(&self) -> String {
+        self.pending_tooltip()
+            .unwrap_or_else(|| "Install all enabled mods in the active profile".into())
+    }
+
+    pub(crate) fn update_cache_tooltip(&self) -> String {
+        let description = "Check cached mods for updates, then install the active profile";
+        match self.pending_tooltip() {
+            Some(pending) => format!("{description}\n{pending}"),
+            None => description.into(),
+        }
     }
 
     pub(crate) fn refresh(&mut self, state: &State, ctx: &egui::Context) -> bool {
@@ -690,9 +1059,11 @@ impl Tracker {
             self.checking = None;
             self.revisions = None;
             self.reasons.clear();
+            self.details.clear();
         }
         let Some(game_pak) = state.config.drg_pak_path.clone() else {
             self.reasons.clear();
+            self.details.clear();
             self.checking = None;
             self.last_checked = None;
             return false;
@@ -704,9 +1075,10 @@ impl Tracker {
         );
         if let Some((revision, rx)) = &self.checking {
             match rx.try_recv() {
-                Ok(reasons) => {
+                Ok((reasons, details)) => {
                     if *revision == revisions {
                         self.reasons = reasons;
+                        self.details = details;
                     } else {
                         self.last_checked = None;
                     }
@@ -715,6 +1087,7 @@ impl Tracker {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     if *revision == revisions {
                         self.reasons = vec!["Installation verification failed".into()];
+                        self.details = diagnostic_fallbacks(&self.reasons, &[]);
                     } else {
                         self.last_checked = None;
                     }
@@ -736,6 +1109,7 @@ impl Tracker {
                 .try_ordered_install_entries(&state.mod_data.active_profile)
             else {
                 self.reasons = vec!["Invalid profile references".into()];
+                self.details = diagnostic_fallbacks(&self.reasons, &[]);
                 return true;
             };
             let config: MetaConfig = (&*state.config).into();
@@ -767,6 +1141,7 @@ impl Tracker {
                 );
                 let known = record_path.exists();
                 let record = read_record(&record_path);
+                let mut details = Vec::new();
                 let reasons = if persistence_failed {
                     vec!["Could not save installation verification state".into()]
                 } else {
@@ -775,7 +1150,11 @@ impl Tracker {
                             vec!["A selected mod or installation file could not be verified".into()]
                         }
                         Some(desired) => match record {
-                            Some(record) => record.reasons(&desired, components(&desired, false)),
+                            Some(record) => {
+                                let actual = components(&desired, false);
+                                details = detailed_changes(&record, &desired, actual.as_ref());
+                                record.reasons(&desired, actual)
+                            }
                             None => {
                                 let archive = DRGInstallation::from_pak_path(&game_pak)
                                     .ok()
@@ -789,7 +1168,13 @@ impl Tracker {
                         },
                     }
                 };
-                let _ = tx.send(reasons);
+                if reasons.is_empty() {
+                    details.clear();
+                } else {
+                    let fallback = diagnostic_fallbacks(&reasons, &details);
+                    details.extend(fallback);
+                }
+                let _ = tx.send((reasons, details));
                 repaint.request_repaint();
             });
         }
@@ -831,6 +1216,7 @@ impl Tracker {
         } else {
             vec!["No verified installation record".into()]
         };
+        self.details = diagnostic_fallbacks(&self.reasons, &[]);
         !self.persistence_failed && record.is_some()
     }
 }
@@ -838,6 +1224,144 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_state_tooltips_are_compact_and_action_specific() {
+        let mut tracker = Tracker::default();
+        assert_eq!(
+            tracker.tooltip(),
+            "Install all enabled mods in the active profile"
+        );
+        assert_eq!(
+            tracker.update_cache_tooltip(),
+            "Check cached mods for updates, then install the active profile"
+        );
+        assert!(tracker.pending_reasons().is_empty());
+
+        tracker.reasons = vec![
+            "Bitfix changed".into(),
+            "BP-Crash-Reporter setting changed".into(),
+            "DLL Mods setting changed".into(),
+        ];
+        let pending = "Installation required\n- Bitfix changed\n- BP-Crash-Reporter setting changed\n- DLL Mods setting changed";
+        assert_eq!(tracker.tooltip(), pending);
+        assert_eq!(
+            tracker.update_cache_tooltip(),
+            format!("Check cached mods for updates, then install the active profile\n{pending}")
+        );
+        assert!(!tracker.tooltip().contains("\n\n"));
+        assert!(!tracker.update_cache_tooltip().contains("\n\n"));
+    }
+
+    #[test]
+    fn installation_state_tooltips_limit_reasons_but_diagnostics_does_not() {
+        let tracker = Tracker {
+            reasons: (1..=10).map(|n| format!("Change {n}")).collect(),
+            ..Default::default()
+        };
+        for tooltip in [tracker.tooltip(), tracker.update_cache_tooltip()] {
+            assert!(tooltip.contains("- Change 8"));
+            assert!(!tooltip.contains("- Change 9"));
+            assert!(tooltip.ends_with("+2 more (see Diagnostics)"));
+        }
+        assert_eq!(tracker.pending_reasons().len(), 10);
+        assert_eq!(tracker.pending_reasons()[9], "Change 10");
+    }
+
+    #[test]
+    fn installation_state_detailed_changes_show_individual_selection_version_and_trust() {
+        let before = fixture();
+        let record = Record {
+            schema: SCHEMA,
+            fingerprint: before.clone(),
+            components: BTreeMap::new(),
+        };
+        let mut desired = before;
+        desired.entries[0].resolved = Some("first#2".into());
+        desired.entries.remove(1);
+        desired.bitfix_enabled = true;
+        desired.bundled_crash_reporter = false;
+        let dll = "C:/mods/example.dll";
+        desired
+            .native_mods_trusted
+            .insert(dll.into(), "digest".into());
+        desired.entries.push(Entry {
+            specification: dll.into(),
+            resolved: None,
+            local_digest: Some([1; 32]),
+        });
+        let rows = detailed_changes(&record, &desired, Some(&BTreeMap::new()));
+        assert!(
+            rows.iter()
+                .any(|r| r.specification.as_deref() == Some("first")
+                    && r.description.contains("first#1 -> first#2"))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.specification.as_deref() == Some("second")
+                    && r.tone == ChangeTone::Removed)
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.group == "DLL Mods" && r.description == "Trust granted")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.group == "DLL Mods" && r.description == "Selected for installation")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.group == "Bitfix" && r.description == "Disabled -> Enabled")
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.group == "BP-Crash-Reporter" && r.description == "Enabled -> Disabled")
+        );
+        let reasons = record.reasons(&desired, Some(BTreeMap::new()));
+        assert!(diagnostic_fallbacks(&reasons, &rows).is_empty());
+    }
+
+    #[test]
+    fn installation_state_detailed_order_ignores_insertions_and_handles_duplicates() {
+        let before = fixture();
+        let mut desired = before.clone();
+        let record = Record {
+            schema: SCHEMA,
+            fingerprint: before,
+            components: BTreeMap::new(),
+        };
+        desired.entries.insert(0, desired.entries[1].clone());
+        // A new duplicate is paired by occurrence. The count must remain accurate.
+        let rows = detailed_changes(&record, &desired, Some(&BTreeMap::new()));
+        assert_eq!(
+            rows.iter().filter(|r| r.tone == ChangeTone::Added).count(),
+            1
+        );
+        let mut desired = record.fingerprint.clone();
+        desired.entries.insert(
+            0,
+            Entry {
+                specification: "third".into(),
+                resolved: None,
+                local_digest: None,
+            },
+        );
+        let rows = detailed_changes(&record, &desired, Some(&BTreeMap::new()));
+        assert_eq!(rows.len(), 1);
+        desired.entries.swap(1, 2);
+        let rows = detailed_changes(&record, &desired, Some(&BTreeMap::new()));
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.description.starts_with("Relative load order:"))
+                .count(),
+            2
+        );
+        assert!(detailed_changes(&record, &record.fingerprint, Some(&BTreeMap::new())).is_empty());
+        assert_eq!(
+            diagnostic_fallbacks(&["No verified installation record".into()], &[]).len(),
+            1
+        );
+    }
 
     fn fixture() -> Fingerprint {
         Fingerprint {
@@ -1005,7 +1529,7 @@ mod tests {
         for expected in [
             "DRG installation changed",
             "Bitfix changed",
-            "Crash reporter setting changed",
+            "BP-Crash-Reporter setting changed",
             "Enabled mod selection changed",
             "hook.dll",
         ] {

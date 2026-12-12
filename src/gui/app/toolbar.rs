@@ -30,6 +30,13 @@ impl App {
             return;
         }
         let installation_tooltip = self.install_state.installation_tracker.tooltip();
+        let update_cache_tooltip = if pending_installation {
+            self.install_state
+                .installation_tracker
+                .update_cache_tooltip()
+        } else {
+            "Check cached mods for updates, then install the active profile".to_owned()
+        };
         let mut confirm_launch = ctx
             .data(|data| data.get_temp::<bool>(launch_dialog_id))
             .unwrap_or(false);
@@ -145,9 +152,7 @@ impl App {
 
                         if ui
                             .add(crate::gui::mint_text_button("Update cache"))
-                            .on_hover_text(
-                                "Check cached mods for updates, then install the active profile",
-                            )
+                            .on_hover_text(update_cache_tooltip.as_str())
                             .clicked()
                         {
                             // By default mods no profile uses stay cached, so adding one back needs no

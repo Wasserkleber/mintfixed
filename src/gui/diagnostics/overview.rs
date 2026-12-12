@@ -265,7 +265,11 @@ fn overview_row(
             .inner_margin(egui::Margin {
                 left: 18,
                 right: 6,
-                top: 4,
+                top: if matches!(row, OverviewRow::Installation) {
+                    0
+                } else {
+                    4
+                },
                 bottom: 4,
             })
             .show(ui, |ui| {
@@ -969,15 +973,149 @@ impl App {
                 ("No pending changes reported", RowTone::Healthy)
             };
             overview_row(ui, OverviewRow::Installation, status, tone, |ui| {
-                let message = if self.install_state.integrate_rid.is_some() {
-                    "Installation in progress; verification resumes after completion.".to_owned()
+                use crate::state::installation_state::{ChangeTone, PendingChange, PENDING_GROUPS};
+                if self.state.config.drg_pak_path.is_none() {
+                    ui.weak("Configure the DRG path in Settings.");
+                } else if self.install_state.integrate_rid.is_some() {
+                    ui.weak("Verification resumes after installation completes.");
+                } else if self.diagnostics.pending_installation {
+                    let tracker = &self.install_state.installation_tracker;
+                    ui.scope(|ui| {
+                        // mintfixed-installation-name-first-v2: native group rows with a trailing status.
+                        // mintfixed-installation-uniform-spacing-v1
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let mut visible_group_index = 0;
+                        for group in PENDING_GROUPS {
+                            // Merge by exact source identity, not display name. Unidentified
+                            // changes stay separate; repeated events keep their multiplicity.
+                            let mut rows: Vec<Vec<&PendingChange>> = Vec::new();
+                            let mut by_source = std::collections::HashMap::<&str, usize>::new();
+                            for change in tracker.diagnostic_changes().filter(|change| change.group == group) {
+                                if let Some(source) = change.specification.as_deref() {
+                                    if let Some(&index) = by_source.get(source) {
+                                        rows[index].push(change);
+                                        continue;
+                                    }
+                                    by_source.insert(source, rows.len());
+                                }
+                                rows.push(vec![change]);
+                            }
+                            if rows.is_empty() { continue; }
+                            let title = if group == "Installation files and verification" { "Installation" } else { group };
+                            // mintfixed-installation-collapsible-v1: same interaction and chevron as OverviewRow.
+                            let id = egui::Id::new(("mintfixed-installation-diagnostic-group", group));
+                            // mintfixed-installation-native-header-stripes-v1
+                            let height = ui.spacing().interact_size.y.max(22.0);
+                            let (response, open, _) = conflict_row_surface(ui, id, visible_group_index, height, false);
+                            visible_group_index += 1;
+                            let rect = response.rect;
+                            let visuals = ui.visuals();
+                            let painter = ui.painter().with_clip_rect(rect);
+                            let y = rect.center().y;
+                            let count = rows.len();
+                            let count_text = format!("{count} {}", if count == 1 { "item" } else { "items" });
+                            let count_galley = painter.layout_no_wrap(count_text, egui::TextStyle::Small.resolve(ui.style()), widget_style::secondary_text_color(visuals));
+                            let title_left = (rect.left() + 22.0).min(rect.right());
+                            let right = (rect.right() - 8.0).max(title_left);
+                            let count_width = count_galley.size().x.min((right - title_left) * 0.4);
+                            let count_left = right - count_width;
+                            let title_right = (count_left - 6.0).max(title_left);
+                            painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(title_left, rect.top()), egui::pos2(title_right, rect.bottom())))
+                                .text(egui::pos2(title_left, y), egui::Align2::LEFT_CENTER, title, egui::TextStyle::Body.resolve(ui.style()), widget_style::section_heading_color(visuals));
+                            painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(count_left, rect.top()), egui::pos2(right, rect.bottom())))
+                                .galley(egui::pos2(count_left, y - count_galley.size().y * 0.5), count_galley, widget_style::secondary_text_color(visuals));
+                            if !open { continue; }
+                            for (index, changes) in rows.into_iter().enumerate() {
+                                let first = changes[0];
+                                let description = first.description.as_str();
+                                let action_for = |description: &str| -> &'static str {
+                                    match description {
+                                        "Selected for installation" => "Selected",
+                                        "Removed from installation" => "Removed",
+                                        "Trust granted" => "Trust granted",
+                                        "Trust revoked" => "Trust revoked",
+                                        "Trusted file digest changed" => "Trust changed",
+                                        "Local file contents changed" => "File changed",
+                                        "Disabled -> Enabled" => "Enabled",
+                                        "Enabled -> Disabled" => "Disabled",
+                                        s if s.starts_with("Resolved version changed") || s.starts_with("Mintfixed version:") => "Version changed",
+                                        s if s.starts_with("Relative load order:") => "Order changed",
+                                        s if s.starts_with("Installed file missing or unreadable:") => "Missing",
+                                        s if s.starts_with("Unexpected installed file:") => "Unexpected",
+                                        s if s.starts_with("Installed file changed:") => "File changed",
+                                        "No verified installation record" | "Installation verification failed" | "Invalid profile references" | "Could not save installation verification state" | "A selected mod or installation file could not be verified" | "An installed component is missing or unreadable" => "Check required",
+                                        _ => "Changed",
+                                    }
+                                };
+                                let name = if let Some(source) = &first.specification {
+                                    let spec = crate::providers::ModSpecification::new(source.clone());
+                                    self.state.store.get_mod_info(&spec).map(|info| info.name).unwrap_or_else(|| {
+                                        if source.contains("://") { source.clone() }
+                                        else { source.rsplit(['/', '\\']).next().unwrap_or(source).to_owned() }
+                                    })
+                                } else {
+                                    match description {
+                                        "Disabled -> Enabled" | "Enabled -> Disabled" => title.to_owned(),
+                                        "Mintfixed build changed" => "Mintfixed build".to_owned(),
+                                        "DRG game PAK changed" => "DRG game PAK".to_owned(),
+                                        s if s.starts_with("Mintfixed version:") => "Mintfixed version".to_owned(),
+                                        s if s.starts_with("DRG installation:") => "DRG installation".to_owned(),
+                                        s => s.strip_prefix("Installed file missing or unreadable: ")
+                                            .or_else(|| s.strip_prefix("Unexpected installed file: "))
+                                            .or_else(|| s.strip_prefix("Installed file changed: "))
+                                            .unwrap_or(s).to_owned(),
+                                    }
+                                };
+                                let mut hover = changes.iter().map(|change| change.description.as_str()).collect::<Vec<_>>().join("\n");
+                                if let Some(source) = &first.specification {
+                                    hover.push('\n');
+                                    hover.push_str(source);
+                                }
+                                let mut actions: Vec<(&str, ChangeTone, usize)> = Vec::new();
+                                for change in &changes {
+                                    let action = action_for(&change.description);
+                                    if let Some((_, _, count)) = actions.iter_mut().find(|(label, tone, _)| *label == action && *tone == change.tone) {
+                                        *count += 1;
+                                    } else {
+                                        actions.push((action, change.tone, 1));
+                                    }
+                                }
+                                let neutral = widget_style::body_text_color(ui.visuals());
+                                let font_id = egui::TextStyle::Body.resolve(ui.style());
+                                let mut status_job = egui::text::LayoutJob::default();
+                                for (i, (action, tone, count)) in actions.iter().enumerate() {
+                                    let color = match tone {
+                                        ChangeTone::Added => RowTone::Healthy.color(ui.visuals()),
+                                        ChangeTone::Removed => widget_style::blend(RowTone::Error.color(ui.visuals()), neutral, 50),
+                                        ChangeTone::Modified => widget_style::blend(RowTone::Warning.color(ui.visuals()), neutral, 25),
+                                    };
+                                    if i > 0 {
+                                        status_job.append(" · ", 0.0, egui::TextFormat { font_id: font_id.clone(), color: neutral, ..Default::default() });
+                                    }
+                                    let label = if *count > 1 { format!("{action} ({count})") } else { (*action).to_owned() };
+                                    status_job.append(&label, 0.0, egui::TextFormat { font_id: font_id.clone(), color, ..Default::default() });
+                                }
+                                // mintfixed-installation-equal-row-height-v1
+                                let width = ui.available_width().max(0.0);
+                                let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                                let fill = mod_list_style::row_frame(ui, index, false, None, true, false).fill;
+                                let painter = ui.painter().with_clip_rect(rect);
+                                painter.rect_filled(rect, 0_u8, fill);
+                                let status_galley = painter.layout_job(status_job);
+                                let left = (rect.left() + 22.0).min(rect.right());
+                                let right = (rect.right() - 6.0).max(left);
+                                let status_width = status_galley.size().x.min((right - left) * 0.55);
+                                let status_left = right - status_width;
+                                let name_right = (status_left - 8.0).max(left);
+                                conflict_text(&painter, egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(name_right, rect.bottom())), &name, font_id, widget_style::subheading_color(ui.visuals()));
+                                painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(status_left, rect.top()), egui::pos2(right, rect.bottom())))
+                                    .galley(egui::pos2(status_left, rect.center().y - status_galley.size().y * 0.5), status_galley, neutral);
+                                response.on_hover_text(&hover);
+                            }
+                        }
+                    });
                 } else {
-                    self.install_state.installation_tracker.tooltip()
-                };
-                if self.diagnostics.pending_installation {
-                    ui.colored_label(ui.visuals().warn_fg_color, message);
-                } else {
-                    ui.add(egui::Label::new(message).wrap());
+                    ui.weak("No pending changes to display.");
                 }
             });
         });
