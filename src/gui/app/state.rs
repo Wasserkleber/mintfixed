@@ -187,7 +187,8 @@ impl ModErrorKind {
         match error {
             IntegrationError::UnsupportedUe4ss => Self::UnsupportedUe4ss,
             IntegrationError::ArchiveMissingPak => Self::MissingPak,
-            IntegrationError::CtxtRepakError { .. } => Self::Pak,
+            IntegrationError::CtxtRepakError { .. }
+            | IntegrationError::ModfileInvalidAssetPath { .. } => Self::Pak,
             IntegrationError::CtxtIoError { .. } | IntegrationError::IoError { .. } => {
                 Self::FileAccess
             }
@@ -794,6 +795,70 @@ mod persistent_mod_error_tests {
             source: ModSpecification::new(path.to_string_lossy().into_owned()),
             stamp: ArchiveErrorStamp::read(path).unwrap(),
         }
+    }
+
+    #[test]
+    fn invalid_pak_asset_path_is_attributed_and_persisted_until_archive_changes() {
+        use crate::integrate::IntegrationError;
+        use crate::providers::ModResolution;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.pak");
+        std::fs::write(&path, b"broken original archive").unwrap();
+        let source = ModSpecification::new(path.to_string_lossy().into_owned());
+        let info = ModInfo {
+            provider: "file",
+            name: "broken.pak".into(),
+            spec: source.clone(),
+            versions: vec![],
+            resolution: ModResolution::unresolvable(source.url.clone().into(), "broken.pak".into()),
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: None,
+        };
+        let error = IntegrationError::ModfileInvalidAssetPath {
+            mod_info: Box::new(info.clone()),
+            asset_path: "FSD/Jellyfish/Broken.uasset".into(),
+            mount_point: "../../../FSD/".into(),
+        };
+
+        assert_eq!(ModErrorKind::from_integration(&error), ModErrorKind::Pak);
+        let key = ProblematicModKey::archive(&info);
+        assert_eq!(key, ProblematicModKey::Source(source.clone()));
+        let candidates = vec![(
+            key.clone(),
+            ArchiveErrorEvidence::capture(&info, &path).unwrap(),
+        )];
+        let evidence = confirmed_archive_evidence(&error, candidates);
+        assert_eq!(evidence.len(), 1);
+
+        let mut status = StatusUiState::default();
+        status.record_integration_errors(&error);
+        assert_eq!(status.problematic_error_kind(&key), ModErrorKind::Pak);
+        let mut messages = Vec::new();
+        status.append_matching_mod_errors(&source, Some(&info), &mut messages);
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("invalid PAK asset path"));
+        let other =
+            ModSpecification::new(dir.path().join("other.pak").to_string_lossy().into_owned());
+        let mut other_messages = Vec::new();
+        status.append_matching_mod_errors(&other, None, &mut other_messages);
+        assert!(other_messages.is_empty());
+
+        status.attach_archive_evidence(evidence);
+        status.save_archive_errors(dir.path());
+        let restored = StatusUiState::load_archive_errors(dir.path());
+        assert_eq!(restored.problematic_error_kind(&key), ModErrorKind::Pak);
+        assert_eq!(restored.problematic_errors().count(), 1);
+
+        std::fs::write(&path, b"replacement archive with different length").unwrap();
+        assert_eq!(
+            StatusUiState::load_archive_errors(dir.path())
+                .problematic_errors()
+                .count(),
+            0
+        );
     }
 
     #[test]
