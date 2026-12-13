@@ -350,11 +350,13 @@ mod unresolved_metadata_diagnostics_tests {
         OverviewRow::Metadata.set_open(&ctx, true);
         assert!(!OverviewRow::Versions.is_open(&ctx));
         assert!(!OverviewRow::Dependencies.is_open(&ctx));
-        assert_eq!(unresolved_metadata_status(0).0, "No entries awaiting metadata");
+        assert_eq!(
+            unresolved_metadata_status(0).0,
+            "No entries awaiting metadata"
+        );
         assert_eq!(unresolved_metadata_status(2).0, "2 awaiting metadata");
         assert!(matches!(unresolved_metadata_status(1).1, RowTone::Info));
     }
-
 }
 
 impl App {

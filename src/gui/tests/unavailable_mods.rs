@@ -430,11 +430,8 @@ fn merged_cache_install_locations_preserve_newer_occurrences() {
         },
     );
     let earlier = unavailable_mods::entries(&data, |_| true, |_| "Earlier".into());
-    let mut current = unavailable_mods::entries(
-        &data,
-        |spec| spec.url.ends_with("/42"),
-        |_| "Newer".into(),
-    );
+    let mut current =
+        unavailable_mods::entries(&data, |spec| spec.url.ends_with("/42"), |_| "Newer".into());
     unavailable_mods::merge_locations(&mut current, earlier);
     assert_eq!(current.len(), 2);
     assert_eq!(current[0].name, "Newer");

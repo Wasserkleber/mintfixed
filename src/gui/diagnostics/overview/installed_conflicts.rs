@@ -22,7 +22,7 @@ fn conflict_row_id(group: &crate::installation::report::AssetConflictGroup) -> e
 
 // Draw the same compact, full-width interactive surface at both hierarchy levels.
 // A package's copy button occupies a separate hit target, not the toggle target.
-fn conflict_row_surface(
+pub(super) fn conflict_row_surface(
     ui: &mut Ui,
     id: egui::Id,
     index: usize,
@@ -174,7 +174,10 @@ fn paint_conflict_mod(
     conflict_text(painter, order_rect, &order, font.clone(), muted);
 }
 
-pub(super) fn show_conflict_groups(ui: &mut Ui, groups: &[crate::installation::report::AssetConflictGroup]) {
+pub(super) fn show_conflict_groups(
+    ui: &mut Ui,
+    groups: &[crate::installation::report::AssetConflictGroup],
+) {
     for (index, group) in groups.iter().enumerate() {
         let id = conflict_row_id(group);
         let height = widget_style::diagnostic_row_height(ui);
@@ -368,9 +371,11 @@ fn show_conflict_package(
         muted,
     );
     if let Some(copy_rect) = copy_rect {
-        let icon = egui::Image::new(egui::include_image!("../../../../assets/icons/copy_url.svg"))
-            .fit_to_exact_size(egui::vec2(13.0, 13.0))
-            .tint(muted);
+        let icon = egui::Image::new(egui::include_image!(
+            "../../../../assets/icons/copy_url.svg"
+        ))
+        .fit_to_exact_size(egui::vec2(13.0, 13.0))
+        .tint(muted);
         if ui
             .put(
                 copy_rect.shrink(2.0),

@@ -8,9 +8,25 @@ pub struct State {
 }
 
 impl State {
-    /// Known version conflicts, including disabled profile entries.
+    /// Known version conflicts among enabled profile entries.
     pub fn profile_version_warnings(&self, profile: &str) -> Vec<String> {
-        crate::mod_identity::ProfileIssues::collect(&self.mod_data, profile, &self.store).versions
+        crate::mod_identity::ProfileIssues::collect(&self.mod_data, profile, &self.store)
+            .version_conflicts
+            .into_iter()
+            .map(|conflict| {
+                let entries = conflict
+                    .files
+                    .into_iter()
+                    .map(|(file, places)| format!("file {file} in {}", places.join(", ")))
+                    .collect::<Vec<_>>();
+                format!(
+                    "{} (mod.io ID {}) has multiple versions: {}",
+                    conflict.name,
+                    conflict.mod_id,
+                    entries.join("; ")
+                )
+            })
+            .collect()
     }
 
     pub fn init(dirs: Dirs) -> Result<Self, StateError> {

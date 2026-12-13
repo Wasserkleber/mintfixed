@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 mod findings;
 mod installed_conflicts;
-use installed_conflicts::show_conflict_groups;
+use installed_conflicts::{conflict_row_surface, show_conflict_groups};
 
 fn unavailable_section_tone(count: usize, missing_download: bool) -> RowTone {
     if count == 0 {
@@ -130,7 +130,9 @@ impl ActiveDiagnosticScope {
                     scope.groups.insert(group_name.clone());
                     if let Some(group) = data.groups.get(group_name) {
                         for member in &group.mods {
-                            if (show_disabled || member_overrides.enabled(member)) && eligible(&member.spec) {
+                            if (show_disabled || member_overrides.enabled(member))
+                                && eligible(&member.spec)
+                            {
                                 scope.paths.insert(member.spec.url.clone());
                                 scope
                                     .members
@@ -1182,7 +1184,6 @@ impl App {
             self.rescan_asset_conflicts(ui.ctx());
         }
     }
-
 }
 
 // A cache of physical locations for the currently displayed keys only.
@@ -1565,7 +1566,6 @@ impl App {
     ) {
         self.open_diagnostic_target(ctx, badge_target(section));
     }
-
 }
 
 // Badge navigation is intentionally exclusive; ordinary overview clicks retain their behavior.
@@ -1905,10 +1905,7 @@ mod merged_missing_errors_tests {
         for row in OverviewRow::ALL {
             row.set_open(&ctx, true);
         }
-        focus_diagnostic_target(
-            &ctx,
-            badge_target(super::super::BadgeDiagnostic::Missing),
-        );
+        focus_diagnostic_target(&ctx, badge_target(super::super::BadgeDiagnostic::Missing));
         for row in OverviewRow::ALL {
             assert_eq!(row.is_open(&ctx), row.id() == OverviewRow::ModErrors.id());
         }
@@ -1973,7 +1970,6 @@ mod separate_version_warning_tests {
         deps.set_open(&ctx, false);
         assert!(versions.is_open(&ctx));
     }
-
 }
 
 #[cfg(test)]
@@ -2049,8 +2045,14 @@ mod diagnostic_routing_tests {
 
     #[test]
     fn unavailable_section_matches_install_blocking_severity() {
-        assert!(matches!(unavailable_section_tone(0, false), RowTone::Healthy));
-        assert!(matches!(unavailable_section_tone(2, false), RowTone::Warning));
+        assert!(matches!(
+            unavailable_section_tone(0, false),
+            RowTone::Healthy
+        ));
+        assert!(matches!(
+            unavailable_section_tone(2, false),
+            RowTone::Warning
+        ));
         assert!(matches!(unavailable_section_tone(2, true), RowTone::Error));
     }
 

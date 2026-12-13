@@ -357,7 +357,16 @@ fn pinned_metadata_is_independent_of_version_identity_and_counts_unique_sources(
     assert_eq!(issues.pending, vec![a.to_owned(), b.to_owned()]);
     assert_eq!(issues.version_conflicts.len(), 1);
     store.mark_modio_unavailable(&spec(a));
-    assert!(ProfileIssues::collect(&data, &profile, &store).pending.is_empty());
+    assert!(
+        ProfileIssues::collect(&data, &profile, &store)
+            .pending
+            .is_empty()
+    );
     store.clear_modio_unavailable(&spec(a));
-    assert_eq!(ProfileIssues::collect(&data, &profile, &store).pending.len(), 2);
+    assert_eq!(
+        ProfileIssues::collect(&data, &profile, &store)
+            .pending
+            .len(),
+        2
+    );
 }

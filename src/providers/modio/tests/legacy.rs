@@ -863,10 +863,13 @@ async fn metadata_not_found_then_recovered_cached_file_lifecycle() {
         assert_eq!(id, 7);
         Ok(refactor_sample_cached_mod())
     });
-    recovered.expect_fetch_dependencies().times(1).returning(|_, id| {
-        assert_eq!(id, 7);
-        Ok(Vec::new())
-    });
+    recovered
+        .expect_fetch_dependencies()
+        .times(1)
+        .returning(|_, id| {
+            assert_eq!(id, 7);
+            Ok(Vec::new())
+        });
     let provider = ModioProvider::new(recovered);
     let mut request = spec.clone();
     let info = loop {

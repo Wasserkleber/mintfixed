@@ -275,9 +275,10 @@ pub(crate) fn has_cached_metadata(url: &str, cache: &ProviderCache) -> bool {
     };
     state.mods.get(&id).is_some_and(|info| {
         (parsed.modfile_id.is_some() || info.latest_modfile.is_some())
-            && state.dependencies.get(&id).is_some_and(|deps| {
-                deps.iter().all(|dep| state.mods.contains_key(dep))
-            })
+            && state
+                .dependencies
+                .get(&id)
+                .is_some_and(|deps| deps.iter().all(|dep| state.mods.contains_key(dep)))
     })
 }
 
@@ -587,7 +588,12 @@ mod keep_cached_version_tests {
 #[test]
 fn empty_kept_versions_preserve_legacy_cache_format() {
     let mut cache = ModioCache::default();
-    assert!(serde_json::to_value(&cache).unwrap().get("kept_versions").is_none());
+    assert!(
+        serde_json::to_value(&cache)
+            .unwrap()
+            .get("kept_versions")
+            .is_none()
+    );
     cache.kept_versions.insert((2, 10));
     cache.kept_versions.insert((1, 20));
     assert_eq!(

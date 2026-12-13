@@ -1,5 +1,5 @@
-use crate::gui::*;
 use crate::gui::diagnostics::{DiagnosticFailure, DiagnosticTarget};
+use crate::gui::*;
 
 impl App {
     // NoModsForNameId has no numeric ID. Use the actual slug, not an invented
@@ -342,7 +342,13 @@ fn preflight_routes_all_blocking_sections() {
         preflight_target(true, true),
         Some(DiagnosticTarget::ModErrorsAndUnavailable)
     );
-    assert_eq!(preflight_target(true, false), Some(DiagnosticTarget::ModErrors));
-    assert_eq!(preflight_target(false, true), Some(DiagnosticTarget::Unavailable));
+    assert_eq!(
+        preflight_target(true, false),
+        Some(DiagnosticTarget::ModErrors)
+    );
+    assert_eq!(
+        preflight_target(false, true),
+        Some(DiagnosticTarget::Unavailable)
+    );
     assert_eq!(preflight_target(false, false), None);
 }

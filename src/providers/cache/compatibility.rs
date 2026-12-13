@@ -64,10 +64,7 @@ fn normalize_unordered_fields(value: &mut Value) {
             .is_some_and(Vec::is_empty)
         {
             modio.remove("kept_versions");
-        } else if let Some(pairs) = modio
-            .get_mut("kept_versions")
-            .and_then(Value::as_array_mut)
-        {
+        } else if let Some(pairs) = modio.get_mut("kept_versions").and_then(Value::as_array_mut) {
             pairs.sort_by_key(|pair| {
                 (
                     pair.get(0).and_then(Value::as_u64),

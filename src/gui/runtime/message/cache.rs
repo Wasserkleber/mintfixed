@@ -298,10 +298,7 @@ fn metadata_recovery_counts_unique_active_sources_not_confirmed_unavailable() {
     let local = ModSpecification::new("C:/mods/example.pak".into());
     store.mark_modio_unavailable(&gone);
     let active = BTreeSet::from([missing.clone(), gone.clone(), local]);
-    assert_eq!(
-        pending_metadata(&active, &store),
-        BTreeSet::from([missing])
-    );
+    assert_eq!(pending_metadata(&active, &store), BTreeSet::from([missing]));
     store.clear_modio_unavailable(&gone);
     assert_eq!(pending_metadata(&active, &store).len(), 2);
     assert!(pending_metadata(&BTreeSet::new(), &store).is_empty());

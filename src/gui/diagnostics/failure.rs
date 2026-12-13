@@ -54,7 +54,9 @@ impl DiagnosticFailure {
                 active.iter().any(|spec| {
                     store.cached_modio_file(spec).is_some_and(|(id, file)| {
                         ids.contains(&id)
-                            && files.insert(id, file).is_some_and(|previous| previous != file)
+                            && files
+                                .insert(id, file)
+                                .is_some_and(|previous| previous != file)
                     })
                 })
             }
@@ -116,9 +118,7 @@ impl App {
         if action
             .diagnostic_checked
             .is_some_and(|(data, cache, checked)| {
-                data == revision
-                    && cache == metadata
-                    && checked.elapsed() < Duration::from_secs(1)
+                data == revision && cache == metadata && checked.elapsed() < Duration::from_secs(1)
             })
         {
             return;
@@ -162,7 +162,9 @@ mod tests {
         };
         let mut active = BTreeSet::from([missing, unavailable.clone()]);
         assert!(failure.still_present(&active, &store, |_| false));
-        active.insert(ModSpecification::new("https://mod.io/g/drg/m/unrelated".into()));
+        active.insert(ModSpecification::new(
+            "https://mod.io/g/drg/m/unrelated".into(),
+        ));
         assert!(failure.still_present(&active, &store, |_| false));
         std::fs::write(&missing_path, b"restored").unwrap();
         assert!(failure.still_present(&active, &store, |_| false));
@@ -180,8 +182,12 @@ mod tests {
         let failure = DiagnosticFailure::Versions(BTreeSet::from([7]));
         assert!(failure.still_present(&active, &store, |_| false));
         active.remove(&second);
-        active.insert(ModSpecification::new("https://mod.io/g/drg/m/other#8/41".into()));
-        active.insert(ModSpecification::new("https://mod.io/g/drg/m/other#8/42".into()));
+        active.insert(ModSpecification::new(
+            "https://mod.io/g/drg/m/other#8/41".into(),
+        ));
+        active.insert(ModSpecification::new(
+            "https://mod.io/g/drg/m/other#8/42".into(),
+        ));
         assert!(!failure.still_present(&active, &store, |_| false));
     }
 }
