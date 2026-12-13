@@ -317,7 +317,8 @@ fn member(url: &str) -> ModConfig {
 }
 
 #[test]
-fn disabled_groups_warn_but_do_not_block_and_shared_members_are_not_duplicates() {
+fn enabled_version_errors_disabled_groups_do_not_warn_or_block_and_shared_members_are_not_duplicates()
+ {
     let dir = tempfile::tempdir().unwrap();
     let store = ModStore::new(dir.path(), &HashMap::new()).unwrap();
     let a = "https://mod.io/g/drg/m/a#123/10";
@@ -368,9 +369,9 @@ fn disabled_groups_warn_but_do_not_block_and_shared_members_are_not_duplicates()
         ]),
     };
     let issues = ProfileIssues::collect(&data, "p", &store);
-    assert_eq!(issues.versions.len(), 1);
-    assert!(issues.versions[0].starts_with("a (mod.io ID 123)"));
-    assert!(issues.versions[0].contains("disabled"));
+    // mintfixed-enabled-version-errors-v1
+    assert!(issues.versions.is_empty());
+    assert!(issues.version_conflicts.is_empty());
     assert!(!issues.duplicate(None, 0));
     assert!(!issues.duplicate(Some("same"), 0));
     assert!(issues.duplicate(Some("other"), 0));
@@ -404,7 +405,11 @@ fn installer_coalesces_aliases_keeps_order_and_rejects_version_conflicts() {
     assert_eq!(selected[0].name, resolved[&c].name);
     assert_eq!(selected[1].name, resolved[&a].name);
     resolved.insert(b, resolved_info("https://mod.io/g/drg/m/a#123/11"));
-    assert!(installation_inputs(&InstallEntry::requested(&inputs), &resolved).is_err());
+    let error = installation_inputs(&InstallEntry::requested(&inputs), &resolved).unwrap_err();
+    assert!(matches!(
+        error,
+        crate::integrate::IntegrationError::VersionConflicts { count: 1, .. }
+    ));
     assert!(installation_inputs(&InstallEntry::requested(&[spec("missing")]), &resolved).is_err());
 }
 

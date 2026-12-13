@@ -16,6 +16,10 @@ impl App {
         // do some init things that depend on ctx so cannot be done earlier
         if !self.has_run_init {
             self.has_run_init = true;
+            // mintfixed-startup-status-v1
+            if self.status_state.last_action.is_none() {
+                self.status_state.last_action = Some(LastAction::info("Mintfixed started".into()));
+            }
 
             let theme = GuiTheme::into_egui_theme(self.state.config.gui_theme);
             ctx.memory_mut(|m| m.options.theme_preference = theme);

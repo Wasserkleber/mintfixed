@@ -14,7 +14,26 @@ pub(in crate::gui) fn delete_button(ui: &mut Ui) -> egui::Response {
 // The caller sets a text-height interaction row and zero vertical button padding.
 pub(in crate::gui) fn compact_delete_button(ui: &mut Ui) -> egui::Response {
     let height = ui.spacing().interact_size.y;
-    delete_button_sized(ui, height, height.min(14.0))
+    with_stable_compact_geometry(ui, |ui| delete_button_sized(ui, height, height.min(14.0)))
+}
+
+// mintfixed-stable-diagnostics-hover-v1
+// Change only paint expansion; preserve the allocated hitbox, colors, and
+// surrounding UI style. No extra layout scope is introduced.
+fn with_stable_compact_geometry(
+    ui: &mut Ui,
+    draw: impl FnOnce(&mut Ui) -> egui::Response,
+) -> egui::Response {
+    let previous = ui.visuals().widgets.clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.noninteractive.expansion = 0.0;
+    widgets.inactive.expansion = 0.0;
+    widgets.hovered.expansion = 0.0;
+    widgets.active.expansion = 0.0;
+    widgets.open.expansion = 0.0;
+    let response = draw(ui);
+    ui.visuals_mut().widgets = previous;
+    response
 }
 
 fn delete_button_sized(ui: &mut Ui, height: f32, icon_size: f32) -> egui::Response {
@@ -92,7 +111,9 @@ pub(in crate::gui) fn copy_url_button(ui: &mut Ui, group_color: Option<Color32>)
 
 pub(in crate::gui) fn compact_copy_url_button(ui: &mut Ui) -> egui::Response {
     let height = ui.spacing().interact_size.y;
-    copy_url_button_sized(ui, None, height, height.min(14.0))
+    with_stable_compact_geometry(ui, |ui| {
+        copy_url_button_sized(ui, None, height, height.min(14.0))
+    })
 }
 
 fn copy_url_button_sized(
@@ -157,7 +178,31 @@ pub(in crate::gui) fn warning_button(ui: &mut Ui) -> egui::Response {
 
 /// Compact, clickable status badge for individual mod rows.
 pub(in crate::gui) fn mod_row_error_badge(ui: &mut Ui) -> egui::Response {
-    let (fill, hover_fill, border, foreground) = if ui.visuals().dark_mode {
+    mod_row_issue_badge(ui, true)
+}
+
+pub(in crate::gui) fn mod_row_unavailable_badge(ui: &mut Ui) -> egui::Response {
+    mod_row_issue_badge(ui, false)
+}
+
+fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
+    let (fill, hover_fill, border, foreground) = if !error {
+        if ui.visuals().dark_mode {
+            (
+                Color32::from_rgb(65, 49, 29),
+                Color32::from_rgb(90, 64, 32),
+                Color32::from_rgb(112, 80, 43),
+                Color32::from_rgb(221, 164, 81),
+            )
+        } else {
+            (
+                Color32::from_rgb(251, 240, 217),
+                Color32::from_rgb(253, 226, 180),
+                Color32::from_rgb(207, 165, 94),
+                Color32::from_rgb(132, 82, 16),
+            )
+        }
+    } else if ui.visuals().dark_mode {
         (
             Color32::from_rgb(64, 36, 40),
             Color32::from_rgb(83, 43, 48),
@@ -173,9 +218,11 @@ pub(in crate::gui) fn mod_row_error_badge(ui: &mut Ui) -> egui::Response {
         )
     };
     let font = egui::FontId::proportional(11.0);
-    let text = ui
-        .painter()
-        .layout_no_wrap("Error".to_owned(), font, foreground);
+    let text = ui.painter().layout_no_wrap(
+        if error { "Error" } else { "Unavailable" }.to_owned(),
+        font,
+        foreground,
+    );
     let width = 5.0 + 11.0 + 3.0 + text.size().x + 5.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -194,16 +241,55 @@ pub(in crate::gui) fn mod_row_error_badge(ui: &mut Ui) -> egui::Response {
         egui::pos2(rect.left() + 10.5, rect.center().y),
         egui::vec2(11.0, 11.0),
     );
-    egui::Image::new(egui::include_image!("../../../assets/icons/mod_error.svg"))
-        .fit_to_exact_size(icon_rect.size())
-        .tint(foreground)
-        .paint_at(ui, icon_rect);
+    if error {
+        egui::Image::new(egui::include_image!("../../../assets/icons/mod_error.svg"))
+            .fit_to_exact_size(icon_rect.size())
+            .tint(foreground)
+            .paint_at(ui, icon_rect);
+    } else {
+        // Same ban glyph as the Diagnostics unavailable-mods section, drawn crisply.
+        let center = icon_rect.center();
+        let stroke = egui::Stroke::new(1.0, foreground);
+        ui.painter().circle_stroke(center, 4.5, stroke);
+        ui.painter().line_segment(
+            [
+                center + egui::vec2(-3.1, 3.1),
+                center + egui::vec2(3.1, -3.1),
+            ],
+            stroke,
+        );
+    }
+    // Center the visible glyphs, not the font line box.
     let text_pos = egui::pos2(
         icon_rect.right() + 3.0,
-        rect.center().y - text.size().y * 0.5,
+        rect.center().y - text.mesh_bounds.center().y,
     );
     ui.painter().galley(text_pos, text, foreground);
     response
+}
+
+/// Keep the reason and navigation hint on the same compact tooltip row.
+/// The reason uses the badge severity; the action uses the theme's link color.
+pub(in crate::gui) fn mod_row_issue_tooltip(
+    badge: egui::Response,
+    reason: &str,
+    error: bool,
+) -> egui::Response {
+    badge.on_hover_ui(|ui| {
+        let reason_color = if error {
+            ui.visuals().error_fg_color
+        } else {
+            ui.visuals().warn_fg_color
+        };
+        let action_color = ui.visuals().hyperlink_color;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.colored_label(reason_color, reason);
+            ui.weak("|");
+            ui.colored_label(action_color, "Open Diagnostics");
+        });
+    })
 }
 
 /// Non-interactive provider icon for local-file mods.

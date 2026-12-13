@@ -223,9 +223,97 @@ fn enabled_members(data: &Data, profile: &str) -> Vec<EnabledMember> {
     result
 }
 
+// mintfixed-compact-version-conflicts-v1
+#[derive(Debug)]
+pub(crate) struct VersionConflict {
+    pub(crate) mod_id: u32,
+    pub(crate) name: String,
+    pub(crate) files: BTreeMap<u32, Vec<String>>,
+    pub(crate) enabled_versions: usize,
+}
+
+impl VersionConflict {
+    pub(crate) fn blocks_installation(&self) -> bool {
+        self.enabled_versions > 1
+    }
+}
+
+// mintfixed-keep-newest-version-v1
+/// Resolve only the exact current conflict. Never turn off a whole shared group,
+/// mutate another profile's enablement, or change the selected versions/URLs.
+pub(crate) fn disable_older_version_entries(
+    data: &mut Data,
+    profile: &str,
+    conflict: &VersionConflict,
+    newest: u32,
+    file_of: impl Fn(&ModSpecification) -> Option<(u32, u32)>,
+) -> usize {
+    let mut current = BTreeMap::<u32, Vec<(String, String)>>::new();
+    for member in enabled_members(data, profile) {
+        if mint_lib::mod_replacements::removal_for(&member.spec).is_some() {
+            continue;
+        }
+        if let Some((id, file)) = file_of(&member.spec)
+            && id == conflict.mod_id
+        {
+            current
+                .entry(file)
+                .or_default()
+                .push((member.group_entry_id, member.mod_id));
+        }
+    }
+    // Refuse stale selections, including a Latest pin that changed in cache.
+    if current.len() < 2
+        || !current.contains_key(&newest)
+        || !current.keys().eq(conflict.files.keys())
+    {
+        return 0;
+    }
+    let targets: HashSet<_> = current
+        .into_iter()
+        .filter(|(file, _)| *file != newest)
+        .flat_map(|(_, entries)| entries)
+        .collect();
+    let Some(profile) = data.profiles.get_mut(profile) else {
+        return 0;
+    };
+    let mut changed = 0;
+    for entry in &mut profile.mods {
+        match entry {
+            ModOrGroup::Individual(member)
+                if member.enabled && targets.contains(&(String::new(), member.id.clone())) =>
+            {
+                member.enabled = false;
+                changed += 1;
+            }
+            ModOrGroup::Group {
+                id,
+                group_name,
+                enabled,
+                member_overrides,
+                ..
+            } if *enabled => {
+                if let Some(group) = data.groups.get_mut(group_name) {
+                    for member in &mut group.mods {
+                        if member_overrides.enabled(member)
+                            && targets.contains(&(id.clone(), member.id.clone()))
+                        {
+                            member_overrides.set(member, false);
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
 #[derive(Default)]
 pub(crate) struct ProfileIssues {
     pub(crate) versions: Vec<String>,
+    pub(crate) version_conflicts: Vec<VersionConflict>,
     pub(crate) pending: Vec<String>,
     duplicates: HashSet<(Option<String>, usize)>,
     missing_dependencies: HashMap<String, HashMap<String, Vec<ModSpecification>>>,
@@ -264,25 +352,32 @@ impl ProfileIssues {
                     if enabled { "" } else { " (disabled)" }
                 );
                 if let Artifact::Modio(id, file) = &artifact {
-                    names.entry(*id).or_insert_with(|| {
-                        store
-                            .cached_modio_name(*id)
-                            .or_else(|| {
-                                spec.url
-                                    .strip_prefix("https://mod.io/g/drg/m/")
-                                    .and_then(|path| path.split(['#', '/']).next())
-                                    .filter(|slug| !slug.is_empty())
-                                    .map(|slug| slug.replace('-', " "))
-                            })
-                            .unwrap_or_else(|| "Unknown mod".to_owned())
-                    });
-                    versions
-                        .entry(*id)
-                        .or_default()
-                        .entry(*file)
-                        .or_default()
-                        .push(location);
-                } else if enabled && spec.url.starts_with("https://mod.io/g/drg/m/") {
+                    // mintfixed-enabled-version-errors-v1
+                    if enabled && mint_lib::mod_replacements::removal_for(spec).is_none() {
+                        names.entry(*id).or_insert_with(|| {
+                            store
+                                .cached_modio_name(*id)
+                                .or_else(|| {
+                                    spec.url
+                                        .strip_prefix("https://mod.io/g/drg/m/")
+                                        .and_then(|path| path.split(['#', '/']).next())
+                                        .filter(|slug| !slug.is_empty())
+                                        .map(|slug| slug.replace('-', " "))
+                                })
+                                .unwrap_or_else(|| "Unknown mod".to_owned())
+                        });
+                        versions
+                            .entry(*id)
+                            .or_default()
+                            .entry(*file)
+                            .or_default()
+                            .push(location);
+                    }
+                } else if enabled
+                    && spec.url.starts_with("https://mod.io/g/drg/m/")
+                    && !store.is_modio_unavailable(spec)
+                {
+                    // mintfixed-modio-not-found-diagnostics-v1
                     result.pending.push(format!("{location}: {}", spec.url));
                 }
                 // Preserve the separate standalone check for enabled entries. Within a
@@ -321,6 +416,16 @@ impl ProfileIssues {
         }
         for (id, files) in versions {
             if files.len() > 1 {
+                result.version_conflicts.push(VersionConflict {
+                    mod_id: id,
+                    name: names
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| "Unknown mod".to_owned()),
+
+                    enabled_versions: files.len(),
+                    files: files.clone(),
+                });
                 let entries = files
                     .into_iter()
                     .map(|(file, places)| format!("file {file} in {}", places.join(", ")))

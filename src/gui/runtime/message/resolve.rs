@@ -442,7 +442,10 @@ impl ResolveMods {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    if !app.report_expired_modio_token(&e) {
+                    // mintfixed-modio-not-found-diagnostics-v1
+                    if let Some(action) = app.modio_not_found_action(&e) {
+                        app.status_state.last_action = Some(action);
+                    } else if !app.report_expired_modio_token(&e) {
                         app.status_state
                             .record_problematic_mod(e.opt_mod_id(), e.to_string());
                         app.status_state.last_action = Some(LastAction::failure(e.to_string()));

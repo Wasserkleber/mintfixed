@@ -132,6 +132,9 @@ pub enum IntegrationError {
     UnsupportedUe4ss,
     #[snafu(display("ZIP archive does not contain a PAK file"))]
     ArchiveMissingPak,
+    // mintfixed-enabled-version-errors-v1
+    #[snafu(display("integration error: {msg}"))]
+    VersionConflicts { count: usize, msg: String },
     #[snafu(display("integration error: {msg}"))]
     GenericError { msg: String },
     #[snafu(transparent)]

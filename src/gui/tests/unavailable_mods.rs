@@ -168,7 +168,17 @@ fn unavailable_details_navigation_distinguishes_duplicate_urls_and_unused_groups
             ..Default::default()
         },
     );
-    let entries = unavailable_mods::entries(&data, |_| true, |_| "Same".into());
+    let entries = unavailable_mods::entries(&data, |_| true, |_| "Same — profile name".into());
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.name == "Same — profile name")
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.label.starts_with("Same — profile name — "))
+    );
     let targets: Vec<_> = entries.iter().filter_map(|e| e.target.as_ref()).collect();
     assert_eq!(targets.len(), 2);
     assert_eq!(targets[0].resolve(&data).unwrap().mod_id, first.id);
@@ -277,6 +287,7 @@ fn unavailable_preflight_respects_profile_selection_and_group_overrides() {
         |spec| spec.url.clone(),
     );
     assert_eq!(blockers.len(), 2);
+    assert!(blockers.iter().all(|entry| entry.name == entry.spec.url));
     assert!(blockers[0].label.starts_with("missing"));
     let target = blockers[1].target.as_ref().unwrap().resolve(&data).unwrap();
     assert_eq!(target.group.as_deref(), Some("Shared"));
@@ -344,4 +355,61 @@ fn unavailable_download_status_checks_listed_versions_and_refreshes_on_request()
     assert!(locations.iter().all(|entry| !entry.is_cached()));
     unavailable_mods::check_downloads(&mut locations, true, |_| true);
     assert!(locations.iter().all(|entry| entry.is_cached()));
+}
+
+// mintfixed-keep-cached-version-v1
+#[test]
+fn keep_cached_version_pins_only_the_selected_occurrence_and_rejects_stale_rows() {
+    use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
+    let mut data = ModData_v0_1_0::default();
+    data.profiles.clear();
+    data.groups.clear();
+    let url = "https://mod.io/g/drg/m/example#7";
+    let first = mod_config(url);
+    let second = mod_config(url);
+    data.profiles.insert(
+        "A".into(),
+        ModProfile_v0_1_0 {
+            mods: vec![
+                ModOrGroup::Individual(first.clone()),
+                ModOrGroup::Individual(second.clone()),
+            ],
+            ..Default::default()
+        },
+    );
+    let locations = unavailable_mods::entries(&data, |_| true, |_| "Example".into());
+    let location = locations
+        .iter()
+        .find(|location| {
+            location
+                .target
+                .as_ref()
+                .unwrap()
+                .resolve(&data)
+                .unwrap()
+                .mod_id
+                == first.id
+        })
+        .unwrap();
+    let pinned = ModSpecification::new(format!("{url}/42"));
+    assert!(unavailable_mods::pin_cached_target(
+        &mut data,
+        location,
+        pinned.clone()
+    ));
+    let ModOrGroup::Individual(member) = &data.profiles["A"].mods[0] else {
+        panic!("expected individual")
+    };
+    assert_eq!(member.spec, pinned);
+    assert_eq!(member.id, first.id);
+    assert_eq!(member.enabled, first.enabled);
+    let ModOrGroup::Individual(other) = &data.profiles["A"].mods[1] else {
+        panic!("expected individual")
+    };
+    assert_eq!(other.spec, second.spec);
+    assert!(!unavailable_mods::pin_cached_target(
+        &mut data,
+        location,
+        ModSpecification::new(format!("{url}/43"))
+    ));
 }

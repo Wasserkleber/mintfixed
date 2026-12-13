@@ -334,3 +334,50 @@ mod tests {
         assert_eq!(blend(base, tint, 150), tint);
     }
 }
+
+// mintfixed-uniform-diagnostics-rows-v1
+/// Standard height for single-line Diagnostics findings. Use the same native
+/// control height as Mod errors; allow the font or accessibility scaling to
+/// grow the row instead of clipping the contents.
+pub(in crate::gui) fn diagnostic_row_height(ui: &Ui) -> f32 {
+    ui.spacing()
+        .interact_size
+        .y
+        .max(18.0)
+        .max(ui.text_style_height(&egui::TextStyle::Body))
+}
+
+/// Shared compact spacing, without changing global widget styling.
+pub(in crate::gui) fn diagnostic_row_spacing(ui: &mut Ui) {
+    let height = diagnostic_row_height(ui);
+    ui.spacing_mut().interact_size.y = height;
+    ui.spacing_mut().button_padding.y = 0.0;
+    ui.spacing_mut().item_spacing.y = 2.0;
+}
+
+#[cfg(test)]
+mod diagnostic_row_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_uniform_row_geometry_respects_native_controls_and_text() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for native in [10.0_f32, 18.0, 24.0, 32.0] {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = native;
+                        let expected = native
+                            .max(18.0)
+                            .max(ui.text_style_height(&egui::TextStyle::Body));
+                        diagnostic_row_spacing(ui);
+                        assert_eq!(diagnostic_row_height(ui), expected);
+                        assert_eq!(ui.spacing().interact_size.y, expected);
+                        assert_eq!(ui.spacing().button_padding.y, 0.0);
+                        assert_eq!(ui.spacing().item_spacing.y, 2.0);
+                    });
+                }
+            });
+        });
+    }
+}

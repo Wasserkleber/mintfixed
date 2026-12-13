@@ -102,18 +102,3 @@ impl ConflictLookup {
         }
     }
 }
-
-/// Display a compact scan age; the exact Unix timestamp remains in the JSON file.
-pub(super) fn scan_age(seconds: u64) -> String {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let age = now.saturating_sub(seconds);
-    match age {
-        0..=59 => "Scanned just now".to_owned(),
-        60..=3599 => format!("Scanned {}m ago", age / 60),
-        3600..=86399 => format!("Scanned {}h ago", age / 3600),
-        _ => format!("Scanned {}d ago", age / 86400),
-    }
-}

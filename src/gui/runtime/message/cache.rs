@@ -149,7 +149,12 @@ impl UpdateCache {
                 Ok((_, _, unavailable)) if *unavailable > 0 => {
                     Some(crate::gui::unavailable_mods::entries(
                         &app.state.mod_data,
-                        |spec| app.state.store.is_modio_unavailable(spec),
+                        // mintfixed-keep-cached-version-v1
+                        |spec| {
+                            app.state.store.is_modio_unavailable(spec)
+                                && !(app.state.store.is_kept_modio_version(spec)
+                                    && app.state.store.has_cached_modio_download(spec))
+                        },
                         |spec| {
                             app.state
                                 .store
@@ -161,7 +166,19 @@ impl UpdateCache {
                 }
                 _ => None,
             };
-            match self.result {
+            let reported_unavailable = unavailable_details.as_ref().map_or(0, |details| {
+                details
+                    .iter()
+                    .filter_map(|location| {
+                        location.spec.dependency_identity().map(|(slug, _)| slug)
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+            });
+            match self
+                .result
+                .map(|(remaining, cached, _)| (remaining, cached, reported_unavailable))
+            {
                 Ok((0, cached, 0)) => {
                     info!("cache update complete; referenced mod.io metadata recovered");
                     app.status_state.last_action = Some(LastAction::success(format!(
@@ -184,7 +201,9 @@ impl UpdateCache {
                         "Cache updated: {cached} cached mod.io mods, {unavailable} unavailable; {remaining} entries lack metadata"
                     )));
                 }
-                Err(ProviderError::NoProvider { url: _, factory }) => {
+                Err(ProviderError::NoProvider { url, factory }) => {
+                    // mintfixed-full-install-error-logging-v1
+                    error!("Cache update failed: no configured provider for {url}");
                     app.window_provider_parameters =
                         Some(WindowProviderParameters::new(factory, &app.state));
                     app.status_state.last_action =
@@ -192,7 +211,10 @@ impl UpdateCache {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    if !app.report_expired_modio_token(&e) {
+                    // mintfixed-modio-not-found-diagnostics-v1
+                    if let Some(action) = app.modio_not_found_action(&e) {
+                        app.status_state.last_action = Some(action);
+                    } else if !app.report_expired_modio_token(&e) {
                         app.status_state
                             .record_problematic_mod(e.opt_mod_id(), e.to_string());
                         app.status_state.last_action = Some(LastAction::failure(e.to_string()));
@@ -205,9 +227,10 @@ impl UpdateCache {
                     location.label.replace('\n', " ")
                 );
             }
-            if let (Some(details), Some(action)) =
-                (unavailable_details, app.status_state.last_action.as_mut())
-            {
+            if let (Some(details), Some(action)) = (
+                unavailable_details.filter(|details| !details.is_empty()),
+                app.status_state.last_action.as_mut(),
+            ) {
                 let summary = match &action.status {
                     crate::gui::LastActionStatus::Success(message)
                     | crate::gui::LastActionStatus::Failure(message)

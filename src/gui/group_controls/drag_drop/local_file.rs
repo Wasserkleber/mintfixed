@@ -41,6 +41,25 @@ fn display_local_path(source: &str) -> String {
     }
 }
 
+// The tooltip describes what clicking the name actually does. A missing
+// file can still have a folder that can be opened by reveal().
+fn local_name_hint(path: &Path, selecting: bool) -> (&'static str, Option<&'static str>) {
+    let exists = path.is_file();
+    if selecting {
+        return (
+            "Select (Shift+click for range)",
+            (!exists).then_some("File unavailable"),
+        );
+    }
+    if exists {
+        ("Open file location", None)
+    } else if path.parent().is_some_and(|parent| parent.is_dir()) {
+        ("Open folder", Some("File unavailable"))
+    } else {
+        ("Open folder", Some("File and folder unavailable"))
+    }
+}
+
 pub(super) fn decorate_name(
     response: egui::Response,
     spec: &str,
@@ -48,26 +67,22 @@ pub(super) fn decorate_name(
 ) -> egui::Response {
     let response = response.on_hover_ui(|ui| {
         let path = absolute_path(spec);
-        ui.weak(if crate::bitfix::is_patch_url(spec) {
-            "Local Lua script"
-        } else {
-            "Local mod"
+        let (action, warning) = local_name_hint(&path, selecting);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.weak(if crate::bitfix::is_patch_url(spec) {
+                "Local Lua script"
+            } else {
+                "Local mod"
+            });
+            ui.weak("|");
+            ui.colored_label(ui.visuals().hyperlink_color, action);
+            if let Some(warning) = warning {
+                ui.weak("|");
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
         });
         ui.label(display_local_path(&path.to_string_lossy()));
-        if !path.is_file() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "Local file is missing or inaccessible",
-            );
-            if !selecting {
-                ui.weak("Click to open its folder, if available");
-            }
-        } else if !selecting {
-            ui.weak("Click to open file location");
-        }
-        if selecting {
-            ui.weak("Click to select; Shift+click for a range");
-        }
     });
     response.context_menu(|ui| {
         if ui.button("Open file location").clicked() {
@@ -155,6 +170,31 @@ fn try_select_file(_path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_name_hint_distinguishes_files_folders_and_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.pak");
+        std::fs::write(&file, b"test").unwrap();
+        assert_eq!(local_name_hint(&file, false), ("Open file location", None));
+        assert_eq!(
+            local_name_hint(&file, true),
+            ("Select (Shift+click for range)", None)
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            local_name_hint(&file, false),
+            ("Open folder", Some("File unavailable"))
+        );
+        assert_eq!(
+            local_name_hint(&file, true),
+            ("Select (Shift+click for range)", Some("File unavailable"))
+        );
+        assert_eq!(
+            local_name_hint(&dir.path().join("missing/test.pak"), false),
+            ("Open folder", Some("File and folder unavailable"))
+        );
+    }
 
     #[test]
     fn local_paths_are_recognized_even_when_missing() {

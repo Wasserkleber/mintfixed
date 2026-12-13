@@ -41,6 +41,7 @@ pub(in crate::gui) fn render_contents(
     group_title: RichText,
     group_member_count: usize,
     unavailable_group_tooltip: Option<&str>,
+    group_has_error: bool,
     selected_color: Option<&str>,
     group_description: Option<&str>,
 ) -> (bool, Option<Option<String>>, bool, bool) {
@@ -58,9 +59,12 @@ pub(in crate::gui) fn render_contents(
         .weak(),
     );
     let error_clicked = unavailable_group_tooltip.is_some_and(|tooltip| {
-        icon_buttons::mod_row_error_badge(ui)
-            .on_hover_text(format!("{tooltip}\n\nClick to open Diagnostics."))
-            .clicked()
+        let badge = if group_has_error {
+            icon_buttons::mod_row_error_badge(ui)
+        } else {
+            icon_buttons::mod_row_unavailable_badge(ui)
+        };
+        icon_buttons::mod_row_issue_tooltip(badge, tooltip, group_has_error).clicked()
     });
 
     let mut requested_color: Option<Option<String>> = None;

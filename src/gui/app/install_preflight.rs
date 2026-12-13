@@ -1,10 +1,79 @@
 use crate::gui::*;
 
 impl App {
+    // mintfixed-modio-not-found-diagnostics-v1
+    // NoModsForNameId has no numeric ID. Use the actual slug, not an invented
+    // ID, and the same effective enabled scope used by installation preflight.
+    pub(in crate::gui) fn modio_not_found_action(
+        &mut self,
+        error: &crate::providers::ProviderError,
+    ) -> Option<LastAction> {
+        let crate::providers::ProviderError::NoModsForNameId { name_id } = error else {
+            return None;
+        };
+        let spec = ModSpecification::new(format!("https://mod.io/g/drg/m/{name_id}"));
+        if !crate::providers::modio::is_valid_modio_url(&spec.url) {
+            return None;
+        }
+        let data = &self.state.mod_data;
+        let store = &self.state.store;
+        let locations = unavailable_mods::install_blockers(
+            data,
+            &data.active_profile,
+            |candidate| modio_not_found_matches(candidate, name_id),
+            |candidate| {
+                store
+                    .get_mod_info(candidate)
+                    .map(|info| info.name)
+                    .unwrap_or_else(|| candidate.url.clone())
+            },
+        );
+        let has_location = !locations.is_empty();
+        if has_location {
+            // A confirmed empty lookup is already classified as unavailable by
+            // the provider. Persist that state so the existing retry, badge and
+            // cached-download logic can handle it even without numeric metadata.
+            if !store.is_modio_unavailable(&spec) {
+                store.mark_modio_unavailable(&spec);
+                if let Err(save_error) = store.save_cache_metadata() {
+                    tracing::error!(
+                        "Could not save unavailable mod.io status for {}: {save_error}",
+                        spec.url
+                    );
+                }
+            }
+            self.profile_issues.clear();
+            // The original provider error is already logged by the operation.
+            // Add the affected saved locations that could not be inferred from
+            // a numeric mod ID in that error.
+            tracing::error!(
+                "mod.io lookup failed for selected entries:\n{}",
+                unavailable_mods::describe(&locations)
+            );
+        }
+        let mut action = LastAction::failure(if has_location {
+            "Mod not found on mod.io. See Diagnostics.".into()
+        } else {
+            format!("Mod not found on mod.io: {name_id}.")
+        });
+        action.profile_id = self.active_profile_id();
+        action.open_mod_diagnostics = has_location;
+        action.open_unavailable_diagnostics = has_location;
+        let mut details = format!("{error}\n\nSource: {}", spec.url);
+        if has_location {
+            details.push_str("\n\n");
+            details.push_str(&unavailable_mods::describe(&locations));
+        }
+        action.details = Some(details);
+        action.unavailable_locations = locations;
+        Some(action)
+    }
+
     pub(in crate::gui) fn preflight_bitfix_sources(&mut self) -> bool {
         match crate::bitfix::persist_local_sources(&mut self.state) {
             Ok(()) => true,
             Err(error) => {
+                tracing::error!("Could not preserve Bitfix sources: {error}");
                 self.status_state.last_action = Some(LastAction::failure(format!(
                     "Could not preserve Bitfix sources: {error}"
                 )));
@@ -19,53 +88,27 @@ impl App {
         if !self.preflight_bitfix_sources() {
             return false;
         }
+        // mintfixed-aggregate-preflight-errors-v1
         let data = &self.state.mod_data;
         let store = &self.state.store;
-        // Nonexistent local files should never be discovered only after an
-        // installation has started. Disabled entries are not blockers.
+        // Match the install selection: disabled members/groups are excluded by
+        // install_blockers, and disabled optional subsystems are not installed.
+        let eligible = |spec: &ModSpecification| {
+            (self.state.config.native_mods_enabled || !crate::native_mods::is_native_spec(spec))
+                && (self.state.config.bitfix_enabled || !crate::bitfix::is_patch_spec(spec))
+                && mint_lib::mod_replacements::removal_for(spec).is_none()
+        };
         let missing_files = unavailable_mods::install_blockers(
             data,
             &data.active_profile,
-            |spec| {
-                (self.state.config.native_mods_enabled || !crate::native_mods::is_native_spec(spec))
-                    && missing_local_files::is_missing_local_path(&spec.url)
-            },
+            |spec| eligible(spec) && missing_local_files::is_missing_local_path(&spec.url),
             |spec| spec.url.clone(),
         );
-        if !missing_files.is_empty() {
-            let summary = format!(
-                "Installation blocked: {} enabled local {} missing",
-                missing_files.len(),
-                if missing_files.len() == 1 {
-                    "file is"
-                } else {
-                    "files are"
-                }
-            );
-            let details = format!(
-                "{summary}.\n\nRelocate, disable or replace these local mod entries, then retry. Your saved entries and existing installation have not been changed.\n\n{}",
-                missing_files
-                    .iter()
-                    .map(|location| location.label.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
-            );
-            let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
-            action.profile_id = self.active_profile_id();
-            action.open_mod_diagnostics = true;
-            action.details = Some(details.clone());
-            self.status_state.last_action = Some(action);
-            self.status_state.status_details = Some(details);
-            self.status_state.status_locations.clear();
-            self.status_state.live_unavailable_details = false;
-            return false;
-        }
         let locations = unavailable_mods::install_blockers(
             data,
             &data.active_profile,
             |spec| {
-                (self.state.config.native_mods_enabled || !crate::native_mods::is_native_spec(spec))
-                    && mint_lib::mod_replacements::removal_for(spec).is_none()
+                eligible(spec)
                     && store.is_modio_unavailable(spec)
                     && !store.has_cached_modio_download(spec)
             },
@@ -76,49 +119,199 @@ impl App {
                     .unwrap_or_else(|| spec.url.clone())
             },
         );
-        if locations.is_empty() {
+        // A historical error alone must never prevent an attempted repair.
+        if missing_files.is_empty() && locations.is_empty() {
             return true;
         }
-        let summary = format!(
-            "Installation blocked: {} enabled unavailable {} without a cached download",
-            locations.len(),
-            if locations.len() == 1 {
-                "entry"
-            } else {
-                "entries"
-            }
+        let missing_specs = preflight_specs(&missing_files);
+        let unavailable_specs = preflight_specs(&locations);
+        let mut recorded = std::collections::BTreeMap::new();
+        let recorded_locations = unavailable_mods::install_blockers(
+            data,
+            &data.active_profile,
+            |spec| {
+                if !eligible(spec)
+                    || missing_specs.contains(spec)
+                    || unavailable_specs.contains(spec)
+                {
+                    return false;
+                }
+                let messages = recorded.entry(spec.clone()).or_insert_with(|| {
+                    let info = store.get_mod_info(spec);
+                    let mut messages = Vec::new();
+                    self.status_state.append_matching_mod_errors(
+                        spec,
+                        info.as_ref(),
+                        &mut messages,
+                    );
+                    messages
+                });
+                !messages.is_empty()
+            },
+            |spec| {
+                store
+                    .get_mod_info(spec)
+                    .map(|info| info.name)
+                    .unwrap_or_else(|| spec.url.clone())
+            },
         );
-        let previous = if after_cache_update {
-            self.status_state.last_action.as_ref().map(|action| {
-                action
-                    .details
-                    .clone()
-                    .unwrap_or_else(|| match &action.status {
-                        LastActionStatus::Success(message)
-                        | LastActionStatus::Failure(message)
-                        | LastActionStatus::Info(message)
-                        | LastActionStatus::Warning(message) => message.clone(),
-                    })
-            })
-        } else {
-            None
+        let recorded_specs = preflight_specs(&recorded_locations);
+        let Some(summary) = preflight_issue_summary(
+            missing_specs.len(),
+            unavailable_specs.len(),
+            recorded_specs.len(),
+        ) else {
+            return true;
         };
         let mut details = format!(
-            "{summary}.\n\nThe selected versions cannot be installed from the cache. Use Show mod to disable or replace these entries, or run Update Cache to check whether they are available again. Your existing installation has not been changed.\n\n{}",
-            unavailable_mods::describe(&locations)
+            "{summary}.\n\nYour saved entries and existing installation have not been changed."
         );
-        if let Some(previous) = previous {
+        if !missing_files.is_empty() {
+            details.push_str("\n\nMissing local files (restore, disable or replace):\n");
+            details.push_str(
+                &missing_files
+                    .iter()
+                    .map(|location| location.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            );
+        }
+        if !locations.is_empty() {
+            details.push_str("\n\nUnavailable mods without cached downloads (disable, replace or update cache):\n");
+            details.push_str(
+                &locations
+                    .iter()
+                    .map(|location| location.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            );
+        }
+        if !recorded_locations.is_empty() {
+            details.push_str("\n\nOther recorded mod errors (retry to verify):\n");
+            for location in &recorded_locations {
+                details.push_str(&format!(
+                    "\n{}\n  {}\n",
+                    location.label,
+                    recorded[&location.spec].join("\n  ")
+                ));
+            }
+        }
+        if after_cache_update && let Some(previous) = &self.status_state.last_action {
+            let previous = previous
+                .details
+                .as_deref()
+                .unwrap_or(match &previous.status {
+                    LastActionStatus::Success(message)
+                    | LastActionStatus::Failure(message)
+                    | LastActionStatus::Info(message)
+                    | LastActionStatus::Warning(message) => message.as_str(),
+                });
             details.push_str(&format!("\n\nCache update result:\n{previous}"));
         }
+        // mintfixed-full-install-error-logging-v1
+        tracing::error!(profile = %data.active_profile, after_cache_update, "Installation preflight failed:\n{details}");
         let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
         action.profile_id = self.active_profile_id();
         action.open_mod_diagnostics = true;
-        action.details = Some(details.clone());
-        action.unavailable_locations = locations.clone();
+        action.open_unavailable_diagnostics =
+            missing_specs.is_empty() && recorded_specs.is_empty() && !unavailable_specs.is_empty();
+        action.details = Some(details);
+        action.unavailable_locations = locations;
         self.status_state.last_action = Some(action);
-        self.status_state.status_details = Some(details);
-        self.status_state.status_locations = locations;
+        // Keep the earlier no-popup behavior. Details remain available in Diagnostics.
+        self.status_state.status_details = None;
+        self.status_state.status_locations.clear();
         self.status_state.live_unavailable_details = false;
         false
+    }
+}
+
+// Count each exact selected specification once even when it occurs in several
+// enabled group references. Retain all occurrence locations in the details.
+fn preflight_specs(
+    locations: &[unavailable_mods::Location],
+) -> std::collections::BTreeSet<ModSpecification> {
+    locations
+        .iter()
+        .map(|location| location.spec.clone())
+        .collect()
+}
+
+fn preflight_issue_summary(missing: usize, uncached: usize, recorded: usize) -> Option<String> {
+    if missing == 0 && uncached == 0 {
+        return None;
+    }
+    let total = missing + uncached + recorded;
+    let noun = if total == 1 { "mod" } else { "mods" };
+    Some(format!("Installation blocked: {total} {noun} with errors"))
+}
+
+#[cfg(test)]
+mod aggregate_preflight_errors_tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_preflight_errors_reports_all_categories() {
+        assert_eq!(
+            preflight_issue_summary(1, 2, 3).as_deref(),
+            Some("Installation blocked: 6 mods with errors")
+        );
+    }
+
+    #[test]
+    fn aggregate_preflight_errors_omits_empty_categories() {
+        assert_eq!(
+            preflight_issue_summary(2, 0, 0).as_deref(),
+            Some("Installation blocked: 2 mods with errors")
+        );
+        assert_eq!(
+            preflight_issue_summary(0, 1, 1).as_deref(),
+            Some("Installation blocked: 2 mods with errors")
+        );
+    }
+
+    #[test]
+    fn aggregate_preflight_errors_singular_summary() {
+        assert_eq!(
+            preflight_issue_summary(1, 0, 0).as_deref(),
+            Some("Installation blocked: 1 mod with errors")
+        );
+    }
+
+    #[test]
+    fn aggregate_preflight_errors_historical_errors_do_not_block_retry() {
+        assert_eq!(preflight_issue_summary(0, 0, 5), None);
+        assert_eq!(preflight_issue_summary(0, 0, 0), None);
+    }
+}
+
+fn modio_not_found_matches(spec: &ModSpecification, name_id: &str) -> bool {
+    spec.dependency_identity()
+        .is_some_and(|(slug, _)| slug == name_id)
+}
+
+#[cfg(test)]
+mod modio_not_found_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn modio_not_found_diagnostics_matches_exact_slug_not_other_sources() {
+        let spec = |url: &str| ModSpecification::new(url.into());
+        assert!(modio_not_found_matches(
+            &spec("https://mod.io/g/drg/m/example"),
+            "example"
+        ));
+        assert!(modio_not_found_matches(
+            &spec("https://mod.io/g/drg/m/example#42/123"),
+            "example"
+        ));
+        assert!(!modio_not_found_matches(
+            &spec("https://mod.io/g/drg/m/example-other"),
+            "example"
+        ));
+        assert!(!modio_not_found_matches(
+            &spec("C:/mods/example.pak"),
+            "example"
+        ));
     }
 }

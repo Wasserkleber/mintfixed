@@ -1,18 +1,40 @@
+// mintfixed-uniform-diagnostics-rows-v1
 //! Live configuration findings and explicitly labelled installation/scan snapshots.
 use super::*;
 use crate::gui::app::state::ModErrorKind;
 use std::sync::{Arc, OnceLock};
 
+// mintfixed-stable-refresh-geometry-v1
+// A periodic scan is not a new finding. While existing findings are visible,
+// never insert a transient "Checking local files..." row above them.
+// A genuinely failed scan still exposes its error instead of hiding it.
+fn show_missing_scan_status(ui: &mut Ui, count: usize, checking: bool, scan_error: Option<&str>) {
+    if let Some(error) = scan_error {
+        ui.colored_label(ui.visuals().warn_fg_color, error);
+    } else if count == 0 {
+        ui.weak(if checking {
+            "Checking local files..."
+        } else {
+            "No errors for enabled mods."
+        });
+    }
+}
+
 pub(super) struct MissingScan {
     checked: std::time::Instant,
     has_paths: bool,
     previous: Vec<String>,
+    previous_completed: bool,
     profile: String,
     revision: u64,
     result: Arc<OnceLock<Result<Vec<String>, String>>>,
 }
 
 impl MissingScan {
+    fn has_completed_snapshot(&self) -> bool {
+        self.previous_completed || matches!(self.result.get(), Some(Ok(_)))
+    }
+
     fn paths(&self) -> &[String] {
         match self.result.get() {
             Some(Ok(paths)) => paths,
@@ -36,19 +58,34 @@ impl super::DiagnosticsState {
 }
 
 // Live findings are profile-scoped, but the error store itself is global.
-// Include disabled entries and groups; effective enablement is a separate concern.
+// mintfixed-enabled-diagnostic-scope-v1
+// The full scope remains available for scans, pruning and removal validation.
 #[derive(Default)]
 struct ActiveDiagnosticScope {
     profile: String,
     profile_id: Option<String>,
     groups: BTreeSet<String>,
     paths: BTreeSet<String>,
+    only_enabled: bool,
+    // Error rows refer to physical group members; unavailable rows refer to
+    // exact profile occurrences (the same group can be attached more than once).
+    members: BTreeSet<(Option<String>, String)>,
+    occurrences: BTreeSet<(Option<String>, String)>,
 }
 
 impl ActiveDiagnosticScope {
     fn new(data: &crate::state::ModData_v0_1_0, profile: &str) -> Self {
+        Self::with_disabled(data, profile, true)
+    }
+
+    fn with_disabled(
+        data: &crate::state::ModData_v0_1_0,
+        profile: &str,
+        show_disabled: bool,
+    ) -> Self {
         let mut scope = Self {
             profile: profile.to_owned(),
+            only_enabled: !show_disabled,
             ..Default::default()
         };
         let Some(active) = data.profiles.get(profile) else {
@@ -57,18 +94,34 @@ impl ActiveDiagnosticScope {
         scope.profile_id = Some(active.id.clone());
         for entry in &active.mods {
             match entry {
-                ModOrGroup::Individual(member) => {
+                ModOrGroup::Individual(member) if show_disabled || member.enabled => {
                     scope.paths.insert(member.spec.url.clone());
+                    scope.members.insert((None, member.id.clone()));
+                    scope.occurrences.insert((None, member.id.clone()));
                 }
-                ModOrGroup::Group { group_name, .. } => {
-                    if scope.groups.insert(group_name.clone())
-                        && let Some(group) = data.groups.get(group_name)
-                    {
-                        scope
-                            .paths
-                            .extend(group.mods.iter().map(|member| member.spec.url.clone()));
+                ModOrGroup::Group {
+                    id,
+                    group_name,
+                    enabled,
+                    member_overrides,
+                    ..
+                } if show_disabled || *enabled => {
+                    scope.groups.insert(group_name.clone());
+                    if let Some(group) = data.groups.get(group_name) {
+                        for member in &group.mods {
+                            if show_disabled || member_overrides.enabled(member) {
+                                scope.paths.insert(member.spec.url.clone());
+                                scope
+                                    .members
+                                    .insert((Some(group_name.clone()), member.id.clone()));
+                                scope
+                                    .occurrences
+                                    .insert((Some(id.clone()), member.id.clone()));
+                            }
+                        }
                     }
                 }
+                _ => {}
             }
         }
         scope
@@ -81,12 +134,17 @@ impl ActiveDiagnosticScope {
                 (None, Some(group)) => self.groups.contains(group),
                 (None, None) => false,
             }
+            && (!self.only_enabled
+                || self
+                    .members
+                    .contains(&(location.group.clone(), location.mod_id.clone())))
     }
 
     fn includes_unavailable(&self, location: &unavailable_mods::Location) -> bool {
         self.profile_id
             .as_deref()
             .is_some_and(|id| location.belongs_to_profile(id))
+            && (!self.only_enabled || location.belongs_to_occurrences(&self.occurrences))
     }
 
     fn filter_missing_paths(&self, paths: &[String]) -> Vec<String> {
@@ -120,21 +178,22 @@ pub(super) fn conflict_label(count: Option<usize>) -> String {
 #[derive(Clone, Copy)]
 enum OverviewRow {
     Unavailable,
-    Missing,
     Dependencies,
     Conflicts,
     Fixes,
     Installation,
     ModErrors,
+    Versions,
+    Metadata,
 }
 
 impl OverviewRow {
-    #[cfg(test)]
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::ModErrors,
         Self::Unavailable,
-        Self::Missing,
         Self::Dependencies,
+        Self::Versions,
+        Self::Metadata,
         Self::Conflicts,
         Self::Fixes,
         Self::Installation,
@@ -144,8 +203,10 @@ impl OverviewRow {
         match self {
             Self::ModErrors => "Mod errors",
             Self::Unavailable => "Unavailable mods",
-            Self::Missing => "Missing local files",
-            Self::Dependencies => "Dependency and version warnings",
+
+            Self::Dependencies => "Dependency warnings",
+            Self::Versions => "Version conflicts",
+            Self::Metadata => "mod.io metadata",
             Self::Conflicts => "Installed PAK conflicts",
             Self::Fixes => "PAK fix recommendations",
             Self::Installation => "Installation state",
@@ -187,15 +248,17 @@ impl OverviewRow {
                 painter.circle_stroke(center, 5.5, stroke);
                 line((-3.5, 3.5), (3.5, -3.5));
             }
-            Self::Missing => path(&[
-                (-6., 4.),
-                (-6., -4.),
-                (-1., -4.),
-                (1., -2.),
-                (6., -2.),
-                (6., 4.),
-                (-6., 4.),
-            ]),
+
+            Self::Metadata => {
+                painter.circle_stroke(center, 5.5, stroke);
+                line((0., -3.), (0., 0.));
+                line((0., 0.), (2.5, 1.5));
+            }
+            Self::Versions => {
+                path(&[(-5., -4.), (3., -4.), (3., 2.), (-5., 2.), (-5., -4.)]);
+                path(&[(-3., 5.), (6., 5.), (6., -1.)]);
+                line((-3., -1.), (1., -1.));
+            }
             Self::Dependencies => {
                 line((-4., -3.), (-4., 3.));
                 path(&[(-4., 1.), (3., 1.), (3., -3.)]);
@@ -262,6 +325,452 @@ impl RowTone {
     }
 }
 
+// mintfixed-pak-fix-header-actions-v1
+fn pak_fix_header_button(
+    ui: &Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    icon: egui::Image<'_>,
+    enabled: bool,
+    tooltip: &str,
+) -> bool {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return false;
+    }
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    let visuals = ui.visuals();
+    if enabled && (response.hovered() || response.has_focus()) {
+        ui.painter()
+            .rect_filled(rect.shrink(1.0), 3_u8, visuals.widgets.hovered.weak_bg_fill);
+    }
+    let color = if enabled && response.hovered() {
+        visuals.text_color()
+    } else if enabled {
+        widget_style::secondary_text_color(visuals)
+    } else {
+        widget_style::blend(visuals.panel_fill, visuals.weak_text_color(), 55)
+    };
+    let size = rect.width().min(rect.height()).min(14.0);
+    icon.tint(color).paint_at(
+        ui,
+        egui::Rect::from_center_size(rect.center(), egui::vec2(size, size)),
+    );
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response.on_hover_text(tooltip).clicked() && enabled
+}
+
+// mintfixed-separate-version-warnings-v1
+// Independent summary counts; unknown metadata must not look like a clean scan.
+// mintfixed-compact-version-conflicts-v1
+// mintfixed-enabled-version-errors-v1
+fn version_conflict_status(errors: usize, pending: bool) -> (String, RowTone) {
+    if errors > 0 {
+        (
+            format!("{errors} {}", if errors == 1 { "error" } else { "errors" }),
+            RowTone::Error,
+        )
+    } else if pending {
+        ("No known conflicts".to_owned(), RowTone::Info)
+    } else {
+        ("No conflicts".to_owned(), RowTone::Healthy)
+    }
+}
+
+fn version_conflict_row(
+    ui: &mut Ui,
+    index: usize,
+    conflict: &crate::mod_identity::VersionConflict,
+    store: &crate::providers::ModStore,
+    can_resolve: bool,
+    selected: &mut Option<(u32, u32)>,
+) {
+    let height = widget_style::diagnostic_row_height(ui);
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), height));
+    let painter = ui.painter().with_clip_rect(rect);
+    let fill = mod_list_style::row_frame(ui, index, false, None, true, false).fill;
+    painter.rect_filled(rect, 0_u8, fill);
+    debug_assert!(conflict.blocks_installation());
+    let color = ui.visuals().error_fg_color;
+    let label = format!("{} enabled versions", conflict.enabled_versions);
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let status = painter.layout_no_wrap(label, small.clone(), color);
+    let left = (rect.left() + 5.0).min(rect.right());
+    let button_width = (painter
+        .layout_no_wrap(
+            "Keep newest".to_owned(),
+            small.clone(),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        + 10.0)
+        .ceil();
+    let button_right = (rect.right() - 3.0).max(left);
+    let button_left =
+        (button_right - button_width.min((rect.width() * 0.48 - 4.0).max(0.0))).max(left);
+    let button_rect = egui::Rect::from_min_max(
+        egui::pos2(button_left, rect.top()),
+        egui::pos2(button_right, rect.bottom()),
+    );
+    let right = (button_left - 6.0).max(left);
+    let status_left = right - status.size().x.min((right - left) * 0.55);
+    conflict_text(
+        &painter,
+        egui::Rect::from_min_max(
+            egui::pos2(left, rect.top()),
+            egui::pos2((status_left - 6.0).max(left), rect.bottom()),
+        ),
+        &conflict.name,
+        egui::TextStyle::Body.resolve(ui.style()),
+        widget_style::subheading_color(ui.visuals()),
+    );
+    painter
+        .with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(status_left, rect.top()),
+            egui::pos2(right, rect.bottom()),
+        ))
+        .galley(
+            egui::pos2(status_left, rect.center().y - status.size().y * 0.5),
+            status,
+            color,
+        );
+    let id = ui.make_persistent_id(("version-conflict", conflict.mod_id));
+    let hover_rect = egui::Rect::from_min_max(rect.min, egui::pos2(button_left, rect.bottom()));
+    let response = ui.interact(hover_rect, id, egui::Sense::hover());
+    let newest = store.cached_newest_modio_version(conflict.mod_id, conflict.files.keys().copied());
+    if button_rect.width() > 0.0 {
+        let mut action = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(id.with("keep-newest"))
+                .max_rect(button_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        action.set_clip_rect(action.clip_rect().intersect(button_rect));
+        action.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        action.spacing_mut().interact_size = egui::vec2(0.0, height);
+        action.spacing_mut().button_padding = egui::vec2(5.0, 0.0);
+        action.visuals_mut().widgets.hovered.expansion = 0.0;
+        action.visuals_mut().widgets.active.expansion = 0.0;
+        if action
+            .add_enabled(
+                can_resolve && newest.is_some(),
+                mint_text_button(egui::RichText::new("Keep newest").small())
+                    .truncate()
+                    .min_size(egui::vec2(button_rect.width(), height)),
+            )
+            .on_hover_text(
+                "Disable older enabled versions in this profile. Keep the newest upload.",
+            )
+            .on_disabled_hover_text(if newest.is_none() {
+                "Cannot determine the newest version from cached upload dates."
+            } else {
+                "A mod operation is in progress."
+            })
+            .clicked()
+            && let Some(file) = newest
+        {
+            *selected = Some((conflict.mod_id, file));
+        }
+    }
+    // Same delayed paint-only hover approach as the dependency rows. No Area
+    // or popup hitbox can obscure the underlying row and trigger flicker.
+    let ctx = ui.ctx();
+    let hover_id = id.with("version-hover");
+    let pass = ctx.cumulative_pass_nr();
+    let delay = ctx.style().interaction.tooltip_delay.max(0.0);
+    let (now, suppress) = ctx.input(|input| {
+        (
+            input.time,
+            input.pointer.any_down() || input.time_since_last_scroll() < delay,
+        )
+    });
+    if !response.hovered() || suppress {
+        ctx.data_mut(|data| data.remove::<(f64, u64)>(hover_id));
+        return;
+    }
+    let start = ctx.data_mut(|data| {
+        let start = data
+            .get_temp::<(f64, u64)>(hover_id)
+            .filter(|(_, last_pass)| pass.saturating_sub(*last_pass) <= 1)
+            .map_or(now, |(start, _)| start);
+        data.insert_temp(hover_id, (start, pass));
+        start
+    });
+    let remaining = delay - (now - start).max(0.0) as f32;
+    if remaining > 0.0 {
+        ctx.request_repaint_after_secs(remaining);
+        return;
+    }
+    let rect = diagnostic_tooltip_column_anchor(
+        rect,
+        left,
+        status_left,
+        right,
+        ui.input(|input| input.pointer.hover_pos()),
+    );
+    paint_version_conflict_tooltip(ui, id, rect, conflict, color, store);
+}
+
+fn version_tooltip_label(version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("Version: {name}"),
+        None => "Version name unavailable".to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn readable_version_tooltip_labels_do_not_fall_back_to_file_ids() {
+    assert_eq!(version_tooltip_label(Some("1.8")), "Version: 1.8");
+    assert_eq!(
+        version_tooltip_label(Some("  ")),
+        "Version name unavailable"
+    );
+    assert_eq!(version_tooltip_label(None), "Version name unavailable");
+}
+
+fn paint_version_conflict_tooltip(
+    ui: &Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    conflict: &crate::mod_identity::VersionConflict,
+    color: Color32,
+    store: &crate::providers::ModStore,
+) {
+    let ctx = ui.ctx();
+    let screen = ctx.screen_rect().shrink(6.0);
+    if screen.width() < 80.0 || screen.height() < 100.0 {
+        return;
+    }
+    let width = screen.width().min(380.0);
+    let padding = 8.0;
+    let painter = ctx
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            id.with("version-paint-only"),
+        ))
+        .with_clip_rect(screen);
+    let visuals = ui.visuals();
+    let heading = widget_style::section_heading_color(visuals);
+    let muted = widget_style::secondary_text_color(visuals);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+
+    let mut lines = Vec::new();
+    let mut height = padding;
+    let mut push =
+        |label: String, font: egui::FontId, tint: Color32, gap: f32, stripe: Option<Color32>| {
+            let inset = if stripe.is_some() { 5.0 } else { 0.0 };
+            let galley = painter.layout(label, font, tint, width - 2.0 * (padding + inset));
+            let h = galley.size().y + if stripe.is_some() { 4.0 } else { 0.0 };
+            height += gap;
+            lines.push((height, h, inset, galley, tint, stripe));
+            height += h;
+        };
+    push(
+        "Conflicting enabled versions".to_owned(),
+        body.clone(),
+        color,
+        0.0,
+        None,
+    );
+    push(conflict.name.clone(), body.clone(), heading, 3.0, None);
+
+    push(
+        "Disable all but one version before installing.".to_owned(),
+        body.clone(),
+        muted,
+        5.0,
+        None,
+    );
+    for (index, (file, places)) in conflict.files.iter().enumerate() {
+        let stripe = mod_list_style::row_frame(ui, index, false, None, true, false).fill;
+        // mintfixed-readable-version-tooltip-v1
+        let version = store.cached_modio_version_label(conflict.mod_id, *file);
+        let title = version_tooltip_label(version.as_deref());
+        push(
+            format!("{title} · {}", places.join(", ")),
+            body.clone(),
+            heading,
+            3.0,
+            Some(stripe),
+        );
+    }
+    let size = egui::vec2(width, (height + padding).min(screen.height()));
+    let origin = dependency_tooltip_position(screen, rect, size);
+    let bounds = egui::Rect::from_min_size(origin, size);
+    let painter = painter.with_clip_rect(bounds);
+    let [r, g, b, _] = visuals.panel_fill.to_array();
+    painter.rect_filled(bounds, 5_u8, Color32::from_rgb(r, g, b));
+    painter.rect_stroke(
+        bounds,
+        5_u8,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    for (y, h, inset, galley, tint, stripe) in lines {
+        let left = origin.x + padding;
+        let top = origin.y + y;
+        if let Some(fill) = stripe {
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(left, top),
+                    egui::vec2(width - 2.0 * padding, h),
+                ),
+                3_u8,
+                fill,
+            );
+        }
+        painter.galley(
+            egui::pos2(left + inset, top + if stripe.is_some() { 2.0 } else { 0.0 }),
+            galley,
+            tint,
+        );
+    }
+}
+
+#[cfg(test)]
+mod compact_version_conflict_tests {
+    use super::*;
+
+    #[test]
+    fn compact_version_conflict_severity() {
+        let mut conflict = crate::mod_identity::VersionConflict {
+            mod_id: 123,
+            name: "Example".into(),
+            files: BTreeMap::new(),
+            enabled_versions: 1,
+        };
+        assert!(!conflict.blocks_installation());
+        assert_eq!(version_conflict_status(0, false).0, "No conflicts");
+        assert!(matches!(
+            version_conflict_status(0, false).1,
+            RowTone::Healthy
+        ));
+        assert!(matches!(version_conflict_status(0, true).1, RowTone::Info));
+        conflict.enabled_versions = 2;
+        assert!(conflict.blocks_installation());
+        assert!(matches!(
+            version_conflict_status(1, false).1,
+            RowTone::Error
+        ));
+        assert_eq!(version_conflict_status(2, false).0, "2 errors");
+    }
+}
+
+fn diagnostic_warning_status(warnings: usize, metadata_incomplete: bool) -> (String, RowTone) {
+    if warnings > 0 {
+        (
+            format!(
+                "{warnings} {}",
+                if warnings == 1 { "warning" } else { "warnings" }
+            ),
+            RowTone::Warning,
+        )
+    } else if metadata_incomplete {
+        ("Metadata incomplete".to_owned(), RowTone::Info)
+    } else {
+        ("No cached warnings".to_owned(), RowTone::Healthy)
+    }
+}
+
+// mintfixed-metadata-diagnostics-v1
+fn unresolved_metadata_status(count: usize) -> (String, RowTone) {
+    if count == 0 {
+        ("No unresolved entries".to_owned(), RowTone::Healthy)
+    } else {
+        (format!("{count} awaiting metadata"), RowTone::Info)
+    }
+}
+
+// ProfileIssues stores the original source with a location prefix. The source
+// is more useful in the list than an internal index or a guessed mod name.
+fn unresolved_metadata_url(entry: &str) -> &str {
+    entry.rsplit_once(": ").map_or(entry, |(_, url)| url)
+}
+
+fn show_unresolved_metadata(ui: &mut Ui, pending: &[String]) {
+    let (status, tone) = unresolved_metadata_status(pending.len());
+    overview_row(ui, OverviewRow::Metadata, &status, tone, |ui| {
+        widget_style::diagnostic_row_spacing(ui);
+        if pending.is_empty() {
+            ui.weak("No entries awaiting metadata.");
+            return;
+        }
+        for (index, entry) in pending.iter().enumerate() {
+            let url = unresolved_metadata_url(entry);
+            ui.push_id(index, |ui| {
+                mod_list_style::row_frame(ui, index, false, None, true, false).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_buttons::compact_copy_url_button(ui)
+                                .on_hover_text("Copy mod URL")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(url.to_owned());
+                                LastAction::queue_success(
+                                    ui.ctx(),
+                                    "Mod URL copied to clipboard".into(),
+                                );
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(egui::Label::new(url).truncate()).on_hover_text(url);
+                            });
+                        });
+                    });
+                });
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod unresolved_metadata_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn unresolved_metadata_diagnostics_has_independent_header_and_status() {
+        let ctx = egui::Context::default();
+        assert_ne!(OverviewRow::Metadata.id(), OverviewRow::Versions.id());
+        assert_ne!(OverviewRow::Metadata.id(), OverviewRow::Dependencies.id());
+        assert!(
+            OverviewRow::ALL
+                .iter()
+                .any(|row| row.id() == OverviewRow::Metadata.id())
+        );
+        OverviewRow::Metadata.set_open(&ctx, true);
+        assert!(!OverviewRow::Versions.is_open(&ctx));
+        assert!(!OverviewRow::Dependencies.is_open(&ctx));
+        assert_eq!(unresolved_metadata_status(0).0, "No unresolved entries");
+        assert_eq!(unresolved_metadata_status(2).0, "2 awaiting metadata");
+        assert!(matches!(unresolved_metadata_status(1).1, RowTone::Info));
+    }
+
+    #[test]
+    fn unresolved_metadata_diagnostics_extracts_source_without_location() {
+        let url = "https://mod.io/g/drg/m/example";
+        assert_eq!(
+            unresolved_metadata_url(&format!("Standalone #1: {url}")),
+            url
+        );
+        assert_eq!(
+            unresolved_metadata_url(&format!("Tools: HUD #2: {url}")),
+            url
+        );
+        assert_eq!(unresolved_metadata_url(url), url);
+    }
+}
+
 fn overview_row(
     ui: &mut Ui,
     row: OverviewRow,
@@ -269,14 +778,30 @@ fn overview_row(
     tone: RowTone,
     body: impl FnOnce(&mut Ui),
 ) {
+    overview_row_with_actions(ui, row, status, tone, None, body);
+}
+
+fn overview_row_with_actions(
+    ui: &mut Ui,
+    row: OverviewRow,
+    status: &str,
+    tone: RowTone,
+    recheck_enabled: Option<bool>,
+    body: impl FnOnce(&mut Ui),
+) -> bool {
     let id = row.id();
     let mut open = row.is_open(ui.ctx());
     // Allocate one full-width interactive response; the body is a separate scope.
     let width = ui.available_width().max(0.0);
     let height = ui.spacing().interact_size.y.max(25.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+    // Separate fixed hit targets for header actions; no overlapping toggle response.
+    let mut click_rect = rect;
+    if recheck_enabled.is_some() {
+        click_rect.max.x -= 48.0_f32.min(rect.width());
+    }
     let response = ui
-        .interact(rect, id.with("header"), egui::Sense::click())
+        .interact(click_rect, id.with("header"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         open = !open;
@@ -319,8 +844,8 @@ fn overview_row(
     row.icon(painter, egui::pos2(rect.left() + 27., y), color);
     let status_font = egui::TextStyle::Small.resolve(ui.style());
     let status_galley = painter.layout_no_wrap(status.to_owned(), status_font, color);
-    let title_left = (rect.left() + 40.).min(rect.right());
-    let right = (rect.right() - 8.).max(title_left);
+    let title_left = (rect.left() + 40.).min(click_rect.right());
+    let right = (click_rect.right() - 8.).max(title_left);
     let status_width = status_galley
         .size()
         .x
@@ -347,6 +872,40 @@ fn overview_row(
         status_galley,
         color,
     );
+    let mut recheck = false;
+    if let Some(enabled) = recheck_enabled {
+        let button_width = ((rect.right() - click_rect.right()) * 0.5).max(0.0);
+        let browse_rect = egui::Rect::from_min_max(
+            egui::pos2(click_rect.right(), rect.top()),
+            egui::pos2(click_rect.right() + button_width, rect.bottom()),
+        );
+        let recheck_rect =
+            egui::Rect::from_min_max(egui::pos2(browse_rect.right(), rect.top()), rect.max);
+        if pak_fix_header_button(
+            ui,
+            browse_rect,
+            id.with("browse-pak-fixes"),
+            egui::Image::new(egui::include_image!(
+                "../../../assets/icons/pak_fix_browse.svg"
+            )),
+            true,
+            "Browse PAK fixes",
+        ) {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                "https://github.com/Elytras/drg-pakfixes",
+            ));
+        }
+        recheck = pak_fix_header_button(
+            ui,
+            recheck_rect,
+            id.with("recheck-pak-fixes"),
+            egui::Image::new(egui::include_image!(
+                "../../../assets/icons/pak_fix_recheck.svg"
+            )),
+            enabled,
+            "Recheck local and upstream PAK fixes",
+        );
+    }
     if open {
         egui::Frame::new()
             .fill(widget_style::blend(
@@ -358,7 +917,7 @@ fn overview_row(
             .inner_margin(egui::Margin {
                 left: 18,
                 right: 6,
-                top: if matches!(row, OverviewRow::Installation) {
+                top: if matches!(row, OverviewRow::Installation | OverviewRow::Conflicts) {
                     0
                 } else {
                     4
@@ -370,6 +929,7 @@ fn overview_row(
                 ui.push_id(id, body);
             });
     }
+    recheck
 }
 
 // Conflict expansion is session-only. The saved JSON contains findings, not UI state.
@@ -566,10 +1126,7 @@ fn paint_conflict_mod(
 fn show_conflict_groups(ui: &mut Ui, groups: &[crate::installation::report::AssetConflictGroup]) {
     for (index, group) in groups.iter().enumerate() {
         let id = conflict_row_id(group);
-        let height = ui
-            .text_style_height(&egui::TextStyle::Body)
-            .max(ui.spacing().interact_size.y)
-            .max(23.0);
+        let height = widget_style::diagnostic_row_height(ui);
         let (response, open, _) = conflict_row_surface(ui, id, index, height, false);
         let rect = response.rect;
         let painter = ui.painter().with_clip_rect(rect);
@@ -685,13 +1242,8 @@ fn show_conflict_package(
     item: &crate::installation::report::AssetConflictItem,
 ) {
     let (name, dir) = conflict_package_title(item);
-    let body_height = ui.text_style_height(&egui::TextStyle::Body);
-    let small_height = ui.text_style_height(&egui::TextStyle::Small);
-    let height = if dir.is_empty() {
-        body_height.max(22.0)
-    } else {
-        (body_height + small_height + 5.0).max(30.0)
-    };
+    // mintfixed-compact-conflict-package-v1
+    let height = widget_style::diagnostic_row_height(ui);
     let (response, open, copy_rect) =
         conflict_row_surface(ui, id, index, height, !item.paths.is_empty());
     let rect = response.rect;
@@ -720,7 +1272,7 @@ fn show_conflict_package(
         stroke,
     ));
     let left = (rect.left() + 39.0).min(rect.right());
-    let right = (rect.right() - 6.0).max(left);
+    let right = (copy_rect.map_or(rect.right(), |copy| copy.left()) - 6.0).max(left);
     let rule = conflict_rule_label(item);
     let rule_width = painter
         .layout_no_wrap(rule.to_owned(), small.clone(), muted)
@@ -729,26 +1281,30 @@ fn show_conflict_package(
         .min((right - left) * 0.35);
     let text_right = (right - rule_width - 7.0).max(left);
     let band = |x1, y1, x2, y2| egui::Rect::from_min_max(egui::pos2(x1, y1), egui::pos2(x2, y2));
-    if dir.is_empty() {
-        conflict_text(
-            &painter,
-            band(left, rect.top(), text_right, rect.bottom()),
-            name,
-            font,
-            color,
-        );
+    let available = (text_right - left).max(0.0);
+    // Keep the asset name prominent; use the remaining width for its muted path.
+    // Long names and directories are clipped to disjoint bands, never wrapped.
+    let name_width = if dir.is_empty() {
+        available
     } else {
-        let top = rect.top() + 2.0;
+        painter
+            .layout_no_wrap(name.to_owned(), font.clone(), color)
+            .size()
+            .x
+            .min(available * 0.65)
+    };
+    conflict_text(
+        &painter,
+        band(left, rect.top(), left + name_width, rect.bottom()),
+        name,
+        font,
+        color,
+    );
+    if !dir.is_empty() {
+        let dir_left = (left + name_width + 10.0).min(text_right);
         conflict_text(
             &painter,
-            band(left, top, text_right, top + body_height),
-            name,
-            font,
-            color,
-        );
-        conflict_text(
-            &painter,
-            band(left, top + body_height, text_right, rect.bottom()),
+            band(dir_left, rect.top(), text_right, rect.bottom()),
             dir,
             small.clone(),
             muted,
@@ -865,9 +1421,6 @@ mod conflict_header_session_tests {
     }
 }
 
-type EnabledErrorSpecs = Option<Arc<Vec<(ModSpecification, Option<ModInfo>)>>>;
-type EnabledErrorRevision = (String, u64, (u64, u64), bool, bool);
-
 impl App {
     pub(in crate::gui) fn poll_diagnostics_missing(&mut self, ctx: &egui::Context) {
         if self
@@ -900,6 +1453,10 @@ impl App {
             return;
         }
         self.diagnostics.refresh_requested = false;
+        let previous_completed =
+            self.diagnostics.missing.as_ref().is_some_and(|scan| {
+                scan.current(&profile, revision) && scan.has_completed_snapshot()
+            });
         let previous = self
             .diagnostics
             .missing
@@ -937,6 +1494,7 @@ impl App {
             checked: std::time::Instant::now(),
             has_paths,
             previous,
+            previous_completed,
             profile,
             revision,
             result,
@@ -956,6 +1514,7 @@ impl App {
         let profile = self.state.mod_data.active_profile.clone();
         let revision = self.state.mod_data.revision();
         let mut show_target = None;
+        let mut keep_cached_target = None;
         let focus_id = egui::Id::new("mintfixed-mod-error-focus");
         let pending_focus = ui
             .ctx()
@@ -963,73 +1522,93 @@ impl App {
             .filter(|(_, since)| since.elapsed() < Duration::from_secs(30));
         let mut focus = pending_focus.as_ref().map(|(spec, _)| spec.clone());
 
-        let enabled_revision = (
-            profile.clone(),
-            revision,
-            self.state.store.metadata_revision(),
-            self.state.config.bitfix_enabled,
-            self.state.config.native_mods_enabled,
-        );
-        let enabled_id = egui::Id::new("diagnostics-enabled-error-specs");
-        let cached = ui
-            .ctx()
-            .data(|data| data.get_temp::<(EnabledErrorRevision, EnabledErrorSpecs)>(enabled_id));
-        let enabled_specs = if let Some((_, specs)) =
-            cached.filter(|(key, _)| key == &enabled_revision)
-        {
-            specs
-        } else {
-            let specs = self
-                .state
-                .mod_data
-                .try_ordered_install_entries(&profile)
-                .ok()
-                .map(|entries| {
-                    entries
-                        .into_iter()
-                        .filter(|entry| {
-                            mint_lib::mod_replacements::removal_for(&entry.spec).is_none()
-                                && (self.state.config.bitfix_enabled
-                                    || !crate::bitfix::is_patch_spec(&entry.spec))
-                                && (self.state.config.native_mods_enabled
-                                    || !crate::native_mods::is_native_spec(&entry.spec))
-                        })
-                        .map(|entry| {
-                            let info = self.state.store.get_mod_info(&entry.spec);
-                            (entry.spec, info)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .map(Arc::new);
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(enabled_id, (enabled_revision, specs.clone())));
-            specs
-        };
         let mut remove_error_target = None;
         let mut show_lint = false;
         let mut rescan_conflicts = false;
-        egui::ScrollArea::vertical().id_salt("diagnostics-overview").show(ui, |ui| {
+        // mintfixed-hidden-diagnostics-scrollbar-v1
+        // Keep wheel scrolling, but allocate no scrollbar or hover gutter.
+        let mut painted_offset = 0.0;
+        let scroll_output = egui::ScrollArea::vertical()
+            .id_salt("diagnostics-overview")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .drag_to_scroll(false)
+            .show_viewport(ui, |ui, viewport| {
+                painted_offset = viewport.min.y;
             ui.spacing_mut().item_spacing.y = 3.0;
-            let scope = ActiveDiagnosticScope::new(&self.state.mod_data, &profile);
-            let errors: Vec<_> = self.status_state.problematic_errors().filter_map(|(key, message)| {
-                let locations = self.diagnostic_mod_error_locations_scoped(&key, Some(&scope));
+            let scope = ActiveDiagnosticScope::with_disabled(&self.state.mod_data, &profile, false);
+            // mintfixed-merged-missing-errors-v1
+            let missing = self.diagnostics.missing.as_ref().filter(|scan| scan.current(&profile, revision));
+            let missing_paths = missing.filter(|scan| !matches!(scan.result.get(), Some(Err(_)))).map(|scan| scope.filter_missing_paths(scan.paths())).unwrap_or_default();
+            let missing_scan_error = missing.and_then(|scan| scan.result.get()).and_then(|result| result.as_ref().err()).cloned();
+            let checking_missing = missing.is_none_or(|scan| {
+                scan.result.get().is_none() && !scan.has_completed_snapshot()
+            });
+            // mintfixed-diagnostics-hover-performance-v1
+            // Resolve locations only when profile, metadata, or diagnostic keys change.
+            // A mouse move must not repeatedly probe every local mod on disk.
+            let lookup_keys: Vec<_> = self.status_state.problematic_errors()
+                .map(|(key, _)| key)
+                .chain(missing_paths.iter().map(|path| {
+                    crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(path.clone()))
+                }))
+                .collect();
+            let lookup_revision = (profile.clone(), revision, self.state.store.metadata_revision());
+            let location_cache_id = egui::Id::new("mintfixed-diagnostics-error-locations-v1");
+            let cached = ui.ctx().data(|data| data.get_temp::<Arc<DiagnosticLocationCache>>(location_cache_id));
+            let location_cache = if let Some(cached) = cached.filter(|cached| {
+                cached.revision == lookup_revision && cached.keys == lookup_keys
+            }) {
+                cached
+            } else {
+                let rows = lookup_keys.iter().map(|key| {
+                    self.diagnostic_mod_error_locations_scoped(key, Some(&scope))
+                }).collect();
+                let cache = Arc::new(DiagnosticLocationCache {
+                    revision: lookup_revision,
+                    keys: lookup_keys,
+                    rows,
+                });
+                ui.ctx().data_mut(|data| data.insert_temp(location_cache_id, Arc::clone(&cache)));
+                cache
+            };
+            let find_locations = |key: &crate::gui::app::state::ProblematicModKey| {
+                location_cache.keys.iter().position(|candidate| candidate == key)
+                    .map(|index| location_cache.rows[index].clone()).unwrap_or_default()
+            };
+            let mut errors: Vec<_> = self.status_state.problematic_errors().filter_map(|(key, message)| {
+                let locations = find_locations(&key);
                 (!locations.is_empty()).then_some((key, message, locations))
             }).collect();
+            // A live missing-file finding takes precedence over a recorded
+            // error for the same exact local source. Other records stay intact.
+            errors.retain(|(key, _, _)| !is_live_missing_source(key, &missing_paths));
+            for path in &missing_paths {
+                let key = crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(path.clone()));
+                let mut locations = find_locations(&key);
+                if locations.is_empty() {
+                    continue;
+                }
+                for location in &mut locations {
+                    location.name = std::path::Path::new(path).file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone());
+                }
+                errors.push((key, "Local mod file is missing or inaccessible.", locations));
+            }
             let count = errors.len();
-            let enabled_count = enabled_specs.as_ref().map(|specs| {
-                errors.iter().filter(|(key, _, _)| specs.iter().any(|(spec, info)| key.matches(spec, info.as_ref()))).count()
-            });
-            let error_status = match (count, enabled_count) {
-                (0, _) => "No recorded errors".to_owned(),
-                (count, Some(enabled)) => format!("{count} recorded · {enabled} enabled"),
-                (count, None) => format!("{count} recorded"),
+            let (error_status, error_tone) = if count > 0 {
+                (format!("{count} {}", if count == 1 { "error" } else { "errors" }), RowTone::Error)
+            } else if missing_scan_error.is_some() {
+                ("File scan failed".to_owned(), RowTone::Warning)
+            } else if checking_missing {
+                ("Checking local files...".to_owned(), RowTone::Info)
+            } else {
+                ("No errors".to_owned(), RowTone::Healthy)
             };
-            let error_tone = if count == 0 { RowTone::Healthy }
-                else if enabled_count == Some(0) { RowTone::Warning }
-                else { RowTone::Error };
             overview_row(ui, OverviewRow::ModErrors, &error_status, error_tone, |ui| {
+                show_missing_scan_status(ui, errors.len(), checking_missing, missing_scan_error.as_deref());
                 if errors.is_empty() {
-                    ui.weak("No recorded mod errors in this profile.");
                     return;
                 }
                 let mut visual_index = 0;
@@ -1039,12 +1618,17 @@ impl App {
                 let fallback = key.label();
                 let name = locations.first().map(|location| location.name.as_str())
                     .or(reported_name).unwrap_or(&fallback);
-                let (kind, explanation) = diagnostic_mod_error_description(self.status_state.problematic_error_kind(key), detail);
-                let row_height = ui.text_style_height(&egui::TextStyle::Body);
-                ui.spacing_mut().interact_size.y = row_height;
-                ui.spacing_mut().button_padding.y = 0.0;
+                let (kind, explanation) = if is_live_missing_source(key, &missing_paths) {
+                    ("Missing local file", "File not found or inaccessible.")
+                } else {
+                    diagnostic_mod_error_description(self.status_state.problematic_error_kind(key), detail)
+                };
+                // mintfixed-diagnostics-native-row-height-v1
+                // Match the normal Mods/Bitfix control height, not just the text.
+                widget_style::diagnostic_row_spacing(ui);
                 mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if locations.len() == 1 {
@@ -1056,7 +1640,11 @@ impl App {
                                 });
                             }
                             if icon_buttons::compact_copy_url_button(ui).on_hover_text("Copy error").clicked() {
-                                ui.ctx().copy_text(message.to_owned());
+                                ui.ctx().copy_text(if is_live_missing_source(key, &missing_paths) {
+                                    format!("{message}\n{}", key.label())
+                                } else {
+                                    message.to_owned()
+                                });
                                 LastAction::queue_success(ui.ctx(), "Error copied to clipboard".into());
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1075,20 +1663,8 @@ impl App {
                                         ..Default::default()
                                     });
                                 }
-                                let selection = match enabled_specs.as_ref() {
-                                    Some(specs) if specs.iter().any(|(spec, info)| key.matches(spec, info.as_ref())) => "Enabled in current profile; retry installation to confirm.",
-                                    Some(_) => "Recorded error; not enabled in current profile.",
-                                    None => "Current profile selection could not be determined.",
-                                };
-                                let mut tooltip = format!("{message}\n\n{selection}");
-                                // Show source paths, not mod.io IDs, in error tooltips.
-                                if matches!(key, crate::gui::app::state::ProblematicModKey::Source(_)) {
-                                    tooltip.push_str(&format!("\n{}", key.label()));
-                                }
-                                for location in locations {
-                                    tooltip.push('\n');
-                                    tooltip.push_str(&location.label());
-                                }
+                                // mintfixed-clean-mod-error-tooltips-v1
+                                let tooltip = format!("{kind}\n{explanation}");
                                 let response = ui.add(egui::Label::new(job).truncate()).on_hover_text(tooltip);
                                 if focus.as_ref().is_some_and(|spec| {
                                     let info = self.state.store.get_mod_info(spec);
@@ -1106,6 +1682,7 @@ impl App {
                     for location in locations {
                         mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
+                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
                             ui.horizontal(|ui| {
                                 ui.label(location.label());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1122,82 +1699,115 @@ impl App {
                 }
                 }
             });
-            let count = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).count();
-            let status = format!("{count} saved {}", if count == 1 { "entry" } else { "entries" });
+            let store = &self.state.store;
+            let total = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).count();
+            // Recheck downloaded archives at most once per second while Diagnostics is visible.
+            // Metadata revisions invalidate the check after Update cache or an acknowledgement.
+            if total > 0 {
+                let check_id = egui::Id::new(("mintfixed-kept-cache-check", &profile));
+                let revision = (revision, store.metadata_revision());
+                let now = Instant::now();
+                let previous = ui.ctx().data(|data| data.get_temp::<((u64, (u64, u64)), Instant)>(check_id));
+                let refresh = previous.is_none_or(|(old, checked)| old != revision || now.duration_since(checked) >= Duration::from_secs(1));
+                unavailable_mods::check_downloads(self.status_state.unavailable_overview.entries.iter_mut().filter(|location| scope.includes_unavailable(location)), refresh,
+                    |spec| store.has_cached_modio_download(spec));
+                if refresh {
+                    ui.ctx().data_mut(|data| data.insert_temp(check_id, (revision, now)));
+                }
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
+            let kept = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)
+                && unavailable_mods::keep_cached_version_hides_warning(store.is_kept_modio_version(&location.spec), location.is_cached())).count();
+            let count = total - kept;
+            let status = if kept == 0 {
+                format!("{count} affected {}", if count == 1 { "entry" } else { "entries" })
+            } else {
+                format!("{count} affected · {kept} kept")
+            };
             if std::mem::take(&mut self.diagnostics.focus_unavailable) {
                 OverviewRow::Unavailable.set_open(ui.ctx(), true);
             }
             overview_row(ui, OverviewRow::Unavailable, &status,
                 if count == 0 { RowTone::Healthy } else { RowTone::Warning }, |ui| {
-                if count == 0 {
-                    ui.weak("No unavailable mods in this profile.");
+                if total == 0 {
+                    ui.weak("No unavailable enabled mods.");
                     return;
                 }
-                let refresh = ui.add_enabled(!busy, mint_text_button("Refresh cache status")).clicked();
-                let store = &self.state.store;
-                unavailable_mods::check_downloads(self.status_state.unavailable_overview.entries.iter_mut().filter(|location| scope.includes_unavailable(location)), refresh,
-                    |spec| store.has_cached_modio_download(spec));
-                for (index, location) in self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).enumerate() {
-                    mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let target = location.target.as_ref().and_then(|target| target.resolve(&self.state.mod_data));
-                            if ui.add_enabled(!busy && target.is_some(), mint_text_button("Show in Mods"))
-                                .on_disabled_hover_text("Entry is not in a current profile, or an operation is active.").clicked()
-                            {
-                                show_target = target;
-                            }
-                            ui.vertical(|ui| {
-                                let response = ui.add(egui::Label::new(&location.label).wrap());
-                                if focus.as_ref().is_some_and(|spec| spec == &location.spec) {
-                                    response.scroll_to_me(Some(egui::Align::Center));
-                                    focus = None;
-                                }
-                                let color = if location.is_cached() { ui.visuals().text_color() } else { ui.visuals().warn_fg_color };
-                                ui.colored_label(color, location.cache_status());
-                            });
-                        });
-                    });
-                }
-            });
-            let missing = self.diagnostics.missing.as_ref().filter(|scan| scan.current(&profile, revision));
-            let previous_result = missing.filter(|scan| scan.result.get().is_none() && !scan.previous.is_empty())
-                .map(|scan| Ok::<_, String>(scan.previous.clone()));
-            let result = missing.and_then(|scan| scan.result.get()).or(previous_result.as_ref());
-            let scoped_result = result.map(|result| result.as_ref().map(|paths| scope.filter_missing_paths(paths)).map_err(Clone::clone));
-            let result = scoped_result.as_ref();
-            let (status, tone) = match result {
-                Some(Ok(paths)) if paths.is_empty() => ("0 missing".to_owned(), RowTone::Healthy),
-                Some(Ok(paths)) => (format!("{} missing", paths.len()), RowTone::Error),
-                Some(Err(_)) => ("Scan failed".to_owned(), RowTone::Error),
-                None if missing.is_some() => ("Checking…".to_owned(), RowTone::Info),
-                None => ("Not checked".to_owned(), RowTone::Neutral),
-            };
-            overview_row(ui, OverviewRow::Missing, &status, tone, |ui| {
-                match result {
-                    Some(Ok(paths)) if paths.is_empty() => { ui.weak("No missing local mod files in this profile."); }
-                    Some(Ok(paths)) => {
-                        for (index, path) in paths.iter().enumerate() {
-                            mod_list_style::row_frame(ui, index, false, None, false, false).show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    if icon_buttons::copy_url_button(ui, None).on_hover_text("Copy file path").clicked() {
-                                        ui.ctx().copy_text(path.clone());
-                                        LastAction::queue_success(ui.ctx(), "File path copied to clipboard".into());
+                // mintfixed-unavailable-rows-v4
+
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // mintfixed-diagnostics-native-row-height-v1
+                    // Match the normal Mods/Bitfix control height, not just the text.
+                    widget_style::diagnostic_row_spacing(ui);
+                    for (index, location) in self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).enumerate() {
+                        let target = location.target.as_ref().and_then(|target| target.resolve(&self.state.mod_data));
+                        // mintfixed-verified-unavailable-install-v1
+                        let installed = !installing && self.install_state.installation_tracker
+                            .is_verified_modio_file(store.cached_modio_file(&location.spec));
+                        let acknowledged = store.is_kept_modio_version(&location.spec);
+                        let kept = unavailable_mods::keep_cached_version_hides_warning(acknowledged, location.is_cached());
+                        let availability = location.diagnostic_availability(installed);
+                        let status = if kept {
+                            if installed { "Using cached version — installed" } else { "Using cached version" }
+                        } else { availability.label() };
+                        let status_tone = if availability.is_healthy() {
+                            RowTone::Healthy
+                        } else if availability.is_missing() {
+                            RowTone::Error
+                        } else {
+                            RowTone::Warning
+                        };
+                        let tooltip = format!("{}\n\n{status}", location.label);
+                        mod_list_style::row_frame(ui, index, false, None, true, false).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if acknowledged {
+                                        if ui.add_enabled(!busy, mint_text_button("Restore warning"))
+                                            .on_hover_text("Show unavailable warnings for this exact version again. The version remains pinned.")
+                                            .clicked() {
+                                            keep_cached_target = Some((location.clone(), false));
+                                        }
+                                    } else if location.is_cached() && ui.add_enabled(!busy && target.is_some(), mint_text_button("Keep cached version"))
+                                        .on_hover_text("Pin this downloaded version and dismiss its warning. Shared group edits affect every profile using the group. The acknowledgement applies to this exact pinned version.")
+                                        .clicked() {
+                                        keep_cached_target = Some((location.clone(), true));
                                     }
-                                    let response = ui.add(egui::Label::new(path).wrap());
-                                    if focus.as_ref().is_some_and(|spec| spec.url == *path) {
-                                        response.scroll_to_me(Some(egui::Align::Center));
-                                        focus = None;
+                                    if ui.add_enabled(!busy && target.is_some(), mint_text_button("Show in Mods"))
+                                        .on_disabled_hover_text("Entry is not in a current profile, or an operation is active.")
+                                        .clicked()
+                                    {
+                                        show_target = target;
                                     }
+                                    if icon_buttons::compact_copy_url_button(ui)
+                                        .on_hover_text(format!("Copy mod URL\n{}", location.spec.url))
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(location.spec.url.clone());
+                                        LastAction::queue_success(ui.ctx(), "Mod URL copied to clipboard".into());
+                                    }
+                                    let status_color = status_tone.color(ui.visuals());
+                                    ui.add(egui::Label::new(egui::RichText::new(status).color(status_color)).truncate())
+                                        .on_hover_text(status);
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let name = egui::RichText::new(location.name.as_str())
+                                            .color(widget_style::subheading_color(ui.visuals()));
+                                        let response = ui.add(egui::Label::new(name).truncate())
+                                            .on_hover_text(&tooltip);
+                                        if focus.as_ref().is_some_and(|spec| spec == &location.spec) {
+                                            response.scroll_to_me(Some(egui::Align::Center));
+                                            focus = None;
+                                        }
+                                    });
                                 });
                             });
-                        }
+                        });
                     }
-                    Some(Err(error)) => { ui.colored_label(ui.visuals().error_fg_color, error); }
-                    None => { ui.weak(if busy { "Waiting for the current operation." } else { "Checking local files…" }); }
-                }
+                });
             });
+
             self.show_diagnostics_dependencies(ui, &profile);
             let saved = self.diagnostics.conflict_lookup.as_ref()
                 .and_then(|lookup| lookup.result.clone());
@@ -1224,8 +1834,6 @@ impl App {
             };
             overview_row(ui, OverviewRow::Conflicts, &status, tone, |ui| {
                 if let Some(report) = report {
-                    ui.weak(super::conflict_lookup::scan_age(report.scanned_unix_seconds))
-                        .on_hover_text("Saved report matches the installed PAK fingerprint and file stamp.");
                     show_conflict_groups(ui, &report.groups);
                 } else if let Some(Err(error)) = &saved {
                     ui.colored_label(ui.visuals().warn_fg_color, error);
@@ -1245,10 +1853,15 @@ impl App {
                 });
             });
             let (fix_status, has_fixes) = self.refresh_diagnostics_pak_fixes(ui, &profile);
-            overview_row(ui, OverviewRow::Fixes, &fix_status,
-                if has_fixes { RowTone::Info } else if fix_status == "Check failed" { RowTone::Warning } else { RowTone::Neutral }, |ui| {
-                self.show_pak_fix_recommendations(ui, &profile);
-            });
+            let can_recheck_fixes = !self.diagnostics_busy();
+            let recheck_fixes = overview_row_with_actions(
+                ui, OverviewRow::Fixes, &fix_status,
+                if has_fixes { RowTone::Info } else if fix_status == "Check failed" { RowTone::Warning } else { RowTone::Neutral }, Some(can_recheck_fixes), |ui| {
+                    self.show_pak_fix_recommendations(ui, &profile);
+                });
+            if recheck_fixes {
+                self.recheck_diagnostics_pak_fixes(ui, &profile);
+            }
             let (status, tone) = if self.state.config.drg_pak_path.is_none() {
                 ("Game path not set", RowTone::Neutral)
             } else if self.install_state.integrate_rid.is_some() {
@@ -1291,7 +1904,7 @@ impl App {
                             // mintfixed-installation-collapsible-v1: same interaction and chevron as OverviewRow.
                             let id = egui::Id::new(("mintfixed-installation-diagnostic-group", group));
                             // mintfixed-installation-native-header-stripes-v1
-                            let height = ui.spacing().interact_size.y.max(22.0);
+                            let height = widget_style::diagnostic_row_height(ui);
                             let (response, open, _) = conflict_row_surface(ui, id, visible_group_index, height, false);
                             visible_group_index += 1;
                             let rect = response.rect;
@@ -1405,6 +2018,15 @@ impl App {
                 }
             });
         });
+        // Redo only a pass with an invalid painted offset; do not double normal frames.
+        if diagnostics_scroll_needs_relayout(
+            painted_offset,
+            scroll_output.content_size.y,
+            scroll_output.inner_rect.height(),
+        ) {
+            ui.ctx()
+                .request_discard("Diagnostics scroll bounds changed");
+        }
         if focus.is_none() {
             ui.ctx()
                 .data_mut(|data| data.remove::<(ModSpecification, Instant)>(focus_id));
@@ -1413,7 +2035,9 @@ impl App {
             // lifetime of targets for errors which have since disappeared.
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
-        if let Some(location) = remove_error_target {
+        if let Some((location, keep)) = keep_cached_target {
+            self.change_kept_cached_version(location, keep, ui.ctx());
+        } else if let Some(location) = remove_error_target {
             self.remove_diagnostic_mod_error(location, ui.ctx());
         } else if let Some(target) = show_target {
             self.navigate_to_diagnostic_mod(ui.ctx(), target);
@@ -1442,93 +2066,614 @@ impl App {
                 .insert(profile.to_owned(), (revision, issues));
         }
         let issues = &self.profile_issues[profile].1;
-        // Cache the summary with the same revision key as the dependency index.
-        let count_id = egui::Id::new(("diagnostics-dependency-count", profile));
-        let cached = ui.data(|data| data.get_temp::<((u64, (u64, u64)), usize)>(count_id));
-        let affected = if let Some((_, count)) = cached.filter(|(key, _)| *key == revision) {
-            count
+        let cache_id = egui::Id::new(("diagnostics-dependency-rows-v1", &data.id));
+        let cached = ui.data(|d| {
+            d.get_temp::<(DependencyWarningRevision, DependencyWarningSnapshot)>(cache_id)
+        });
+        let snapshot = if let Some((_, snapshot)) = cached.filter(|(key, _)| *key == revision) {
+            snapshot
         } else {
+            let store = &self.state.store;
+            let mut grouped = BTreeMap::new();
             let mut affected = 0;
-            for entry in &data.mods {
-                match entry {
-                    ModOrGroup::Individual(member) => {
-                        affected +=
-                            (!issues.missing_dependencies(None, &member.id).is_empty()) as usize;
-                    }
-                    ModOrGroup::Group { id, group_name, .. } => {
-                        if let Some(group) = self.state.mod_data.groups.get(group_name) {
-                            affected += group
-                                .mods
-                                .iter()
-                                .filter(|member| {
-                                    !issues.missing_dependencies(Some(id), &member.id).is_empty()
-                                })
-                                .count();
-                        }
-                    }
+            let mut collect_member = |group: Option<&str>, member: &crate::state::ModConfig| {
+                let missing = issues.missing_dependencies(group, &member.id);
+                if missing.is_empty() {
+                    return;
                 }
-            }
-            ui.data_mut(|data| data.insert_temp(count_id, (revision, affected)));
-            affected
-        };
-        let warnings = affected + issues.versions.len();
-        let (status, tone) = if warnings > 0 {
-            (format!("{warnings} warnings"), RowTone::Warning)
-        } else if !issues.pending.is_empty() {
-            ("Metadata incomplete".to_owned(), RowTone::Info)
-        } else {
-            ("No cached warnings".to_owned(), RowTone::Healthy)
-        };
-        overview_row(ui, OverviewRow::Dependencies, &status, tone, |ui| {
-            let mut count = 0;
-            let mut show_member =
-                |ui: &mut Ui, group: Option<&str>, member: &crate::state::ModConfig| {
-                    let missing = issues.missing_dependencies(group, &member.id);
-                    if !missing.is_empty() {
-                        let name = self
-                            .state
-                            .store
-                            .get_mod_info(&member.spec)
-                            .map(|info| info.name)
-                            .unwrap_or_else(|| member.spec.url.clone());
-                        mod_list_style::row_frame(ui, count, false, None, false, false).show(
-                            ui,
-                            |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.colored_label(ui.visuals().warn_fg_color, name);
-                                for dep in missing {
-                                    ui.label(&dep.url);
-                                }
-                            },
-                        );
-                        count += 1;
-                    }
-                };
+                affected += 1;
+                let name = store
+                    .get_mod_info(&member.spec)
+                    .map(|info| info.name)
+                    .unwrap_or_else(|| member.spec.url.clone());
+                record_dependency_warnings(&mut grouped, missing, &name);
+            };
             for entry in &data.mods {
                 match entry {
-                    ModOrGroup::Individual(member) => show_member(ui, None, member),
+                    ModOrGroup::Individual(member) => collect_member(None, member),
                     ModOrGroup::Group { id, group_name, .. } => {
                         if let Some(group) = self.state.mod_data.groups.get(group_name) {
                             for member in &group.mods {
-                                show_member(ui, Some(id), member);
+                                collect_member(Some(id), member);
                             }
                         }
                     }
                 }
             }
-            if count == 0 {
-                ui.weak("No missing suggested dependencies in the cached metadata.");
+            let rows = grouped
+                .into_iter()
+                .map(|(source, mut names)| {
+                    names.sort_unstable();
+                    let target = dependency_warning_target(&source);
+                    let title = dependency_warning_title(store, &source);
+                    DependencyWarningRow {
+                        source,
+                        target,
+                        title,
+                        affected: names.len(),
+                        affected_names: names,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let snapshot = Arc::new((affected, rows));
+            ui.data_mut(|d| d.insert_temp(cache_id, (revision, snapshot.clone())));
+            snapshot
+        };
+        let (affected, rows) = snapshot.as_ref();
+        let (status, tone) = diagnostic_warning_status(*affected, false);
+        let can_add = !self.diagnostics_busy()
+            && self.resolve_state.pending_replacement_addition.is_none()
+            && self.state.mod_data.active_profile == profile;
+        let mut selected = None;
+        overview_row(ui, OverviewRow::Dependencies, &status, tone, |ui| {
+            widget_style::diagnostic_row_spacing(ui);
+            for (index, row) in rows.iter().enumerate() {
+                if dependency_warning_row(ui, index, row, can_add) {
+                    selected = Some(row.target.clone());
+                }
             }
-            for warning in &issues.versions {
-                ui.colored_label(ui.visuals().warn_fg_color, warning);
-            }
-            if !issues.pending.is_empty() {
-                ui.weak(format!(
-                    "{} entries have unresolved version metadata; findings may be incomplete.",
-                    issues.pending.len()
-                ));
+            if rows.is_empty() {
+                ui.weak("No missing dependencies found in cached metadata.");
             }
         });
+        let (version_status, version_tone) =
+            version_conflict_status(issues.version_conflicts.len(), !issues.pending.is_empty());
+        let mut resolve_version = None;
+        let can_resolve_version =
+            !self.diagnostics_busy() && self.resolve_state.pending_replacement_addition.is_none();
+        overview_row(
+            ui,
+            OverviewRow::Versions,
+            &version_status,
+            version_tone,
+            |ui| {
+                widget_style::diagnostic_row_spacing(ui);
+                if issues.version_conflicts.is_empty() {
+                    ui.weak("No known version conflicts.");
+                }
+
+                for (index, conflict) in issues.version_conflicts.iter().enumerate() {
+                    version_conflict_row(
+                        ui,
+                        index,
+                        conflict,
+                        &self.state.store,
+                        can_resolve_version,
+                        &mut resolve_version,
+                    );
+                }
+            },
+        );
+        show_unresolved_metadata(ui, &issues.pending);
+        if let Some(target) = selected
+            && !self.diagnostics_busy()
+            && self.resolve_state.pending_replacement_addition.is_none()
+            && self.state.mod_data.active_profile == profile
+        {
+            message::ResolveMods::send(self, ui.ctx(), vec![target], true);
+        }
+        if let Some((mod_id, newest)) = resolve_version {
+            self.keep_newest_diagnostic_version(ui.ctx(), profile, mod_id, newest);
+        }
+    }
+}
+
+// mintfixed-compact-dependency-warnings-v1
+struct DependencyWarningRow {
+    source: ModSpecification,
+    target: ModSpecification,
+    title: String,
+    affected: usize,
+    affected_names: Vec<String>,
+}
+
+type DependencyWarningRevision = (u64, (u64, u64));
+type DependencyWarningSnapshot = Arc<(usize, Vec<DependencyWarningRow>)>;
+
+fn dependency_warning_target(source: &ModSpecification) -> ModSpecification {
+    source.replacement_rule().map_or_else(
+        || source.clone(),
+        |rule| ModSpecification::new(rule.replacement.clone()),
+    )
+}
+
+fn record_dependency_warnings(
+    rows: &mut BTreeMap<ModSpecification, Vec<String>>,
+    missing: &[ModSpecification],
+    member_name: &str,
+) {
+    // One affected entry per dependency, even if metadata repeats that URL.
+    for dep in missing.iter().collect::<BTreeSet<_>>() {
+        rows.entry(dep.clone())
+            .or_default()
+            .push(member_name.to_owned());
+    }
+}
+
+fn dependency_warning_title(
+    store: &crate::providers::ModStore,
+    source: &ModSpecification,
+) -> String {
+    if let Some(rule) = source.replacement_rule() {
+        return format!(
+            "{} (recommended: {})",
+            rule.original_name, rule.replacement_name
+        );
+    }
+    if let Some(info) = store.get_mod_info(source) {
+        return info.name;
+    }
+    source
+        .url
+        .strip_prefix("https://mod.io/g/drg/m/")
+        .and_then(|path| path.split(['#', '/']).next())
+        .filter(|slug| !slug.is_empty())
+        .map_or_else(|| source.url.clone(), |slug| slug.replace('-', " "))
+}
+
+// mintfixed-dependency-tooltip-paint-only-v1
+// No Area, child Ui, or tooltip widget: an overlay must never participate in
+// hit testing or trigger an egui sizing pass when it first appears.
+// mintfixed-diagnostics-tooltip-column-anchor-v2
+// Keep one hover timer per row. Only the overlay's anchor changes when the
+// pointer crosses from the name to the trailing status. Do not create another
+// widget, Area, or response: paint-only tooltips must not capture input.
+fn diagnostic_tooltip_column_anchor(
+    row: egui::Rect,
+    name_left: f32,
+    status_left: f32,
+    status_right: f32,
+    pointer: Option<egui::Pos2>,
+) -> egui::Rect {
+    let name_left = name_left.clamp(row.left(), row.right());
+    let status_left = status_left.clamp(name_left, row.right());
+    let status_right = status_right.clamp(status_left, row.right());
+    let (left, right) = if pointer.is_some_and(|pos| pos.x >= status_left) {
+        (status_left, status_right)
+    } else {
+        (name_left, status_left)
+    };
+    egui::Rect::from_min_max(egui::pos2(left, row.top()), egui::pos2(right, row.bottom()))
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostics_tooltip_column_anchors() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+    let row = egui::Rect::from_min_max(egui::pos2(20.0, 150.0), egui::pos2(980.0, 170.0));
+    let size = egui::vec2(380.0, 200.0);
+    // Dependency status ends before its action button; version status ends
+    // near the right edge. Both should anchor to their own status column.
+    for (status_left, status_right) in [(770.0, 850.0), (850.0, 974.0)] {
+        let name = diagnostic_tooltip_column_anchor(
+            row,
+            25.0,
+            status_left,
+            status_right,
+            Some(egui::pos2(50.0, 160.0)),
+        );
+        assert_eq!(
+            dependency_tooltip_position(screen, name, size),
+            egui::pos2(25.0, 174.0)
+        );
+        let count = diagnostic_tooltip_column_anchor(
+            row,
+            25.0,
+            status_left,
+            status_right,
+            Some(egui::pos2(status_left + 2.0, 160.0)),
+        );
+        assert_eq!(count.left(), status_left);
+        assert_eq!(count.right(), status_right);
+        let pos = dependency_tooltip_position(screen, count, size);
+        assert!(pos.x > 500.0);
+        assert!(screen.contains_rect(egui::Rect::from_min_size(pos, size)));
+        assert_eq!(pos.y, 174.0);
+        // Moving within the count itself must not move the tooltip.
+        assert_eq!(
+            count,
+            diagnostic_tooltip_column_anchor(
+                row,
+                25.0,
+                status_left,
+                status_right,
+                Some(egui::pos2(status_right - 1.0, 160.0))
+            )
+        );
+        let low = count.translate(egui::vec2(0.0, 480.0));
+        let pos = dependency_tooltip_position(screen, low, size);
+        assert_eq!(pos.y, low.top() - 4.0 - size.y);
+    }
+}
+
+fn dependency_tooltip_position(
+    screen: egui::Rect,
+    row: egui::Rect,
+    size: egui::Vec2,
+) -> egui::Pos2 {
+    let x = row
+        .left()
+        .clamp(screen.left(), (screen.right() - size.x).max(screen.left()));
+    let y = if row.bottom() + 4.0 + size.y <= screen.bottom() {
+        row.bottom() + 4.0
+    } else if row.top() - 4.0 - size.y >= screen.top() {
+        row.top() - 4.0 - size.y
+    } else if screen.bottom() - row.bottom() >= row.top() - screen.top() {
+        row.bottom() + 4.0
+    } else {
+        row.top() - 4.0 - size.y
+    };
+    egui::pos2(
+        x,
+        y.clamp(screen.top(), (screen.bottom() - size.y).max(screen.top())),
+    )
+}
+
+fn paint_dependency_tooltip(ui: &Ui, id: egui::Id, rect: egui::Rect, row: &DependencyWarningRow) {
+    let ctx = ui.ctx();
+    let screen = ctx.screen_rect().shrink(6.0);
+    if screen.width() < 80.0 || screen.height() < 100.0 {
+        return;
+    }
+    let width = screen.width().min(380.0);
+    let padding = 8.0;
+    let inner_width = width - 2.0 * padding;
+    // Unregistered paint layer: egui paints it above ordinary windows, but
+    // there is no AreaState or WidgetRect to interfere with hover detection.
+    let painter = ctx
+        .layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            id.with("paint-only"),
+        ))
+        .with_clip_rect(screen);
+    let visuals = ui.visuals();
+    let heading = widget_style::section_heading_color(visuals);
+    let muted = widget_style::secondary_text_color(visuals);
+    let text = widget_style::body_text_color(visuals);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let mut lines = Vec::new();
+    let mut height = padding;
+    {
+        let mut push = |label: String,
+                        font: egui::FontId,
+                        color: egui::Color32,
+                        gap: f32,
+                        stripe: Option<egui::Color32>| {
+            let inset = if stripe.is_some() { 5.0 } else { 0.0 };
+            let galley = painter.layout(label, font, color, inner_width - 2.0 * inset);
+            height += gap;
+            let row_height = galley.size().y + if stripe.is_some() { 2.0 } else { 0.0 };
+            lines.push((height, row_height, inset, galley, color, stripe));
+            height += row_height;
+        };
+        push(
+            "Missing dependency".to_owned(),
+            body.clone(),
+            visuals.warn_fg_color,
+            0.0,
+            None,
+        );
+        push(row.source.url.clone(), small.clone(), muted, 2.0, None);
+        if row.source != row.target {
+            push(
+                "Recommended replacement".to_owned(),
+                body.clone(),
+                heading,
+                6.0,
+                None,
+            );
+            push(row.target.url.clone(), small.clone(), muted, 2.0, None);
+        }
+        push(
+            format!("Affected entries ({})", row.affected),
+            body.clone(),
+            heading,
+            7.0,
+            None,
+        );
+    }
+    // Build the header first, then append only rows that fit the viewport.
+    // A very large list must not force an oversized overlay over the app.
+    let mut shown = 0;
+    for (index, name) in row.affected_names.iter().enumerate() {
+        let stripe = mod_list_style::row_frame(ui, index, false, None, true, false).fill;
+        let galley = painter.layout(name.clone(), body.clone(), text, inner_width - 10.0);
+        let row_height = galley.size().y + 2.0;
+        let footer_reserve = if index + 1 < row.affected_names.len() {
+            small.size + 10.0
+        } else {
+            0.0
+        };
+        if height + 1.0 + row_height + padding + footer_reserve > screen.height() {
+            break;
+        }
+        height += 1.0;
+        lines.push((height, row_height, 5.0, galley, text, Some(stripe)));
+        height += row_height;
+        shown += 1;
+    }
+    if shown < row.affected_names.len() {
+        let galley = painter.layout_no_wrap(
+            format!(
+                "+ {} more affected entries",
+                row.affected_names.len() - shown
+            ),
+            small,
+            muted,
+        );
+        height += 3.0;
+        lines.push((height, galley.size().y, 0.0, galley.clone(), muted, None));
+        height += galley.size().y;
+    }
+    let size = egui::vec2(width, (height + padding).min(screen.height()));
+    let origin = dependency_tooltip_position(screen, rect, size);
+    let bounds = egui::Rect::from_min_size(origin, size);
+    let painter = painter.with_clip_rect(bounds);
+    let [r, g, b, _] = visuals.panel_fill.to_array();
+    painter.rect_filled(bounds, 5_u8, egui::Color32::from_rgb(r, g, b));
+    painter.rect_stroke(
+        bounds,
+        5_u8,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    for (y, row_height, inset, galley, color, stripe) in lines {
+        let left = origin.x + padding;
+        let top = origin.y + y;
+        if let Some(fill) = stripe {
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(left, top),
+                    egui::vec2(inner_width, row_height),
+                ),
+                3_u8,
+                fill,
+            );
+        }
+        painter.galley(
+            egui::pos2(left + inset, top + if stripe.is_some() { 1.0 } else { 0.0 }),
+            galley,
+            color,
+        );
+    }
+}
+
+fn stable_dependency_tooltip(
+    ui: &Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    row: &DependencyWarningRow,
+    hovered: bool,
+) {
+    let ctx = ui.ctx();
+    let hover_id = id.with("stable-tooltip-hover");
+    let pass = ctx.cumulative_pass_nr();
+    let delay = ctx.style().interaction.tooltip_delay.max(0.0);
+    let (now, suppress) = ctx.input(|input| {
+        (
+            input.time,
+            input.pointer.any_down() || input.time_since_last_scroll() < delay,
+        )
+    });
+    if !hovered || suppress {
+        ctx.data_mut(|data| data.remove::<(f64, u64)>(hover_id));
+        return;
+    }
+    let start = ctx.data_mut(|data| {
+        let start = data
+            .get_temp::<(f64, u64)>(hover_id)
+            .filter(|(_, last_pass)| pass.saturating_sub(*last_pass) <= 1)
+            .map_or(now, |(start, _)| start);
+        data.insert_temp(hover_id, (start, pass));
+        start
+    });
+    let remaining = delay - (now - start).max(0.0) as f32;
+    if remaining > 0.0 {
+        ctx.request_repaint_after_secs(remaining);
+        return;
+    }
+    paint_dependency_tooltip(ui, id, rect, row);
+}
+
+#[cfg(test)]
+mod stable_dependency_hover_tests {
+    use super::*;
+
+    #[test]
+    fn dependency_hover_anchor_fits_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let high = egui::Rect::from_min_size(egui::pos2(20.0, 100.0), egui::vec2(300.0, 20.0));
+        let low = high.translate(egui::vec2(0.0, 400.0));
+        let size = egui::vec2(380.0, 200.0);
+        assert_eq!(
+            dependency_tooltip_position(screen, high, size),
+            egui::pos2(20.0, 124.0)
+        );
+        assert_eq!(
+            dependency_tooltip_position(screen, low, size),
+            egui::pos2(20.0, 296.0)
+        );
+        let tall = egui::vec2(380.0, 580.0);
+        let pos = dependency_tooltip_position(screen, high, tall);
+        assert!(screen.contains_rect(egui::Rect::from_min_size(pos, tall)));
+    }
+}
+
+fn dependency_warning_row(
+    ui: &mut Ui,
+    index: usize,
+    row: &DependencyWarningRow,
+    can_add: bool,
+) -> bool {
+    // mintfixed-compact-dependency-button-v1
+    let height = widget_style::diagnostic_row_height(ui);
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), height));
+    let fill = mod_list_style::row_frame(ui, index, false, None, true, false).fill;
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0_u8, fill);
+    let button_width = (painter
+        .layout_no_wrap(
+            "Add dependency".to_owned(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        + 10.0)
+        .ceil()
+        .min((rect.width() * 0.48 - 4.0).max(0.0));
+    let button_right = (rect.right() - 3.0).max(rect.left());
+    let button_left = (button_right - button_width).max(rect.left());
+    let button_rect = egui::Rect::from_min_max(
+        egui::pos2(button_left, rect.top()),
+        egui::pos2(button_right, rect.bottom()),
+    );
+    let left = (rect.left() + 5.0).min(button_left);
+    let right = (button_left - 6.0).max(left);
+    let status = format!("{} affected", row.affected);
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let warning = ui.visuals().warn_fg_color;
+    let status_galley = painter.layout_no_wrap(status, font, warning);
+    let status_left = right - status_galley.size().x.min((right - left) * 0.42);
+    let name_right = (status_left - 6.0).max(left);
+    conflict_text(
+        &painter,
+        egui::Rect::from_min_max(
+            egui::pos2(left, rect.top()),
+            egui::pos2(name_right, rect.bottom()),
+        ),
+        &row.title,
+        egui::TextStyle::Body.resolve(ui.style()),
+        widget_style::subheading_color(ui.visuals()),
+    );
+    painter
+        .with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(status_left, rect.top()),
+            egui::pos2(right, rect.bottom()),
+        ))
+        .galley(
+            egui::pos2(status_left, rect.center().y - status_galley.size().y * 0.5),
+            status_galley,
+            warning,
+        );
+    let id = ui.make_persistent_id(("missing-dependency", &row.source.url));
+    // One hover target for the name and affected count. Crossing between
+    // them must not reset the tooltip or create a second tooltip area.
+    let hover_rect = egui::Rect::from_min_max(rect.min, egui::pos2(button_left, rect.bottom()));
+    let hovered = ui
+        .interact(hover_rect, id.with("details"), egui::Sense::hover())
+        .hovered();
+    let tooltip_anchor = diagnostic_tooltip_column_anchor(
+        rect,
+        left,
+        status_left,
+        right,
+        ui.input(|input| input.pointer.hover_pos()),
+    );
+    stable_dependency_tooltip(ui, id, tooltip_anchor, row, hovered);
+    if button_rect.width() <= 0.0 {
+        return false;
+    }
+    // A separate bounded child keeps the row geometry independent of hover state.
+    let mut action = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id.with("action"))
+            .max_rect(button_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    action.set_clip_rect(action.clip_rect().intersect(button_rect));
+    action.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    action.spacing_mut().interact_size = egui::vec2(0.0, height);
+    action.spacing_mut().button_padding = egui::vec2(5.0, 0.0);
+    action.visuals_mut().widgets.hovered.expansion = 0.0;
+    action.visuals_mut().widgets.active.expansion = 0.0;
+    action
+        .add_enabled(
+            can_add,
+            mint_text_button(egui::RichText::new("Add dependency").small())
+                .truncate()
+                .min_size(egui::vec2(button_rect.width(), height)),
+        )
+        .on_hover_text(format!("Add or enable {}", row.target.url))
+        .clicked()
+}
+
+#[cfg(test)]
+mod compact_dependency_warning_tests {
+    use super::*;
+
+    #[test]
+    fn dependency_warning_groups_repeated_requirements() {
+        let dep = ModSpecification::new("https://mod.io/g/drg/m/mod-hub#1792770".into());
+        let mut rows = BTreeMap::new();
+        record_dependency_warnings(&mut rows, &[dep.clone(), dep.clone()], "First");
+        record_dependency_warnings(&mut rows, std::slice::from_ref(&dep), "Second");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[&dep], vec!["First".to_owned(), "Second".to_owned()]);
+    }
+
+    #[test]
+    fn dependency_warning_add_uses_recommended_replacement() {
+        let hub = ModSpecification::new("https://mod.io/g/drg/m/mod-hub#1792770".into());
+        assert_eq!(
+            dependency_warning_target(&hub).url,
+            "https://mod.io/g/drg/m/elytras-mod-manager"
+        );
+        let other = ModSpecification::new("https://mod.io/g/drg/m/other".into());
+        assert_eq!(dependency_warning_target(&other), other);
+    }
+}
+
+// A cache of physical locations for the currently displayed keys only.
+// mintfixed-stable-diagnostics-expansion-v1
+// egui 0.31 paints the content at the old offset, then clamps the offset
+// against the new content size at the end of ScrollArea::show_viewport.
+// A collapsed section must not present that intermediate, out-of-bounds frame.
+fn diagnostics_scroll_needs_relayout(
+    painted_offset: f32,
+    content_height: f32,
+    viewport_height: f32,
+) -> bool {
+    painted_offset > (content_height - viewport_height).max(0.0) + 0.5
+}
+
+struct DiagnosticLocationCache {
+    revision: (String, u64, (u64, u64)),
+    keys: Vec<crate::gui::app::state::ProblematicModKey>,
+    rows: Vec<Vec<DiagnosticModErrorLocation>>,
+}
+
+fn diagnostic_key_may_match(
+    key: &crate::gui::app::state::ProblematicModKey,
+    spec: &ModSpecification,
+) -> bool {
+    use crate::gui::app::state::ProblematicModKey;
+    match key {
+        ProblematicModKey::Source(source) => source.url == spec.url,
+        ProblematicModKey::Modio(_) | ProblematicModKey::ModioArchive(..) => {
+            spec.url.starts_with("https://mod.io/g/drg/m/")
+        }
     }
 }
 
@@ -1557,6 +2702,17 @@ impl DiagnosticModErrorLocation {
         } else {
             "Remove mod from this profile"
         }
+    }
+}
+
+// Compare exact source paths, never names or mod.io identities.
+fn is_live_missing_source(
+    key: &crate::gui::app::state::ProblematicModKey,
+    paths: &[String],
+) -> bool {
+    match key {
+        crate::gui::app::state::ProblematicModKey::Source(spec) => paths.contains(&spec.url),
+        _ => false,
     }
 }
 
@@ -1602,6 +2758,9 @@ impl App {
         let mut locations = Vec::new();
         let mut add =
             |member: &crate::state::ModConfig, profile: Option<&str>, group: Option<&str>| {
+                if !diagnostic_key_may_match(key, &member.spec) {
+                    return;
+                }
                 let info = self.state.store.get_mod_info(&member.spec);
                 if key.matches(&member.spec, info.as_ref()) {
                     locations.push(DiagnosticModErrorLocation {
@@ -1633,10 +2792,77 @@ impl App {
                 add(member, None, Some(group.as_str()));
             }
         }
+        if let Some(scope) = scope {
+            locations.retain(|location| scope.includes_location(location));
+        }
         locations.sort_by(|a, b| {
             (&a.profile, &a.group, &a.mod_id).cmp(&(&b.profile, &b.group, &b.mod_id))
         });
         locations
+    }
+
+    // mintfixed-keep-cached-version-v1
+    fn change_kept_cached_version(
+        &mut self,
+        location: unavailable_mods::Location,
+        keep: bool,
+        ctx: &egui::Context,
+    ) {
+        if self.diagnostics_busy() {
+            return;
+        }
+        if !keep {
+            self.status_state.last_action = Some(
+                match self
+                    .state
+                    .store
+                    .set_kept_modio_version(&location.spec, false)
+                {
+                    Ok(()) => LastAction::success(
+                        "Unavailable warning restored (version remains pinned)".into(),
+                    ),
+                    Err(error) => LastAction::failure(error.to_string()),
+                },
+            );
+            ctx.request_repaint();
+            return;
+        }
+        let Some(pinned) = self.state.store.keep_cached_spec(&location.spec) else {
+            self.status_state.last_action = Some(LastAction::failure(
+                "The exact cached version is no longer available".into(),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        // Save the profile first. A failed acknowledgement leaves a safe, explicit
+        // pin with its warning intact; never claim it was kept if persistence failed.
+        let before = self.state.mod_data.deref().deref().clone();
+        if !unavailable_mods::pin_cached_target(&mut self.state.mod_data, &location, pinned.clone())
+        {
+            self.status_state.last_action = Some(LastAction::failure(
+                "The mod entry changed; try again".into(),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+        if let Err(error) = self.state.mod_data.save() {
+            *self.state.mod_data.deref_mut().deref_mut() = before;
+            self.status_state.last_action = Some(LastAction::failure(format!(
+                "Could not pin cached version: {error}"
+            )));
+            ctx.request_repaint();
+            return;
+        }
+        self.profile_issues.clear();
+        self.status_state.last_action = Some(
+            match self.state.store.set_kept_modio_version(&pinned, true) {
+                Ok(()) => LastAction::success("Keeping cached version".into()),
+                Err(error) => LastAction::failure(format!(
+                    "Version pinned, but warning not dismissed: {error}"
+                )),
+            },
+        );
+        ctx.request_repaint();
     }
 
     fn remove_diagnostic_mod_error(
@@ -1650,10 +2876,17 @@ impl App {
         let scope =
             ActiveDiagnosticScope::new(&self.state.mod_data, &self.state.mod_data.active_profile);
         // Re-resolve the exact stable entry, not every copy of a mod.io ID.
-        if !self
-            .status_state
-            .problematic_errors()
-            .any(|(key, _)| key == location.key)
+        let still_missing = match &location.key {
+            crate::gui::app::state::ProblematicModKey::Source(spec) => {
+                missing_local_files::is_missing_local_path(&spec.url)
+            }
+            _ => false,
+        };
+        if (!still_missing
+            && !self
+                .status_state
+                .problematic_errors()
+                .any(|(key, _)| key == location.key))
             || !self
                 .diagnostic_mod_error_locations_scoped(&location.key, Some(&scope))
                 .iter()
@@ -1752,28 +2985,72 @@ impl App {
         }
     }
 
-    pub(in crate::gui) fn open_mod_error_diagnostics(&mut self, ctx: &egui::Context) {
+    // mintfixed-version-warning-toolbar-v1
+    pub(in crate::gui) fn open_version_warning_diagnostics(&mut self, ctx: &egui::Context) {
         self.open_diagnostics(super::Section::Overview);
-        OverviewRow::ModErrors.set_open(ctx, true);
-        OverviewRow::Missing.set_open(ctx, true);
-        let scope =
-            ActiveDiagnosticScope::new(&self.state.mod_data, &self.state.mod_data.active_profile);
-        if self
-            .status_state
-            .unavailable_overview
-            .entries
-            .iter()
-            .any(|location| scope.includes_unavailable(location))
-        {
-            OverviewRow::Unavailable.set_open(ctx, true);
-        }
+        self.diagnostics.focus_unavailable = false;
+        self.status_state.status_details = None;
+        self.status_state.status_locations.clear();
+        self.status_state.live_unavailable_details = false;
+        focus_version_warning_section(ctx);
         ctx.request_repaint();
+    }
+
+    pub(in crate::gui) fn open_mod_error_diagnostics(
+        &mut self,
+        ctx: &egui::Context,
+        section: super::BadgeDiagnostic,
+    ) {
+        self.open_diagnostics(super::Section::Overview);
+        // A prior navigation request must not reopen an unrelated section.
+        self.diagnostics.focus_unavailable = false;
+        focus_badge_section(ctx, section);
+        ctx.request_repaint();
+    }
+}
+
+// Badge navigation is intentionally exclusive; ordinary overview clicks retain their behavior.
+fn focus_badge_section(ctx: &egui::Context, section: super::BadgeDiagnostic) {
+    let target = match section {
+        super::BadgeDiagnostic::ModErrors => OverviewRow::ModErrors,
+        super::BadgeDiagnostic::Missing => OverviewRow::ModErrors,
+        super::BadgeDiagnostic::Unavailable => OverviewRow::Unavailable,
+    };
+    for row in OverviewRow::ALL {
+        row.set_open(ctx, row.id() == target.id());
     }
 }
 
 #[cfg(test)]
 mod diagnostic_mod_error_redesign_tests {
     use super::*;
+
+    #[test]
+    fn badge_diagnostics_opens_only_requested_section() {
+        let ctx = egui::Context::default();
+        for (section, expected) in [
+            (
+                super::super::BadgeDiagnostic::ModErrors,
+                OverviewRow::ModErrors,
+            ),
+            (
+                super::super::BadgeDiagnostic::Missing,
+                OverviewRow::ModErrors,
+            ),
+            (
+                super::super::BadgeDiagnostic::Unavailable,
+                OverviewRow::Unavailable,
+            ),
+        ] {
+            for row in OverviewRow::ALL {
+                row.set_open(&ctx, true);
+            }
+            focus_badge_section(&ctx, section);
+            for row in OverviewRow::ALL {
+                assert_eq!(row.is_open(&ctx), row.id() == expected.id());
+            }
+        }
+    }
 
     #[test]
     fn ue4ss_error_has_clean_name_and_short_description() {
@@ -1897,5 +3174,385 @@ mod profile_scoped_diagnostics_tests {
             !ActiveDiagnosticScope::new(&data, "missing")
                 .includes_location(&location(Some("missing"), None))
         );
+    }
+}
+
+#[cfg(test)]
+mod disabled_diagnostics_tests {
+    use super::*;
+
+    fn fixture() -> crate::state::ModData_v0_1_0 {
+        let member = |id: &str, url: &str, enabled: bool| serde_json::json!({"id": id, "spec": {"url": url}, "required": false, "enabled": enabled});
+        let group = |id: &str, enabled: bool| serde_json::json!({"id": id, "group_name": "shared", "enabled": enabled});
+        serde_json::from_value(serde_json::json!({
+            "active_profile": "A",
+            "profiles": {
+                "A": {"id": "profile-a", "mods": [member("a", "same.pak", true), member("b", "same.pak", false), member("c", "disabled.pak", false), group("off", false), group("on", true)]},
+                "B": {"id": "profile-b", "mods": [group("other", false)]}
+            },
+            "groups": {"shared": {"id": "shared-id", "mods": [member("s", "shared.pak", true), member("d", "group-disabled.pak", false)]}}
+        })).unwrap()
+    }
+
+    fn error_location(group: Option<&str>, id: &str) -> DiagnosticModErrorLocation {
+        DiagnosticModErrorLocation {
+            profile: group.is_none().then(|| "A".to_owned()),
+            group: group.map(str::to_owned),
+            mod_id: id.to_owned(),
+            name: id.to_owned(),
+            key: crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(
+                "same.pak".to_owned(),
+            )),
+        }
+    }
+
+    #[test]
+    fn disabled_diagnostics_filters_physical_entries_and_missing_paths() {
+        let data = fixture();
+        let scope = ActiveDiagnosticScope::with_disabled(&data, "A", false);
+        assert!(scope.includes_location(&error_location(None, "a")));
+        assert!(!scope.includes_location(&error_location(None, "b")));
+        assert!(scope.includes_location(&error_location(Some("shared"), "s")));
+        assert!(!scope.includes_location(&error_location(Some("shared"), "d")));
+        let paths = [
+            "same.pak",
+            "disabled.pak",
+            "shared.pak",
+            "group-disabled.pak",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            scope.filter_missing_paths(&paths),
+            vec!["same.pak", "shared.pak"]
+        );
+        let all = ActiveDiagnosticScope::with_disabled(&data, "A", true);
+        assert!(all.includes_location(&error_location(None, "b")));
+        assert!(all.includes_location(&error_location(Some("shared"), "d")));
+        assert_eq!(all.filter_missing_paths(&paths), paths.to_vec());
+    }
+
+    #[test]
+    fn disabled_diagnostics_unavailable_counts_use_exact_occurrences() {
+        let data = fixture();
+        let locations = unavailable_mods::entries(&data, |_| true, |spec| spec.url.clone());
+        let scope = ActiveDiagnosticScope::with_disabled(&data, "A", false);
+        let visible: Vec<_> = locations
+            .iter()
+            .filter(|location| scope.includes_unavailable(location))
+            .collect();
+        assert_eq!(visible.len(), 2);
+        assert!(
+            visible
+                .iter()
+                .any(|location| location.spec.url == "same.pak")
+        );
+        assert!(visible.iter().any(|location| {
+            location
+                .target
+                .as_ref()
+                .unwrap()
+                .resolve(&data)
+                .unwrap()
+                .group_entry_id
+                .as_deref()
+                == Some("on")
+        }));
+        let all = ActiveDiagnosticScope::with_disabled(&data, "A", true);
+        assert_eq!(
+            locations
+                .iter()
+                .filter(|location| all.includes_unavailable(location))
+                .count(),
+            7
+        );
+        let disabled_profile = ActiveDiagnosticScope::with_disabled(&data, "B", false);
+        assert!(
+            !locations
+                .iter()
+                .any(|location| disabled_profile.includes_unavailable(location))
+        );
+    }
+
+    #[test]
+    fn disabled_diagnostics_respects_overrides_and_reenable() {
+        let mut data = fixture();
+        let group = data.groups.get_mut("shared").unwrap();
+        let profile = data.profiles.get_mut("A").unwrap();
+        let ModOrGroup::Group {
+            member_overrides, ..
+        } = &mut profile.mods[4]
+        else {
+            panic!("expected group")
+        };
+        member_overrides.set(&mut group.mods[0], false);
+        member_overrides.set(&mut group.mods[1], true);
+        let ModOrGroup::Individual(member) = &mut profile.mods[2] else {
+            panic!("expected mod")
+        };
+        member.enabled = true;
+        let scope = ActiveDiagnosticScope::with_disabled(&data, "A", false);
+        assert!(!scope.includes_location(&error_location(Some("shared"), "s")));
+        assert!(scope.includes_location(&error_location(Some("shared"), "d")));
+        assert!(scope.includes_location(&error_location(None, "c")));
+        let locations = unavailable_mods::entries(&data, |_| true, |spec| spec.url.clone());
+        assert_eq!(
+            locations
+                .iter()
+                .filter(|location| scope.includes_unavailable(location))
+                .count(),
+            3
+        );
+    }
+}
+
+#[cfg(test)]
+mod merged_missing_errors_tests {
+    use super::*;
+    use crate::gui::app::state::ProblematicModKey;
+
+    #[test]
+    fn merged_missing_errors_match_exact_source_and_clear_when_restored() {
+        let missing = ProblematicModKey::Source(ModSpecification::new("mods/a.pak".into()));
+        let other = ProblematicModKey::Source(ModSpecification::new("other/a.pak".into()));
+        let paths = vec!["mods/a.pak".to_owned()];
+        assert!(is_live_missing_source(&missing, &paths));
+        assert!(!is_live_missing_source(&other, &paths));
+        assert!(!is_live_missing_source(
+            &ProblematicModKey::Modio(1),
+            &paths
+        ));
+        assert!(!is_live_missing_source(&missing, &[]));
+    }
+
+    #[test]
+    fn merged_missing_errors_badge_opens_mod_errors_only() {
+        let ctx = egui::Context::default();
+        for row in OverviewRow::ALL {
+            row.set_open(&ctx, true);
+        }
+        focus_badge_section(&ctx, super::super::BadgeDiagnostic::Missing);
+        for row in OverviewRow::ALL {
+            assert_eq!(row.is_open(&ctx), row.id() == OverviewRow::ModErrors.id());
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_hover_performance_tests {
+    use super::*;
+    use crate::gui::app::state::ProblematicModKey;
+
+    #[test]
+    fn diagnostics_hover_performance_skips_unrelated_local_sources() {
+        let spec = |url: &str| ModSpecification::new(url.to_owned());
+        let key = ProblematicModKey::Source(spec("mods/a.pak"));
+        assert!(diagnostic_key_may_match(&key, &spec("mods/a.pak")));
+        assert!(!diagnostic_key_may_match(&key, &spec("mods/b.pak")));
+        for key in [
+            ProblematicModKey::Modio(42),
+            ProblematicModKey::ModioArchive(42, 7),
+        ] {
+            assert!(!diagnostic_key_may_match(&key, &spec("mods/a.pak")));
+            assert!(diagnostic_key_may_match(
+                &key,
+                &spec("https://mod.io/g/drg/m/example#42/7")
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_expansion_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_expansion_relayouts_only_out_of_bounds_offsets() {
+        assert!(diagnostics_scroll_needs_relayout(150.0, 400.0, 400.0));
+        assert!(diagnostics_scroll_needs_relayout(150.0, 500.0, 400.0));
+        assert!(!diagnostics_scroll_needs_relayout(100.0, 500.0, 400.0));
+        assert!(!diagnostics_scroll_needs_relayout(100.0, 800.0, 400.0));
+        assert!(!diagnostics_scroll_needs_relayout(0.0, 200.0, 400.0));
+        assert!(!diagnostics_scroll_needs_relayout(0.25, 200.0, 400.0));
+    }
+}
+
+#[cfg(test)]
+mod separate_version_warning_tests {
+    use super::*;
+
+    #[test]
+    fn separate_version_warnings_have_independent_expansion_state() {
+        let ctx = egui::Context::default();
+        let deps = OverviewRow::Dependencies;
+        let versions = OverviewRow::Versions;
+        assert_ne!(deps.id(), versions.id());
+        assert!(OverviewRow::ALL.iter().any(|row| row.id() == versions.id()));
+        assert!(!deps.is_open(&ctx));
+        assert!(!versions.is_open(&ctx));
+        deps.set_open(&ctx, true);
+        assert!(!versions.is_open(&ctx));
+        versions.set_open(&ctx, true);
+        deps.set_open(&ctx, false);
+        assert!(versions.is_open(&ctx));
+    }
+
+    #[test]
+    fn separate_version_warnings_status_counts_and_incomplete_metadata() {
+        assert_eq!(diagnostic_warning_status(17, false).0, "17 warnings");
+        assert_eq!(diagnostic_warning_status(1, false).0, "1 warning");
+        assert_eq!(diagnostic_warning_status(0, true).0, "Metadata incomplete");
+        assert!(matches!(
+            diagnostic_warning_status(0, true).1,
+            RowTone::Info
+        ));
+        assert!(matches!(
+            diagnostic_warning_status(0, false).1,
+            RowTone::Healthy
+        ));
+        assert!(matches!(
+            diagnostic_warning_status(1, true).1,
+            RowTone::Warning
+        ));
+    }
+}
+
+fn focus_version_warning_section(ctx: &egui::Context) {
+    for row in OverviewRow::ALL {
+        row.set_open(ctx, row.id() == OverviewRow::Versions.id());
+    }
+}
+
+#[cfg(test)]
+mod version_warning_toolbar_navigation_tests {
+    use super::*;
+
+    #[test]
+    fn version_warning_toolbar_opens_only_versions() {
+        let ctx = egui::Context::default();
+        for row in OverviewRow::ALL {
+            row.set_open(&ctx, true);
+        }
+        focus_version_warning_section(&ctx);
+        for row in OverviewRow::ALL {
+            assert_eq!(row.is_open(&ctx), row.id() == OverviewRow::Versions.id());
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostics_refresh_geometry_tests {
+    use super::*;
+
+    fn next_row_position(count: usize, checking: bool) -> f32 {
+        let ctx = egui::Context::default();
+        let mut y = 0.0;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show_missing_scan_status(ui, count, checking, None);
+                for _ in 0..count {
+                    ui.label("Recorded error");
+                }
+                y = ui.next_widget_position().y;
+            });
+        });
+        y
+    }
+
+    #[test]
+    fn diagnostics_refresh_geometry_does_not_move_following_headers() {
+        for count in [0, 1, 3, 15] {
+            assert_eq!(
+                next_row_position(count, true),
+                next_row_position(count, false)
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_refresh_geometry_retains_completed_empty_snapshot() {
+        let mut scan = MissingScan {
+            checked: std::time::Instant::now(),
+            has_paths: true,
+            previous: Vec::new(),
+            previous_completed: false,
+            profile: "test".into(),
+            revision: 1,
+            result: Arc::new(OnceLock::new()),
+        };
+        assert!(!scan.has_completed_snapshot());
+        assert!(scan.result.set(Ok(Vec::new())).is_ok());
+        assert!(scan.has_completed_snapshot());
+        scan.previous_completed = scan.has_completed_snapshot();
+        scan.result = Arc::new(OnceLock::new());
+        assert!(scan.has_completed_snapshot());
+        assert!(scan.paths().is_empty());
+    }
+}
+
+// mintfixed-keep-newest-version-v1
+impl App {
+    fn keep_newest_diagnostic_version(
+        &mut self,
+        ctx: &egui::Context,
+        profile: &str,
+        mod_id: u32,
+        newest: u32,
+    ) {
+        if self.diagnostics_busy()
+            || self.resolve_state.pending_replacement_addition.is_some()
+            || self.state.mod_data.active_profile != profile
+        {
+            return;
+        }
+        // Re-evaluate the exact enabled entries and upload dates on click.
+        let issues = crate::mod_identity::ProfileIssues::collect(
+            &self.state.mod_data,
+            profile,
+            &self.state.store,
+        );
+        let Some(conflict) = issues
+            .version_conflicts
+            .iter()
+            .find(|conflict| conflict.mod_id == mod_id)
+        else {
+            return;
+        };
+        if self
+            .state
+            .store
+            .cached_newest_modio_version(mod_id, conflict.files.keys().copied())
+            != Some(newest)
+        {
+            return;
+        }
+        let before = self.state.mod_data.deref().deref().clone();
+        let store = &self.state.store;
+        let changed = crate::mod_identity::disable_older_version_entries(
+            self.state.mod_data.deref_mut().deref_mut(),
+            profile,
+            conflict,
+            newest,
+            |spec| store.cached_modio_file(spec),
+        );
+        if changed == 0 {
+            return;
+        }
+        match self.state.mod_data.save() {
+            Ok(()) => {
+                self.profile_issues.remove(profile);
+                self.status_state.last_action = Some(LastAction::success(format!(
+                    "Disabled {changed} older {} of {}",
+                    if changed == 1 { "entry" } else { "entries" },
+                    conflict.name,
+                )));
+            }
+            Err(error) => {
+                *self.state.mod_data.deref_mut().deref_mut() = before;
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not save version conflict resolution: {error}"
+                )));
+            }
+        }
+        ctx.request_repaint();
     }
 }

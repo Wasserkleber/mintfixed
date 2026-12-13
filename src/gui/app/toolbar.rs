@@ -80,13 +80,6 @@ impl App {
             return;
         }
         let installation_tooltip = self.install_state.installation_tracker.tooltip();
-        let update_cache_tooltip = if pending_installation {
-            self.install_state
-                .installation_tracker
-                .update_cache_tooltip()
-        } else {
-            "Check cached mods for updates, then install the active profile".to_owned()
-        };
         let mut confirm_launch = ctx
             .data(|data| data.get_temp::<bool>(launch_dialog_id))
             .unwrap_or(false);
@@ -117,118 +110,101 @@ impl App {
                         }
                     },
                 );
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(
-                    !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
-                    |ui| {
-                        ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let install_button = if pending_installation {
-                                crate::gui::mint_text_button(
-                                    RichText::new("Install mods").color(ui.visuals().warn_fg_color),
-                                )
-                                .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
-                            } else {
-                                crate::gui::mint_text_button("Install mods")
-                            };
-                            let mut button = ui.add(install_button).on_hover_text(
-                                if pending_installation {
-                                    installation_tooltip.as_str()
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(
+                        !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
+                        |ui| {
+                            ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
+                                let install_button = if pending_installation {
+                                    crate::gui::mint_text_button(
+                                        RichText::new("Install mods")
+                                            .color(ui.visuals().warn_fg_color),
+                                    )
+                                    .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
                                 } else {
-                                    "Install all enabled mods in the active profile"
-                                },
-                            );
-                            if self.state.config.drg_pak_path.is_none() {
-                                button = button.on_disabled_hover_text(
-                                    "DRG install not found. Configure it in the settings menu.",
-                                );
-                            }
+                                    crate::gui::mint_text_button("Install mods")
+                                };
+                                let mut button =
+                                    ui.add(install_button)
+                                        .on_hover_text(if pending_installation {
+                                            installation_tooltip.as_str()
+                                        } else {
+                                            "Install all enabled mods in the active profile"
+                                        });
+                                if self.state.config.drg_pak_path.is_none() {
+                                    button = button.on_disabled_hover_text(
+                                        "DRG install not found. Configure it in the settings menu.",
+                                    );
+                                }
 
-                            if button.clicked() {
-                                if !self.preflight_unavailable_mods(false) {
-                                    return;
-                                }
-                                if !self.preflight_bitfix_proxy() {
-                                    return;
-                                }
-                                let data = &self.state.mod_data;
-                                let mods = match data.try_ordered_install_entries(&data.active_profile) {
-                                    Ok(mods) => mods,
-                                    Err(error) => {
-                                        self.status_state.last_action = Some(LastAction::failure(error.to_string()));
+                                if button.clicked() {
+                                    if !self.preflight_unavailable_mods(false) {
                                         return;
                                     }
-                                };
-                                self.status_state.last_action = None;
-                                self.install_state.cache_install_rid = None;
-                                self.install_state.cache_install_notice = None;
-                                self.install_state.cache_install_details = None;
-                                self.install_state.cache_install_locations.clear();
-                                self.install_state.install_phase = message::InstallPhase::Resolving;
-                                let fsd_pak = self.state.config.drg_pak_path.as_ref().unwrap().clone();
-                                self.install_state.history_capture = crate::state::installation_state::HistoryCapture::capture(&self.state);
-                                self.start_integrate_job(ctx, mods, fsd_pak);
-                            }
-                        });
-
-                        ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui
-                                .add(crate::gui::mint_text_button("Uninstall mods"))
-                                .on_hover_text("Remove installed mods from the game");
-                            if self.state.config.drg_pak_path.is_none() {
-                                button = button.on_disabled_hover_text(
-                                    "DRG install not found. Configure it in the settings menu.",
-                                );
-                            }
-                            if button.clicked() {
-                                self.uninstall_active_mods();
-                            }
-                        });
-
-                        if ui
-                            .add(crate::gui::mint_text_button("Update cache"))
-                            .on_hover_text(update_cache_tooltip.as_str())
-                            .clicked()
-                        {
-                            // By default mods no profile uses stay cached, so adding one back needs no
-                            // download; a failure to refresh one is only a warning
-                            // (ModProvider::update_cache). Archiving them first is the opt-in setting.
-                            let mut archived = Ok(0);
-                            if self.state.config.archive_unused_on_update {
-                                let referenced = crate::mod_identity::all_specs(&self.state.mod_data);
-                                archived = self.state.store.archive_unreferenced(&referenced);
-                            }
-                            match archived {
-                                Ok(archived) => {
-                                    message::UpdateCache::send(self, ctx);
-                                    if archived > 0 {
-                                        self.status_state.last_action = Some(LastAction::success(format!(
-                                            "Archived {archived} unused cached mods; updating cache"
-                                        )));
+                                    if !self.preflight_bitfix_proxy() {
+                                        return;
                                     }
+                                    let data = &self.state.mod_data;
+                                    let mods = match data
+                                        .try_ordered_install_entries(&data.active_profile)
+                                    {
+                                        Ok(mods) => mods,
+                                        Err(error) => {
+                                            self.status_state.last_action =
+                                                Some(LastAction::failure(error.to_string()));
+                                            return;
+                                        }
+                                    };
+                                    self.status_state.last_action = None;
+                                    self.install_state.cache_install_rid = None;
+                                    self.install_state.cache_install_notice = None;
+                                    self.install_state.cache_install_details = None;
+                                    self.install_state.cache_install_locations.clear();
+                                    self.install_state.install_phase =
+                                        message::InstallPhase::Resolving;
+                                    let fsd_pak =
+                                        self.state.config.drg_pak_path.as_ref().unwrap().clone();
+                                    self.install_state.history_capture =
+                                        crate::state::installation_state::HistoryCapture::capture(
+                                            &self.state,
+                                        );
+                                    self.start_integrate_job(ctx, mods, fsd_pak);
                                 }
-                                Err(error) => {
-                                    self.status_state.last_action = Some(LastAction::failure(format!(
-                                        "Cache cleanup failed: {error}"
-                                    )));
+                            });
+
+                            ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
+                                let mut button = ui
+                                    .add(crate::gui::mint_text_button("Uninstall mods"))
+                                    .on_hover_text("Remove installed mods from the game");
+                                if self.state.config.drg_pak_path.is_none() {
+                                    button = button.on_disabled_hover_text(
+                                        "DRG install not found. Configure it in the settings menu.",
+                                    );
                                 }
-                            }
-                        }
-                    },
-                );
-                self.show_pak_fix_download_progress(ui);
-                self.frame_install_cancel_controls(ui);
-                let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))
+                                if button.clicked() {
+                                    self.uninstall_active_mods();
+                                }
+                            });
+
+                            self.frame_update_cache_button(ui, ctx, pending_installation);
+                        },
+                    );
+                    self.show_pak_fix_download_progress(ui);
+                    self.frame_install_cancel_controls(ui);
+                    let settings_icon = egui::Image::new(egui::include_image!(
+                        "../../../assets/icons/settings.svg"
+                    ))
                     .fit_to_exact_size(egui::vec2(14.0, 14.0))
                     .tint(ui.visuals().text_color());
-                if ui
-                    .add(egui::Button::image(settings_icon))
-                    .on_hover_text("Open settings")
-                    .clicked()
-                {
-                    self.settings_window = Some(WindowSettings::new(&self.state));
-                }
-                self.frame_toolbar_status(ui, false);
-            });
+                    if ui
+                        .add(egui::Button::image(settings_icon))
+                        .on_hover_text("Open settings")
+                        .clicked()
+                    {
+                        self.settings_window = Some(WindowSettings::new(&self.state));
+                    }
+                    self.frame_toolbar_status(ui, false);
+                });
             });
         });
 
@@ -268,6 +244,57 @@ impl App {
         });
         if launch_requested {
             self.launch_drg();
+        }
+    }
+
+    // mintfixed-shared-update-cache-v1
+    pub(in crate::gui) fn frame_update_cache_button(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        pending: bool,
+    ) {
+        let update_cache_tooltip = if pending {
+            self.install_state
+                .installation_tracker
+                .update_cache_tooltip()
+        } else {
+            "Check cached mods for updates, then install the active profile".to_owned()
+        };
+        if ui
+            .add_enabled(
+                !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
+                crate::gui::mint_text_button("Update cache"),
+            )
+            .on_hover_text(update_cache_tooltip.as_str())
+            .on_disabled_hover_text(
+                "Wait for the current operation to finish or configure the DRG path in Settings.",
+            )
+            .clicked()
+        {
+            // By default mods no profile uses stay cached, so adding one back needs no
+            // download; a failure to refresh one is only a warning
+            // (ModProvider::update_cache). Archiving them first is the opt-in setting.
+            let mut archived = Ok(0);
+            if self.state.config.archive_unused_on_update {
+                let referenced = crate::mod_identity::all_specs(&self.state.mod_data);
+                archived = self.state.store.archive_unreferenced(&referenced);
+            }
+            match archived {
+                Ok(archived) => {
+                    message::UpdateCache::send(self, ctx);
+                    if archived > 0 {
+                        self.status_state.last_action = Some(LastAction::success(format!(
+                            "Archived {archived} unused cached mods; updating cache"
+                        )));
+                    }
+                }
+                Err(error) => {
+                    self.status_state.last_action = Some(LastAction::failure(format!(
+                        "Cache cleanup failed: {error}"
+                    )));
+                }
+            }
         }
     }
 
@@ -327,6 +354,14 @@ impl App {
     }
 
     pub(in crate::gui) fn frame_toolbar_status(&mut self, ui: &mut Ui, show_pak_status: bool) {
+        // Clear obsolete actual install failures before selecting a status.
+        clear_stale_version_conflict_action(
+            &mut self.status_state.last_action,
+            (
+                self.state.mod_data.revision(),
+                self.state.store.metadata_revision(),
+            ),
+        );
         // Render fixed action buttons first (right-to-left), then confine
         // status text to the actual remainder of the toolbar row.
         let status_width = ui.available_width().max(0.0);
@@ -421,11 +456,29 @@ impl App {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                             let summary = format!("({}): {}", last_action.timeago(), message);
                             if status_message(ui, &summary) {
+                                if last_action.version_conflict_revision.is_some() {
+                                    self.open_version_warning_diagnostics(ui.ctx());
+                                    return;
+                                }
+                                // mintfixed-modio-not-found-diagnostics-v1
+                                if last_action.open_unavailable_diagnostics {
+                                    self.status_state.status_details = None;
+                                    self.status_state.status_locations.clear();
+                                    self.status_state.live_unavailable_details = false;
+                                    self.open_mod_error_diagnostics(
+                                        ui.ctx(),
+                                        crate::gui::diagnostics::BadgeDiagnostic::Unavailable,
+                                    );
+                                    return;
+                                }
                                 if last_action.open_mod_diagnostics {
                                     self.status_state.status_details = None;
                                     self.status_state.status_locations.clear();
                                     self.status_state.live_unavailable_details = false;
-                                    self.open_mod_error_diagnostics(ui.ctx());
+                                    self.open_mod_error_diagnostics(
+                                        ui.ctx(),
+                                        crate::gui::diagnostics::BadgeDiagnostic::ModErrors,
+                                    );
                                     return;
                                 }
                                 self.status_state.live_unavailable_details = false;
@@ -604,5 +657,71 @@ mod bottom_toolbar_tests {
                 );
             }
         }
+    }
+}
+
+// mintfixed-version-errors-on-install-only-v1
+// Version findings are live in Diagnostics, not synthetic LastAction errors.
+// A real install failure describes a specific profile/cache revision; discard
+// it once that snapshot changes, without creating a new toolbar error.
+fn clear_stale_version_conflict_action(
+    last_action: &mut Option<LastAction>,
+    revision: (u64, (u64, u64)),
+) {
+    if last_action.as_ref().is_some_and(|action| {
+        action
+            .version_conflict_revision
+            .is_some_and(|previous| previous != revision)
+    }) {
+        *last_action = None;
+    }
+}
+
+#[cfg(test)]
+mod version_conflict_toolbar_tests {
+    use super::*;
+
+    #[test]
+    fn version_conflict_toolbar_does_not_create_live_error() {
+        let mut action = None;
+        clear_stale_version_conflict_action(&mut action, (1, (2, 3)));
+        assert!(action.is_none());
+        let mut success = Some(LastAction::success("Installed".into()));
+        clear_stale_version_conflict_action(&mut success, (4, (5, 6)));
+        assert!(matches!(
+            success.unwrap().status,
+            LastActionStatus::Success(_)
+        ));
+    }
+
+    #[test]
+    fn version_conflict_toolbar_preserves_real_failure_until_revision_changes() {
+        let revision = (1, (2, 3));
+        let mut failure = LastAction::failure(
+            "Installation blocked: 1 version conflict. See Diagnostics.".into(),
+        );
+        failure.version_conflict_revision = Some(revision);
+        let mut action = Some(failure);
+        clear_stale_version_conflict_action(&mut action, revision);
+        assert!(matches!(
+            action.as_ref().map(|action| &action.status),
+            Some(LastActionStatus::Failure(_))
+        ));
+        assert_eq!(
+            action.as_ref().unwrap().version_conflict_revision,
+            Some(revision)
+        );
+        clear_stale_version_conflict_action(&mut action, (2, (2, 3)));
+        assert!(action.is_none());
+    }
+
+    #[test]
+    fn version_conflict_toolbar_preserves_other_errors() {
+        let mut action = Some(LastAction::failure("Other installation error".into()));
+        clear_stale_version_conflict_action(&mut action, (1, (2, 3)));
+        assert!(matches!(
+            action.unwrap().status,
+            LastActionStatus::Failure(_)
+        ));
     }
 }

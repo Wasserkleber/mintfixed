@@ -60,7 +60,17 @@
 
                     let info = cached_row_info!(self, &mc.spec);
 
-                    let mod_row_errors = collect_mod_row_errors!(self, mc, info);
+                    let mod_row_errors = visible_mod_row_issues(parent_enabled, enabled, || {
+                        collect_mod_row_errors!(self, mc, info)
+                    });
+                    // Use the same issue priority and accent for row controls as for the background.
+                    let issue_tint = ModRowTint::from_issues(
+                        mod_row_errors.has_error(),
+                        mod_row_errors.unavailable.is_some(),
+                    );
+                    let issue_control_tint = issue_tint
+                        .accent(ui.visuals().dark_mode)
+                        .or(group_control_tint);
                     if enabled && parent_enabled && let Some(req) = &self.install_state.integrate_rid {
                         let (accent, track) = if ui.visuals().dark_mode {
                             (egui::Color32::from_rgb(49, 126, 89), egui::Color32::from_rgb(65, 68, 72))
@@ -97,7 +107,7 @@
                     if let Some(info) = &info {
                         if info.provider == "file" {
                             ui.scope(|ui| {
-                                mod_list_style::tint_group_member_controls(ui, group_control_tint);
+                                mod_list_style::tint_group_member_controls(ui, issue_control_tint);
                                 ui.add_enabled_ui(false, |ui| {
                                     egui::ComboBox::from_id_salt(row_index)
                                         .selected_text("latest")
@@ -111,7 +121,7 @@
                         } else {
                             let previous_spec = mc.spec.clone();
                             ui.scope(|ui| {
-                                mod_list_style::tint_group_member_controls(ui, group_control_tint);
+                                mod_list_style::tint_group_member_controls(ui, issue_control_tint);
                                 egui::ComboBox::from_id_salt(row_index)
                                     .selected_text(
                                         self.state
@@ -145,7 +155,7 @@
                         }
 
                         ui.scope(|ui| {
-                            mod_list_style::tint_group_member_controls(ui, group_control_tint);
+                            mod_list_style::tint_group_member_controls(ui, issue_control_tint);
                         ui.style_mut().spacing.interact_size.x = 30.;
                         let dark = ui.visuals().dark_mode;
                         match priority_preview_value(ui, mc.priority).cmp(&0) {
@@ -173,7 +183,7 @@
                         }
                     });
 
-                        if icon_buttons::copy_url_button(ui, group_control_tint)
+                        if icon_buttons::copy_url_button(ui, issue_control_tint)
                             .on_hover_text_at_pointer(if Drag::is_local_mod_path(&mc.spec.url) {
                                 "Copy file path"
                             } else {
@@ -253,7 +263,7 @@
                                 ui.label("ðŸŒ");
                             }
                             "file" => {
-                                icon_buttons::folder_badge(ui, group_control_tint);
+                                icon_buttons::folder_badge(ui, issue_control_tint);
                             }
                             _ => unimplemented!("unimplemented provider kind"),
                         }
@@ -266,11 +276,16 @@
                         });
 
                         let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
-                        row_has_error.set(!mod_row_errors.is_empty());
-                        if !mod_row_errors.is_empty() {
-                            let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
-                            if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
-                                ctx.open_mod_errors = true;
+                        row_tint.set(issue_tint);
+                        if mod_row_errors.has_error() || mod_row_errors.unavailable.is_some() {
+                            let tooltip = mod_row_errors.tooltip();
+                            let badge = if mod_row_errors.has_error() {
+                                icon_buttons::mod_row_error_badge(ui)
+                            } else {
+                                icon_buttons::mod_row_unavailable_badge(ui)
+                            };
+                            if icon_buttons::mod_row_issue_tooltip(badge, &tooltip, mod_row_errors.has_error()).clicked() {
+                                ctx.open_badge_diagnostics = mod_row_errors.diagnostic();
                                 ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
                                 ui.ctx().request_repaint();
                             }
@@ -310,7 +325,7 @@
                                 .description
                                 .as_deref()
                                 .filter(|text| !text.trim().is_empty())
-                                && description_help_button(ui, description, group_control_tint)
+                                && description_help_button(ui, description, issue_control_tint)
                             {
                                 mc.description = None;
                                 ctx.needs_save = true;
@@ -324,7 +339,7 @@
                             );
                         });
                     } else {
-                        if icon_buttons::copy_url_button(ui, group_control_tint)
+                        if icon_buttons::copy_url_button(ui, issue_control_tint)
                             .on_hover_text_at_pointer(if Drag::is_local_mod_path(&mc.spec.url) {
                                 "Copy file path"
                             } else {
@@ -348,11 +363,16 @@
                         });
 
                         let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
-                        row_has_error.set(!mod_row_errors.is_empty());
-                        if !mod_row_errors.is_empty() {
-                            let tooltip = format!("{}\n\nClick to open Diagnostics.", mod_row_errors.join("\n"));
-                            if icon_buttons::mod_row_error_badge(ui).on_hover_text(tooltip).clicked() {
-                                ctx.open_mod_errors = true;
+                        row_tint.set(issue_tint);
+                        if mod_row_errors.has_error() || mod_row_errors.unavailable.is_some() {
+                            let tooltip = mod_row_errors.tooltip();
+                            let badge = if mod_row_errors.has_error() {
+                                icon_buttons::mod_row_error_badge(ui)
+                            } else {
+                                icon_buttons::mod_row_unavailable_badge(ui)
+                            };
+                            if icon_buttons::mod_row_issue_tooltip(badge, &tooltip, mod_row_errors.has_error()).clicked() {
+                                ctx.open_badge_diagnostics = mod_row_errors.diagnostic();
                                 ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
                                 ui.ctx().request_repaint();
                             }
@@ -390,7 +410,7 @@
                             .description
                             .as_deref()
                             .filter(|text| !text.trim().is_empty())
-                            && description_help_button(ui, description, group_control_tint)
+                            && description_help_button(ui, description, issue_control_tint)
                         {
                             mc.description = None;
                             ctx.needs_save = true;

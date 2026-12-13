@@ -53,27 +53,34 @@
                             .filter(|text| !text.trim().is_empty());
                         let group_member_count =
                             groups.get(group_name).map_or(0, |group| group.mods.len());
-                        // Check every member even if the group is collapsed or disabled.
-                        let group_error_tooltip = groups.get(group_name).and_then(|group| {
-                            let mut affected = Vec::new();
+                        // Check effectively enabled members even when the group is collapsed.
+                        let mut group_has_error = false;
+                        let mut group_diagnostic = None;
+                        let group_issue_tooltip = groups.get(group_name).and_then(|group| {
+                            let mut errors = 0;
+                            let mut unavailable = 0;
                             for mc in &group.mods {
                                 if crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                                     continue;
                                 }
-                                let info = cached_row_info!(self, &mc.spec);
-                                let errors = collect_mod_row_errors!(self, mc, info);
-                                if !errors.is_empty() {
-                                    let name = info.as_ref().map(|info| info.name.as_str())
-                                        .unwrap_or(mc.spec.url.as_str());
-                                    affected.push(format!("{}:\n{}", name, errors.join("\n")));
+                                let issues = visible_mod_row_issues(*enabled, member_overrides.enabled(mc), || {
+                                    let info = cached_row_info!(self, &mc.spec);
+                                    collect_mod_row_errors!(self, mc, info)
+                                });
+                                group_diagnostic = group_diagnostic.max(issues.diagnostic());
+                                if issues.has_error() {
+                                    errors += 1;
+                                } else if issues.unavailable.is_some() {
+                                    unavailable += 1;
                                 }
                             }
-                            (!affected.is_empty()).then(|| format!(
-                                "{} mod{} with errors:\n\n{}",
-                                affected.len(),
-                                if affected.len() == 1 { "" } else { "s" },
-                                affected.join("\n\n"),
-                            ))
+                            group_has_error = errors > 0;
+                            match (errors, unavailable) {
+                                (0, 0) => None,
+                                (0, n) => Some(format!("{n} unavailable mod{}", if n == 1 { "" } else { "s" })),
+                                (n, 0) => Some(format!("{n} mod{} with errors", if n == 1 { "" } else { "s" })),
+                                (n, m) => Some(format!("{n} mod{} with errors; {m} unavailable", if n == 1 { "" } else { "s" })),
+                            }
                         });
                         // Match children even when the collapsing group does not render their rows.
                         let search_needle = self.search.search_string.to_lowercase();
@@ -148,12 +155,16 @@
                                     ui,
                                     group_title,
                                     group_member_count,
-                                    group_error_tooltip.as_deref(),
+                                    group_issue_tooltip.as_deref(),
+                                    group_has_error,
                                     selected_color.as_deref(),
                                     group_description.as_deref(),
                                 );
                                 title_clicked = clicked;
-                                ctx.open_mod_errors |= error_clicked;
+                                if error_clicked {
+                                    ctx.open_badge_diagnostics = group_diagnostic;
+                                    ui.ctx().data_mut(|data| data.remove::<(ModSpecification, Instant)>(egui::Id::new("mintfixed-mod-error-focus")));
+                                }
                                 if remove_description
                                     && let Some(group) = groups.get_mut(group_name) {
                                         group.description = None;
@@ -199,7 +210,7 @@
                                         } else {
                                             base_frame
                                         };
-                                        show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
+                                        show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
                                                 ui.set_min_width(ui.available_width());
 ui.push_id(("group", group_name.as_str(), index), |ui| {
                                         ui.horizontal(|ui| {
@@ -280,7 +291,11 @@ ui.push_id(("group", group_name.as_str(), index), |ui| {
                             &mut ctx.file_group,
                             &mut ctx.drag,
                         );
-                        row_has_error.set(fully_closed && group_error_tooltip.is_some());
+                        row_tint.set(group_row_tint(
+                            fully_closed,
+                            group_has_error,
+                            group_issue_tooltip.is_some(),
+                        ));
                     }
                 }
             }

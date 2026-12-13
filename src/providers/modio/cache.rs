@@ -10,6 +10,88 @@ use crate::providers::ModProvider;
 
 /// Look up the display name directly from cached mod.io metadata.
 /// Unlike `get_mod_info`, this does not require dependency metadata.
+// mintfixed-readable-version-tooltip-v1
+/// Exact file's human-readable version, without IDs or network requests.
+// mintfixed-keep-newest-version-v1
+// File IDs and version labels are not chronological ordering keys.
+fn newest_version_by_date(files: impl IntoIterator<Item = (u32, Option<u64>)>) -> Option<u32> {
+    let mut newest: Option<(u32, u64)> = None;
+    let mut tied = false;
+    for (file, date) in files {
+        let date = date.filter(|date| *date > 0)?;
+        match newest {
+            Some((_, previous)) if date < previous => {}
+            Some((_, previous)) if date == previous => tied = true,
+            _ => {
+                newest = Some((file, date));
+                tied = false;
+            }
+        }
+    }
+    if tied {
+        None
+    } else {
+        newest.map(|(file, _)| file)
+    }
+}
+
+pub(crate) fn cached_newest_version(
+    id: u32,
+    files: impl IntoIterator<Item = u32>,
+    cache: &ProviderCache,
+) -> Option<u32> {
+    let cache = cache.read().unwrap();
+    let metadata = cache.get::<ModioCache>(MODIO_PROVIDER_ID)?.mods.get(&id)?;
+    newest_version_by_date(files.into_iter().map(|file| {
+        (
+            file,
+            metadata
+                .modfiles
+                .iter()
+                .find(|entry| entry.id == file)
+                .map(|entry| entry.date_added),
+        )
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn keep_newest_version_uses_upload_dates_and_rejects_ambiguity() {
+    assert_eq!(
+        newest_version_by_date([(99, Some(10)), (10, Some(20))]),
+        Some(10)
+    );
+    assert_eq!(
+        newest_version_by_date([(99, Some(10)), (10, Some(10))]),
+        None
+    );
+    assert_eq!(newest_version_by_date([(99, None), (10, Some(20))]), None);
+    assert_eq!(
+        newest_version_by_date([(99, Some(0)), (10, Some(20))]),
+        None
+    );
+    assert_eq!(
+        newest_version_by_date([(99, Some(10)), (10, Some(10)), (2, Some(30))]),
+        Some(2)
+    );
+}
+
+pub(crate) fn cached_version_label(id: u32, file: u32, cache: &ProviderCache) -> Option<String> {
+    let cache = cache.read().unwrap();
+    cache
+        .get::<ModioCache>(MODIO_PROVIDER_ID)?
+        .mods
+        .get(&id)?
+        .modfiles
+        .iter()
+        .find(|entry| entry.id == file)?
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+}
+
 pub(crate) fn cached_name(id: u32, cache: &ProviderCache) -> Option<String> {
     let cache = cache.read().unwrap();
     cache
@@ -50,6 +132,10 @@ pub struct ModioCache {
     pub(super) last_update_time: Option<SystemTime>,
     #[serde(default, deserialize_with = "deserialize_unavailable")]
     pub(super) unavailable_names: HashMap<String, Unavailable>,
+    // mintfixed-keep-cached-version-v1
+    // Acknowledgements belong to an exact pinned mod/file pair, not a slug or Latest.
+    #[serde(default)]
+    pub(in crate::providers) kept_versions: HashSet<(u32, u32)>,
 }
 
 /// A mod.io mod that answered as gone: how many times in a row, and when it
@@ -116,6 +202,7 @@ impl Default for ModioCache {
             mods: Default::default(),
             last_update_time: Some(SystemTime::now()),
             unavailable_names: HashMap::new(),
+            kept_versions: HashSet::new(),
         }
     }
 }
@@ -451,5 +538,26 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
         } else {
             Some("latest".to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod keep_cached_version_tests {
+    use super::*;
+
+    #[test]
+    fn keep_cached_version_acknowledgements_are_exact_and_persistent() {
+        let mut cache = ModioCache::default();
+        cache.kept_versions.insert((7, 42));
+        let bytes = serde_json::to_vec(&cache).unwrap();
+        let loaded: ModioCache = serde_json::from_slice(&bytes).unwrap();
+        assert!(loaded.kept_versions.contains(&(7, 42)));
+        assert!(!loaded.kept_versions.contains(&(7, 43)));
+        assert!(!loaded.kept_versions.contains(&(8, 42)));
+        let mut old = serde_json::to_value(&cache).unwrap();
+        old.as_object_mut().unwrap().remove("kept_versions");
+        let legacy: ModioCache =
+            serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(legacy.kept_versions.is_empty());
     }
 }

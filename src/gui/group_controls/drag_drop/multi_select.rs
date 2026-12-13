@@ -219,15 +219,21 @@ impl Drag {
                         .host_str()
                         .is_some_and(|host| host == "mod.io" || host.ends_with(".mod.io"))
                 });
-                ui.weak(if is_modio { "mod.io mod" } else { "Online mod" });
-                ui.label(url);
-                ui.weak(if selecting {
-                    "Click to select; Shift+click for a range"
-                } else if is_modio {
-                    "Click to open mod.io page"
-                } else {
-                    "Click to open link"
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(if is_modio { "mod.io mod" } else { "Online mod" });
+                    ui.weak("|");
+                    ui.colored_label(
+                        ui.visuals().hyperlink_color,
+                        if selecting {
+                            "Click to select; Shift+click for a range"
+                        } else if is_modio {
+                            "Open mod.io page"
+                        } else {
+                            "Open link"
+                        },
+                    );
                 });
+                ui.label(url);
             })
         }
     }

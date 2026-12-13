@@ -6,6 +6,7 @@ use crate::state::{ModData_v0_1_0, ModOrGroup};
 #[derive(Clone, Debug)]
 pub(in crate::gui) struct Location {
     pub label: String,
+    pub name: String,
     pub target: Option<Target>,
     pub spec: ModSpecification,
     cached_download: Option<bool>,
@@ -68,14 +69,14 @@ pub(in crate::gui) fn entries(
         for entry in &profile.mods {
             match entry {
                 ModOrGroup::Individual(member) if unavailable(&member.spec) => {
+                    let mod_name = name(&member.spec);
                     locations.push(Location {
+                        name: mod_name.clone(),
                         spec: member.spec.clone(),
                         cached_download: None,
                         label: format!(
                             "{} — profile {:?}\n  {}",
-                            name(&member.spec),
-                            profile_name,
-                            member.spec.url
+                            mod_name, profile_name, member.spec.url
                         ),
                         target: Some(Target {
                             profile_id: profile.id.clone(),
@@ -89,15 +90,14 @@ pub(in crate::gui) fn entries(
                     if let Some(group) = data.groups.get(group_name) {
                         for member in &group.mods {
                             if unavailable(&member.spec) {
+                                let mod_name = name(&member.spec);
                                 locations.push(Location {
+                                    name: mod_name.clone(),
                                     spec: member.spec.clone(),
                                     cached_download: None,
                                     label: format!(
                                         "{} — profile {:?}, group {:?}\n  {}",
-                                        name(&member.spec),
-                                        profile_name,
-                                        group_name,
-                                        member.spec.url
+                                        mod_name, profile_name, group_name, member.spec.url
                                     ),
                                     target: Some(Target {
                                         profile_id: profile.id.clone(),
@@ -117,14 +117,14 @@ pub(in crate::gui) fn entries(
         if !used_groups.contains(group_name.as_str()) {
             for member in &group.mods {
                 if unavailable(&member.spec) {
+                    let mod_name = name(&member.spec);
                     locations.push(Location {
+                        name: mod_name.clone(),
                         spec: member.spec.clone(),
                         cached_download: None,
                         label: format!(
                             "{} — group {:?} (not used by any profile)\n  {}",
-                            name(&member.spec),
-                            group_name,
-                            member.spec.url
+                            mod_name, group_name, member.spec.url
                         ),
                         target: None,
                     });
@@ -210,15 +210,14 @@ pub(in crate::gui) fn install_blockers(
         let group_label = group
             .map(|(_, name)| format!(", group {name:?}"))
             .unwrap_or_default();
+        let mod_name = name(&member.spec);
         result.push(Location {
+            name: mod_name.clone(),
             spec: member.spec.clone(),
             cached_download: None,
             label: format!(
                 "{} — profile {:?}{}\n  {}",
-                name(&member.spec),
-                profile_name,
-                group_label,
-                member.spec.url
+                mod_name, profile_name, group_label, member.spec.url
             ),
             target: Some(Target {
                 profile_id: profile.id.clone(),
@@ -250,7 +249,100 @@ pub(in crate::gui) fn install_blockers(
     result
 }
 
+// mintfixed-verified-unavailable-install-v1
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::gui) enum DiagnosticAvailability {
+    Installed,
+    InstalledCacheMissing,
+    InstalledCacheUnchecked,
+    Cached,
+    Missing,
+    Unchecked,
+}
+
+impl DiagnosticAvailability {
+    fn from_evidence(cached: Option<bool>, installed: bool) -> Self {
+        match (cached, installed) {
+            (Some(true), true) => Self::Installed,
+            (Some(false), true) => Self::InstalledCacheMissing,
+            (None, true) => Self::InstalledCacheUnchecked,
+            (Some(true), false) => Self::Cached,
+            (Some(false), false) => Self::Missing,
+            (None, false) => Self::Unchecked,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "Unavailable on mod.io — cached version installed",
+            Self::InstalledCacheMissing => "Unavailable on mod.io — installed, cache missing",
+            Self::InstalledCacheUnchecked => "Unavailable on mod.io — installed version verified",
+            Self::Cached => "Unavailable on mod.io — cached version available",
+            Self::Missing => "Unavailable on mod.io — no cached version",
+            Self::Unchecked => "Unavailable on mod.io — cache not checked",
+        }
+    }
+
+    pub fn is_healthy(self) -> bool {
+        matches!(
+            self,
+            Self::Installed | Self::InstalledCacheUnchecked | Self::Cached
+        )
+    }
+
+    pub fn is_missing(self) -> bool {
+        self == Self::Missing
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unavailable_install_verification_status_never_confuses_cache_and_installation() {
+    use DiagnosticAvailability::*;
+    assert_eq!(
+        DiagnosticAvailability::from_evidence(Some(true), false),
+        Cached
+    );
+    assert_eq!(
+        DiagnosticAvailability::from_evidence(Some(true), true),
+        Installed
+    );
+    assert_eq!(
+        DiagnosticAvailability::from_evidence(Some(false), true),
+        InstalledCacheMissing
+    );
+    assert_eq!(
+        DiagnosticAvailability::from_evidence(Some(false), false),
+        Missing
+    );
+    assert_eq!(
+        DiagnosticAvailability::from_evidence(None, false),
+        Unchecked
+    );
+    assert_eq!(
+        DiagnosticAvailability::from_evidence(None, true),
+        InstalledCacheUnchecked
+    );
+    assert!(!InstalledCacheMissing.is_healthy());
+    assert!(Missing.is_missing());
+}
+
 impl Location {
+    // mintfixed-enabled-diagnostic-scope-v1
+    pub(in crate::gui) fn belongs_to_occurrences(
+        &self,
+        occurrences: &BTreeSet<(Option<String>, String)>,
+    ) -> bool {
+        self.target.as_ref().is_some_and(|target| {
+            occurrences.contains(&(target.group_entry_id.clone(), target.mod_id.clone()))
+        })
+    }
+
+    pub fn diagnostic_availability(&self, installed: bool) -> DiagnosticAvailability {
+        let cached = self.cached_download.map(|_| self.is_cached());
+        DiagnosticAvailability::from_evidence(cached, installed)
+    }
+
     pub fn belongs_to_profile(&self, profile_id: &str) -> bool {
         self.target
             .as_ref()
@@ -299,4 +391,58 @@ pub(in crate::gui) fn copy_details(details: &str, locations: &[Location]) -> Str
         .collect::<Vec<_>>()
         .join("\n\n");
     format!("{details}\n\nDownload cache status (listed versions):\n\n{cache_status}")
+}
+
+// mintfixed-keep-cached-version-v1
+/// Resolve stable target IDs again when the button is clicked. Never pin a row
+/// whose version changed after Diagnostics was drawn. A shared group is edited once.
+pub(in crate::gui) fn pin_cached_target(
+    data: &mut ModData_v0_1_0,
+    location: &Location,
+    pinned: ModSpecification,
+) -> bool {
+    let Some(target) = location
+        .target
+        .as_ref()
+        .and_then(|target| target.resolve(data))
+    else {
+        return false;
+    };
+    let member = if let Some(group) = target.group {
+        data.groups.get_mut(&group).and_then(|group| {
+            group
+                .mods
+                .iter_mut()
+                .find(|member| member.id == target.mod_id)
+        })
+    } else {
+        data.profiles.get_mut(&target.profile).and_then(|profile| {
+            profile.mods.iter_mut().find_map(|entry| match entry {
+                ModOrGroup::Individual(member) if member.id == target.mod_id => Some(member),
+                _ => None,
+            })
+        })
+    };
+    let Some(member) = member else {
+        return false;
+    };
+    if member.spec != location.spec {
+        return false;
+    }
+    member.spec = pinned;
+    true
+}
+
+/// The acknowledgement is version-specific and never overrides a missing file.
+pub(in crate::gui) fn keep_cached_version_hides_warning(acknowledged: bool, cached: bool) -> bool {
+    acknowledged && cached
+}
+
+#[cfg(test)]
+#[test]
+fn keep_cached_version_missing_file_restores_warning() {
+    assert!(keep_cached_version_hides_warning(true, true));
+    assert!(!keep_cached_version_hides_warning(true, false));
+    assert!(!keep_cached_version_hides_warning(false, true));
+    assert!(!keep_cached_version_hides_warning(false, false));
 }

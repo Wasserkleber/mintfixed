@@ -29,6 +29,14 @@ impl Section {
     }
 }
 
+/// Priority for mixed group findings: recorded errors, missing files, unavailable mods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::gui) enum BadgeDiagnostic {
+    Unavailable,
+    Missing,
+    ModErrors,
+}
+
 #[derive(Default)]
 pub(in crate::gui) struct DiagnosticsState {
     pub(in crate::gui) section: Section,

@@ -89,7 +89,9 @@ fn validate_versions<'a>(
     if conflicts.is_empty() {
         return Ok(());
     }
-    Err(IntegrationError::GenericError {
+    Err(IntegrationError::VersionConflicts {
+        // mintfixed-enabled-version-errors-v1
+        count: conflicts.len(),
         msg: format!(
             "Installation stopped: conflicting enabled mod versions.\n{}\nDisable one version of each listed mod before installing. No output archive was written.",
             conflicts.join("\n")

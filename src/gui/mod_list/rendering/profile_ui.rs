@@ -1,6 +1,80 @@
 // GUI profile rows and group rendering. Extracted without changing behavior.
 use crate::gui::{dialogs::group_removal::GroupRemovalMode, *};
 
+// Cached unlisted mods are warnings, not installation failures.
+#[derive(Clone, Default)]
+struct ModRowIssues {
+    errors: Vec<String>,
+    unavailable: Option<&'static str>,
+    uncached: bool,
+    missing_local: bool,
+}
+
+impl ModRowIssues {
+    fn set_unavailable(&mut self, cached: bool) {
+        if cached {
+            self.unavailable = Some("Unavailable on mod.io. Cached version available.");
+        } else {
+            self.uncached = true;
+        }
+    }
+
+    fn has_error(&self) -> bool {
+        !self.errors.is_empty() || self.uncached || self.missing_local
+    }
+
+    fn diagnostic(&self) -> Option<crate::gui::diagnostics::BadgeDiagnostic> {
+        use crate::gui::diagnostics::BadgeDiagnostic;
+        if !self.errors.is_empty() {
+            Some(BadgeDiagnostic::ModErrors)
+        } else if self.missing_local {
+            Some(BadgeDiagnostic::Missing)
+        } else if self.uncached || self.unavailable.is_some() {
+            Some(BadgeDiagnostic::Unavailable)
+        } else {
+            None
+        }
+    }
+
+    fn tooltip(&self) -> String {
+        if let Some(first) = self.errors.first() {
+            let line = first.lines().next().unwrap_or("Mod error.").trim();
+            let mut short: String = line.chars().take(96).collect();
+            if line.chars().count() > 96 {
+                short.push_str("...");
+            }
+            let more = self.errors.len() - 1
+                + usize::from(self.missing_local)
+                + usize::from(self.uncached || self.unavailable.is_some());
+            if more > 0 {
+                short.push_str(&format!(" (+{more} more)"));
+            }
+            short
+        } else if self.missing_local {
+            "Local mod file missing.".to_owned()
+        } else if self.uncached {
+            "Unavailable on mod.io. No cached version.".to_owned()
+        } else {
+            self.unavailable.unwrap_or_default().to_owned()
+        }
+    }
+}
+
+// Badges describe the next installation, not every saved diagnostic finding.
+// Keep the cached issues independent of enablement: shared members can have
+// different overrides in different profile occurrences.
+fn visible_mod_row_issues(
+    parent_enabled: bool,
+    member_enabled: bool,
+    collect: impl FnOnce() -> ModRowIssues,
+) -> ModRowIssues {
+    if parent_enabled && member_enabled {
+        collect()
+    } else {
+        ModRowIssues::default()
+    }
+}
+
 // Sorted rows keep the original profile/member coordinates. The cloned config
 // is only a comparison key; it is never written back to the profile.
 fn flat_sort_rows(
@@ -36,24 +110,59 @@ fn flat_sort_rows(
     rows
 }
 
-// Paint the error tint behind the contents without changing row geometry.
-fn show_error_tinted_row<R>(
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ModRowTint {
+    #[default]
+    None,
+    Unavailable,
+    Error,
+}
+
+impl ModRowTint {
+    fn from_issues(has_error: bool, unavailable: bool) -> Self {
+        if has_error {
+            Self::Error
+        } else if unavailable {
+            Self::Unavailable
+        } else {
+            Self::None
+        }
+    }
+
+    fn accent(self, dark: bool) -> Option<egui::Color32> {
+        let rgb = match (self, dark) {
+            (Self::None, _) => return None,
+            (Self::Error, true) => (146, 49, 56),
+            (Self::Error, false) => (211, 85, 92),
+            (Self::Unavailable, true) => (146, 100, 38),
+            (Self::Unavailable, false) => (211, 150, 65),
+        };
+        Some(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2))
+    }
+}
+
+// Expanded groups tint their individual affected members, not the entire body.
+fn group_row_tint(fully_closed: bool, has_error: bool, affected: bool) -> ModRowTint {
+    if fully_closed {
+        ModRowTint::from_issues(has_error, affected)
+    } else {
+        ModRowTint::None
+    }
+}
+
+// Paint the issue tint behind the contents without changing row geometry.
+fn show_issue_tinted_row<R>(
     ui: &mut Ui,
     frame: egui::Frame,
-    row_has_error: &std::cell::Cell<bool>,
+    row_tint: &std::cell::Cell<ModRowTint>,
     tint_individual: bool,
     render: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    row_has_error.set(false);
+    row_tint.set(ModRowTint::None);
     let mut prepared = frame.begin(ui);
     let inner = render(&mut prepared.content_ui);
-    if tint_individual && row_has_error.get() {
+    if tint_individual && let Some(accent) = row_tint.get().accent(ui.visuals().dark_mode) {
         let visuals = ui.visuals();
-        let accent = if visuals.dark_mode {
-            egui::Color32::from_rgb(146, 49, 56)
-        } else {
-            egui::Color32::from_rgb(211, 85, 92)
-        };
         let base = if prepared.frame.fill == egui::Color32::TRANSPARENT {
             visuals.panel_fill
         } else {
@@ -246,16 +355,10 @@ impl App {
                 .insert(profile.to_owned(), (revision, issues));
         }
         let issues = &self.profile_issues[profile].1;
-        for warning in &issues.versions {
-            ui.colored_label(ui.visuals().warn_fg_color, warning);
-        }
-        if !issues.pending.is_empty() {
-            ui.label(format!(
-                "{} mod.io entries awaiting version metadata",
-                issues.pending.len()
-            ))
-            .on_hover_text(issues.pending.join("\n"));
-        }
+        // mintfixed-version-warning-toolbar-v1
+        // Live version conflicts are shown in Diagnostics; failed installations use the status area.
+        // mintfixed-metadata-diagnostics-v1
+        // Unresolved metadata is displayed only in Diagnostics.
 
         let ModData {
             profiles, groups, ..
@@ -263,7 +366,7 @@ impl App {
 
         struct Ctx {
             needs_save: bool,
-            open_mod_errors: bool,
+            open_badge_diagnostics: Option<crate::gui::diagnostics::BadgeDiagnostic>,
             toggle_sorted_group: bool,
             show_target: Option<unavailable_mods::ResolvedTarget>,
             scroll_to_match: bool,
@@ -274,7 +377,7 @@ impl App {
         }
         let mut ctx = Ctx {
             needs_save: false,
-            open_mod_errors: false,
+            open_badge_diagnostics: None,
             toggle_sorted_group: false,
             show_target: self
                 .status_state
@@ -313,7 +416,7 @@ impl App {
             let row_metadata =
                 std::cell::RefCell::new(HashMap::<ModSpecification, Option<ModInfo>>::new());
             let row_errors =
-                std::cell::RefCell::new(HashMap::<ModSpecification, Vec<String>>::new());
+                std::cell::RefCell::new(HashMap::<ModSpecification, ModRowIssues>::new());
             macro_rules! cached_row_info {
                 ($app:ident, $spec:expr) => {{
                     let spec: &ModSpecification = $spec;
@@ -324,26 +427,48 @@ impl App {
                         .clone()
                 }};
             }
+            let badge_ctx = ui.ctx().clone();
             // Share the exact error conditions between individual rows and group headers.
             macro_rules! collect_mod_row_errors {
                 ($app:ident, $mc:ident, $info:ident) => {{
                     row_errors.borrow_mut().entry($mc.spec.clone()).or_insert_with(|| {
-                    let mut errors = Vec::new();
+                    let mut result = ModRowIssues::default();
                     if let Some(rule) = mint_lib::mod_replacements::removal_for(&$mc.spec) {
-                        errors.push(format!("{} will be skipped during installation. {}", rule.original_name, rule.description));
+                        result.errors.push(format!("{} will be skipped during installation. {}", rule.original_name, rule.description));
                     }
                     if $app.state.store.is_modio_unavailable(&$mc.spec) {
-                        errors.push("Unavailable on mod.io. Cached metadata and downloaded mod files were preserved; other mod updates can continue.".to_owned());
+                        // Only unavailable sources need a filesystem cache check. Reuse it for
+                        // duplicate rows and group headers during this frame; throttle repeated
+                        // checks between frames while still reacting to metadata changes.
+                        let spec = &$mc.spec;
+                        let revision = $app.state.store.metadata_revision();
+                        let id = egui::Id::new(("mintfixed-unavailable-cache-badge", spec));
+                        let now = Instant::now();
+                        let previous = badge_ctx.data(|data| data.get_temp::<((u64, u64), Instant, bool)>(id));
+                        let cached = match previous {
+                            Some((key, checked, cached)) if key == revision && now.duration_since(checked) < Duration::from_secs(1) => cached,
+                            _ => {
+                                let cached = $app.state.store.has_cached_modio_download(spec);
+                                badge_ctx.data_mut(|data| data.insert_temp(id, (revision, now, cached)));
+                                cached
+                            }
+                        };
+                        // mintfixed-keep-cached-version-v1
+                        // A missing archive is always an error, even after acknowledgement.
+                        if !unavailable_mods::keep_cached_version_hides_warning($app.state.store.is_kept_modio_version(spec), cached) {
+                            result.set_unavailable(cached);
+                        }
+                        badge_ctx.request_repaint_after(Duration::from_secs(1));
                     }
                     if $app.diagnostics.missing_mod_file(&$mc.spec) {
-                        errors.push("Local mod file is missing. Relocate or replace the file.".to_owned());
+                        result.missing_local = true;
                     }
-                    $app.status_state.append_matching_mod_errors(&$mc.spec, $info.as_ref(), &mut errors);
-                    errors
+                    $app.status_state.append_matching_mod_errors(&$mc.spec, $info.as_ref(), &mut result.errors);
+                    result
                     }).clone()
                 }};
             }
-            let row_has_error = std::cell::Cell::new(false);
+            let row_tint = std::cell::Cell::new(ModRowTint::None);
             let mut ui_mod = include!("mod_row.rs");
             if sorting_config.is_some() {
                 let rows = flat_sort_rows(profile, groups);
@@ -365,7 +490,7 @@ impl App {
                     match (&mut profile.mods[profile_index], *member_index) {
                         (ModOrGroup::Individual(mc), None) => {
                             let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
-                                show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
+                                show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.scope(|ui| {
@@ -423,7 +548,7 @@ impl App {
                                 continue;
                             };
                             let row = ui.push_id(("sorted-member", id.clone(), mc.id.clone()), |ui| {
-                                show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
+                                show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     // Bound the cross-axis to a single row, just like ui.horizontal().
                                     // with_layout alone would inherit the remaining scroll viewport.
@@ -513,7 +638,7 @@ impl App {
                     };
                     let row =
                         Drag::paint_row(ui, profile_name, None, index, &drag_preview_key, |ui| {
-                            show_error_tinted_row(ui, frame, &row_has_error, true, |ui| {
+                            show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     let (key, is_group) = match item {
@@ -738,9 +863,151 @@ impl App {
         if let Some(pending) = immediate_group_removal {
             self.remove_shared_group_mod(pending, ui.ctx());
         }
-        if ctx.open_mod_errors {
-            self.open_mod_error_diagnostics(ui.ctx());
+        if let Some(section) = ctx.open_badge_diagnostics {
+            self.open_mod_error_diagnostics(ui.ctx(), section);
         }
         ctx.file_group
+    }
+}
+
+#[cfg(test)]
+mod unavailable_badge_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_mod_badges_hide_errors_and_warnings() {
+        for (parent, member) in [(false, false), (false, true), (true, false)] {
+            for cached in [false, true] {
+                let issues = visible_mod_row_issues(parent, member, || {
+                    let mut issues = ModRowIssues::default();
+                    issues.set_unavailable(cached);
+                    issues.errors.push("Invalid archive".into());
+                    issues
+                });
+                assert!(!issues.has_error());
+                assert!(issues.unavailable.is_none());
+            }
+        }
+        let issues = visible_mod_row_issues(true, true, || {
+            let mut issues = ModRowIssues::default();
+            issues.set_unavailable(true);
+            issues
+        });
+        assert!(!issues.has_error());
+        assert!(issues.unavailable.is_some());
+        let issues = visible_mod_row_issues(true, true, || {
+            let mut issues = ModRowIssues::default();
+            issues.set_unavailable(false);
+            issues
+        });
+        assert!(issues.has_error());
+    }
+
+    #[test]
+    fn disabled_mod_badges_skip_collection_without_losing_diagnostics() {
+        let original = ModRowIssues {
+            errors: vec!["Invalid archive".into()],
+            ..Default::default()
+        };
+        let collected = std::cell::Cell::new(0);
+        let collect = || {
+            collected.set(collected.get() + 1);
+            original.clone()
+        };
+        assert!(!visible_mod_row_issues(true, false, collect).has_error());
+        assert!(!visible_mod_row_issues(false, true, collect).has_error());
+        assert_eq!(collected.get(), 0);
+        assert!(original.has_error());
+        assert!(visible_mod_row_issues(true, true, collect).has_error());
+        assert_eq!(collected.get(), 1);
+    }
+
+    #[test]
+    fn badge_diagnostics_routes_exact_issue_type() {
+        use crate::gui::diagnostics::BadgeDiagnostic;
+        let mut issues = ModRowIssues::default();
+        assert_eq!(issues.diagnostic(), None);
+        issues.set_unavailable(true);
+        assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::Unavailable));
+        assert!(!issues.has_error());
+        let mut issues = ModRowIssues::default();
+        issues.set_unavailable(false);
+        assert!(issues.has_error());
+        assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::Unavailable));
+        issues.missing_local = true;
+        assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::Missing));
+        issues.errors.push("Invalid archive".into());
+        assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::ModErrors));
+        assert_eq!(issues.tooltip(), "Invalid archive (+2 more)");
+    }
+
+    #[test]
+    fn badge_diagnostics_tooltips_are_short() {
+        let issues = ModRowIssues {
+            errors: vec![format!("{}\nDetails", "x".repeat(200))],
+            ..Default::default()
+        };
+        assert_eq!(issues.tooltip().chars().count(), 99);
+        assert!(!issues.tooltip().contains("Details"));
+    }
+
+    #[test]
+    fn unavailable_row_tint_matches_badge_priority() {
+        assert_eq!(ModRowTint::from_issues(false, false), ModRowTint::None);
+        assert_eq!(
+            ModRowTint::from_issues(false, true),
+            ModRowTint::Unavailable
+        );
+        assert_eq!(ModRowTint::from_issues(true, false), ModRowTint::Error);
+        assert_eq!(ModRowTint::from_issues(true, true), ModRowTint::Error);
+        for dark in [false, true] {
+            assert!(ModRowTint::None.accent(dark).is_none());
+            assert_ne!(
+                ModRowTint::Unavailable.accent(dark),
+                ModRowTint::Error.accent(dark)
+            );
+        }
+    }
+
+    #[test]
+    fn group_tint_is_applied_only_when_collapsed() {
+        for (error, affected, expected) in [
+            (false, false, ModRowTint::None),
+            (false, true, ModRowTint::Unavailable),
+            (true, true, ModRowTint::Error),
+        ] {
+            assert_eq!(group_row_tint(true, error, affected), expected);
+            assert_eq!(group_row_tint(false, error, affected), ModRowTint::None);
+        }
+    }
+
+    #[test]
+    fn cached_unavailable_is_warning_only() {
+        let mut issues = ModRowIssues::default();
+        issues.set_unavailable(true);
+        assert!(!issues.has_error());
+        assert!(issues.unavailable.is_some());
+        assert!(issues.tooltip().contains("Cached version available"));
+    }
+
+    #[test]
+    fn uncached_unavailable_is_error() {
+        let mut issues = ModRowIssues::default();
+        issues.set_unavailable(false);
+        assert!(issues.has_error());
+        assert!(issues.unavailable.is_none());
+    }
+
+    #[test]
+    fn genuine_error_takes_priority_over_cached_warning() {
+        let mut issues = ModRowIssues::default();
+        issues.set_unavailable(true);
+        issues.errors.push("Missing PAK".to_owned());
+        assert!(issues.has_error());
+        assert_eq!(issues.tooltip(), "Missing PAK (+1 more)");
+        assert_eq!(
+            issues.diagnostic(),
+            Some(crate::gui::diagnostics::BadgeDiagnostic::ModErrors)
+        );
     }
 }

@@ -314,6 +314,11 @@ pub struct App {
 struct LastAction {
     profile_id: Option<String>,
     open_mod_diagnostics: bool,
+    // mintfixed-modio-not-found-diagnostics-v1
+    open_unavailable_diagnostics: bool,
+    // mintfixed-enabled-version-errors-v1
+    // Snapshot of the profile/cache revision for a version-specific failure.
+    version_conflict_revision: Option<(u64, (u64, u64))>,
     details: Option<String>,
     unavailable_locations: Vec<unavailable_mods::Location>,
     timestamp: Instant,
@@ -324,6 +329,8 @@ impl LastAction {
         Self {
             profile_id: None,
             open_mod_diagnostics: false,
+            open_unavailable_diagnostics: false,
+            version_conflict_revision: None,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),
@@ -334,6 +341,8 @@ impl LastAction {
         Self {
             profile_id: None,
             open_mod_diagnostics: false,
+            open_unavailable_diagnostics: false,
+            version_conflict_revision: None,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),
@@ -350,6 +359,8 @@ impl LastAction {
         Self {
             profile_id: None,
             open_mod_diagnostics: false,
+            open_unavailable_diagnostics: false,
+            version_conflict_revision: None,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),

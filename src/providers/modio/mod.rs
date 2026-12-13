@@ -32,10 +32,10 @@ pub use api::DrgModio;
 #[cfg(test)]
 use api::MockDrgModio;
 pub use cache::ModioCache;
-pub(super) use cache::cached_name;
 pub(crate) use cache::{
     cache_counts, clear_unavailable, is_unavailable, mark_unavailable, unavailable_retry_due,
 };
+pub(super) use cache::{cached_name, cached_newest_version, cached_version_label};
 pub use errors::DrgModioError;
 pub(crate) use errors::is_unavailable_error;
 use errors::*; // Snafu context selectors and classification helper.

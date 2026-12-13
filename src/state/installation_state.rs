@@ -480,6 +480,43 @@ fn is_native_component(path: &Path) -> bool {
         && (name.eq_ignore_ascii_case(MANIFEST) || is_safe_name(name))
 }
 
+// mintfixed-verified-unavailable-install-v1
+// Read the actual post-filter integration manifest, not the desired profile fingerprint.
+// A skipped entry can be present in the fingerprint but absent from the archive.
+type InstalledModioFiles = std::collections::BTreeSet<(u32, u32)>;
+
+fn verified_modio_files_from_pak(
+    pak_path: &Path,
+    expected: &FileStamp,
+) -> Option<InstalledModioFiles> {
+    if &FileStamp::read(pak_path)? != expected {
+        return None;
+    }
+    let mut reader = std::io::BufReader::new(fs::File::open(pak_path).ok()?);
+    let pak = repak::PakBuilder::new().reader(&mut reader).ok()?;
+    let bytes = pak.get("meta", &mut reader).ok()?;
+    let meta: mint_lib::mod_info::Meta = postcard::from_bytes(&bytes).ok()?;
+    let files = meta
+        .mods
+        .iter()
+        .filter_map(|entry| crate::providers::modio::pinned_file(&entry.url))
+        .collect();
+    // Reject a replaced, removed or concurrently modified archive.
+    (&FileStamp::read(pak_path)? == expected).then_some(files)
+}
+
+fn verified_installed_modio_files(record: &Record, game_pak: &Path) -> Option<InstalledModioFiles> {
+    if record.fingerprint.game_pak != game_pak
+        || FileStamp::read(game_pak)? != record.fingerprint.game_file
+    {
+        return None;
+    }
+    let installation = DRGInstallation::from_pak_path(game_pak).ok()?;
+    let pak_path = installation.paks_path().join("mods_P.pak");
+    let stamp = &record.components.get(&pak_path)?.as_ref()?.metadata;
+    verified_modio_files_from_pak(&pak_path, stamp)
+}
+
 fn read_record(path: &Path) -> Option<Record> {
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice::<Option<Record>>(&bytes)
@@ -682,7 +719,7 @@ impl PendingChange {
     }
 }
 
-type VerificationResult = (Vec<String>, Vec<PendingChange>);
+type VerificationResult = (Vec<String>, Vec<PendingChange>, Option<InstalledModioFiles>);
 
 pub(crate) const PENDING_GROUPS: [&str; 5] = [
     "Mods",
@@ -1127,11 +1164,20 @@ pub(crate) struct Tracker {
     last_checked: Option<Instant>,
     revisions: Option<Revision>,
     checking: Option<(Revision, mpsc::Receiver<VerificationResult>)>,
+    verified_modio_files: Option<InstalledModioFiles>,
     reasons: Vec<String>,
     details: Vec<PendingChange>,
 }
 
 impl Tracker {
+    pub(crate) fn is_verified_modio_file(&self, file: Option<(u32, u32)>) -> bool {
+        file.is_some_and(|file| {
+            self.verified_modio_files
+                .as_ref()
+                .is_some_and(|files| files.contains(&file))
+        })
+    }
+
     /// A pending verification is independent of the last confirmed result.
     fn installation_required(&self) -> bool {
         !self.reasons.is_empty()
@@ -1148,7 +1194,9 @@ impl Tracker {
 
     fn pending_tooltip(&self) -> Option<String> {
         const MAX_VISIBLE: usize = 8;
-        let reasons = component_tooltip_reasons(self.pending_reasons(), &self.details);
+        let mut reasons = component_tooltip_reasons(self.pending_reasons(), &self.details);
+        reasons
+            .retain(|reason| reason != "A selected mod or installation file could not be verified");
         if reasons.is_empty() {
             return None;
         }
@@ -1183,6 +1231,7 @@ impl Tracker {
         let path = state.dirs.data_dir.join(FILE_NAME);
         if self.record_path.as_ref() != Some(&path) {
             self.persistence_failed = false;
+            self.verified_modio_files = None;
             self.record_path = Some(path);
             self.last_checked = None;
             self.checking = None;
@@ -1191,6 +1240,7 @@ impl Tracker {
             self.details.clear();
         }
         let Some(game_pak) = state.config.drg_pak_path.clone() else {
+            self.verified_modio_files = None;
             self.reasons.clear();
             self.details.clear();
             self.checking = None;
@@ -1202,10 +1252,14 @@ impl Tracker {
             state.config.revision(),
             state.store.metadata_revision(),
         );
+        if self.revisions != Some(revisions) {
+            self.verified_modio_files = None;
+        }
         if let Some((revision, rx)) = &self.checking {
             match rx.try_recv() {
-                Ok((reasons, details)) => {
+                Ok((reasons, details, installed_files)) => {
                     if *revision == revisions {
+                        self.verified_modio_files = installed_files;
                         self.reasons = reasons;
                         self.details = details;
                     } else {
@@ -1214,6 +1268,7 @@ impl Tracker {
                     self.checking = None;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.verified_modio_files = None;
                     if *revision == revisions {
                         self.reasons = vec!["Installation verification failed".into()];
                         self.details = diagnostic_fallbacks(&self.reasons, &[]);
@@ -1253,6 +1308,7 @@ impl Tracker {
                 .collect();
             let record_path = self.record_path.clone().expect("record path initialized");
             let persistence_failed = self.persistence_failed;
+            let store = state.store.clone();
             let (tx, rx) = mpsc::channel();
             let repaint = ctx.clone();
             // Keep the last confirmed result while the new check runs.
@@ -1270,6 +1326,15 @@ impl Tracker {
                 );
                 let known = record_path.exists();
                 let record = read_record(&record_path);
+                // The ordinary five-second worker owns all PAK reads. Do not scan
+                // installed manifests at all when there are no unavailable mods.
+                let installed_files = if !persistence_failed && store.modio_cache_counts().1 > 0 {
+                    record
+                        .as_ref()
+                        .and_then(|record| verified_installed_modio_files(record, &game_pak))
+                } else {
+                    None
+                };
                 let mut details = Vec::new();
                 let reasons = if persistence_failed {
                     vec!["Could not save installation verification state".into()]
@@ -1303,7 +1368,7 @@ impl Tracker {
                     let fallback = diagnostic_fallbacks(&reasons, &details);
                     details.extend(fallback);
                 }
-                let _ = tx.send((reasons, details));
+                let _ = tx.send((reasons, details, installed_files));
                 repaint.request_repaint();
             });
         }
@@ -1315,6 +1380,7 @@ impl Tracker {
     /// A trust or setting change is not a new installation: keep its old record
     /// so the tooltip can explain exactly what changed. Discard stale workers.
     pub(crate) fn recheck_preserving_record(&mut self) {
+        self.verified_modio_files = None;
         self.last_checked = None;
         self.checking = None;
         self.revisions = None;
@@ -1337,6 +1403,7 @@ impl Tracker {
         self.record_path = Some(state.dirs.data_dir.join(FILE_NAME));
         self.last_checked = None;
         self.checking = None;
+        self.verified_modio_files = None;
         self.persistence_failed = !persist_with_history(state, &record, capture);
         self.reasons = if self.persistence_failed {
             vec!["Could not save installation verification state".into()]
@@ -1353,6 +1420,79 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_install_verification_reads_exact_versions_from_actual_pak() {
+        use mint_lib::mod_info::{ApprovalStatus, Meta, MetaMod};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mods_P.pak");
+        let meta = Meta {
+            version: "test".into(),
+            mods: vec![
+                MetaMod {
+                    name: "Installed".into(),
+                    version: "unused".into(),
+                    url: "https://mod.io/g/drg/m/old-slug#42/100".into(),
+                    author: "test".into(),
+                    approval: ApprovalStatus::Verified,
+                    required: false,
+                },
+                MetaMod {
+                    name: "Unpinned".into(),
+                    version: "unused".into(),
+                    url: "https://mod.io/g/drg/m/other#43".into(),
+                    author: "test".into(),
+                    approval: ApprovalStatus::Verified,
+                    required: false,
+                },
+            ],
+            config: MetaConfig::default(),
+            bitfix: false,
+        };
+        let mut writer = repak::PakBuilder::new().writer(
+            fs::File::create(&path).unwrap(),
+            repak::Version::V11,
+            "../../../".to_owned(),
+            None,
+        );
+        writer
+            .write_file("meta", false, postcard::to_allocvec(&meta).unwrap())
+            .unwrap();
+        writer.write_index().unwrap();
+        let stamp = FileStamp::read(&path).unwrap();
+        let files = verified_modio_files_from_pak(&path, &stamp).unwrap();
+        assert_eq!(files, InstalledModioFiles::from([(42, 100)]));
+        let mut tracker = Tracker {
+            verified_modio_files: Some(files),
+            ..Default::default()
+        };
+        assert!(tracker.is_verified_modio_file(Some((42, 100))));
+        assert!(!tracker.is_verified_modio_file(Some((42, 101))));
+        assert!(!tracker.is_verified_modio_file(Some((43, 100))));
+        assert!(!tracker.is_verified_modio_file(None));
+        tracker.recheck_preserving_record();
+        assert!(!tracker.is_verified_modio_file(Some((42, 100))));
+        fs::write(&path, b"changed archive").unwrap();
+        assert!(verified_modio_files_from_pak(&path, &stamp).is_none());
+        fs::remove_file(&path).unwrap();
+        assert!(verified_modio_files_from_pak(&path, &stamp).is_none());
+    }
+
+    #[test]
+    fn unavailable_install_verification_rejects_unreadable_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mods_P.pak");
+        let mut writer = repak::PakBuilder::new().writer(
+            fs::File::create(&path).unwrap(),
+            repak::Version::V11,
+            "../../../".to_owned(),
+            None,
+        );
+        writer.write_file("not-meta", false, b"test").unwrap();
+        writer.write_index().unwrap();
+        let stamp = FileStamp::read(&path).unwrap();
+        assert!(verified_modio_files_from_pak(&path, &stamp).is_none());
+    }
 
     #[test]
     fn installation_state_tooltips_are_compact_and_action_specific() {

@@ -1,3 +1,4 @@
+// mintfixed-uniform-diagnostics-rows-v1
 //! Profile-scoped recommendations for direct additions and imported groups/profiles.
 use super::pak_fix_identity::{
     FixVersion, Identities, IdentityKey, PakFixScan, Revision, git_blob, scan as scan_identities,
@@ -127,7 +128,7 @@ fn inline_fix_header(
 ) {
     // Allocate the row in the parent exactly once. Child widgets must not
     // negotiate the height of the surrounding scroll area.
-    let height = ui.spacing().interact_size.y.max(20.0);
+    let height = widget_style::diagnostic_row_height(ui);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width().max(0.0), height),
         egui::Sense::hover(),
@@ -155,7 +156,8 @@ fn inline_fix_header(
     add_heading(&mut heading);
 }
 
-fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, kind: &str, single_line: bool) {
+// mintfixed-compact-pak-fix-rows-v1
+fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, single_line: bool) {
     let tint = if ui.visuals().dark_mode {
         egui::Color32::from_rgb(140, 172, 205)
     } else {
@@ -167,20 +169,39 @@ fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, kind: &str, single_lin
         ))
         .fit_to_exact_size(egui::vec2(14.0, 14.0))
         .tint(tint),
-    );
+    )
+    .on_hover_text(&item.rule.description);
     let name_color = crate::gui::widget_style::subheading_color(ui.visuals());
     let name = egui::Label::new(egui::RichText::new(&item.rule.original_name).color(name_color));
     ui.add(if single_line {
         name.truncate()
     } else {
         name.wrap()
+    })
+    .on_hover_ui(|ui| {
+        ui.set_max_width(360.0);
+        ui.label(egui::RichText::new(&item.rule.original_name).strong());
+        ui.label(&item.rule.description);
     });
-    let kind = egui::Label::new(egui::RichText::new(kind).small().weak());
-    ui.add(if single_line {
-        kind.truncate()
-    } else {
-        kind.wrap()
-    });
+}
+
+fn inline_fix_status(ui: &mut Ui, kind: &str, local: bool) {
+    let color = match (local, ui.visuals().dark_mode) {
+        (true, true) => egui::Color32::from_rgb(145, 183, 157),
+        (true, false) => egui::Color32::from_rgb(40, 105, 66),
+        (false, true) => egui::Color32::from_rgb(140, 172, 199),
+        (false, false) => egui::Color32::from_rgb(49, 91, 126),
+    };
+    ui.add(egui::Label::new(egui::RichText::new(kind).small().color(color)).truncate());
+}
+
+fn inline_fix_action(ui: &mut Ui, enabled: bool, action: &str) -> bool {
+    // mintfixed-match-pak-fix-buttons-v1
+    // Inherit the shared Diagnostics row spacing and the ordinary Mintfixed
+    // text-button style, just like Show in Mods and Keep cached version.
+    ui.add_enabled(enabled, mint_text_button(action).truncate())
+        .on_hover_text(action)
+        .clicked()
 }
 
 #[derive(Clone)]
@@ -1150,6 +1171,19 @@ impl App {
         }
     }
 
+    // mintfixed-pak-fix-header-actions-v1
+    pub(in crate::gui) fn recheck_diagnostics_pak_fixes(&mut self, ui: &Ui, profile_name: &str) {
+        if self.diagnostics_busy() {
+            return;
+        }
+        let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
+            return;
+        };
+        let profile_id = profile.id.clone();
+        self.reset_pak_fix_review(ui);
+        set_pak_fix_status(ui.ctx(), Some((profile_id, ReviewStatus::Checking)));
+    }
+
     pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
         let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
             return;
@@ -1167,23 +1201,26 @@ impl App {
         // failed upstream refresh. Only the current verified snapshot can apply.
         // Rendering must not probe the filesystem. The download worker
         // canonicalizes and validates this directory before network I/O.
-        if let Some(status) = &status {
-            match status {
-                ReviewStatus::Checking => {
-                    ui.weak(status.message());
-                }
-                ReviewStatus::Failed(_) => {
-                    ui.colored_label(ui.visuals().warn_fg_color, status.message());
-                }
-            }
-            if review.is_some() {
-                ui.weak("Previous results — waiting for verification.");
-            }
-        } else if review
+        // mintfixed-stable-refresh-geometry-v1
+        // Only display a status row when there are no recommendation rows.
+        // Existing recommendations stay at exactly the same position while
+        // their actions are disabled pending verification.
+        if review
             .as_ref()
             .is_none_or(|review| review.scan.items.is_empty())
         {
-            ui.weak("No recommended fixes.");
+            if let Some(status) = &status {
+                match status {
+                    ReviewStatus::Checking => {
+                        ui.weak(status.message());
+                    }
+                    ReviewStatus::Failed(_) => {
+                        ui.colored_label(ui.visuals().warn_fg_color, status.message());
+                    }
+                }
+            } else {
+                ui.weak("No recommended fixes.");
+            }
         }
         if folder.is_none()
             && review
@@ -1195,7 +1232,6 @@ impl App {
                 "Set a local mods folder in Settings to use fixes.",
             );
         }
-        let can_recheck = !self.diagnostics_busy();
         let can_add = verified && folder.is_some() && self.can_start_pak_fix_download();
         let mut selected = None;
         // The parent Diagnostics scroll area owns scrolling. Do not create a
@@ -1206,81 +1242,59 @@ impl App {
                 let local = review.available.local.contains_key(&rule.blob.oid);
                 let (kind, action) = inline_fix_labels(item, local);
                 ui.push_id(("inline-pak-fix", index), |ui| {
-                    mod_list_style::row_frame(ui, index, false, None, false, false)
-                        .corner_radius(4_u8)
-                        .inner_margin(egui::Margin::symmetric(6, 3))
+                    mod_list_style::row_frame(ui, index, false, None, true, false)
+                        .corner_radius(3_u8)
+                        .inner_margin(egui::Margin::symmetric(4, 0))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
-                            // Use the ordinary wrapping layout at narrow widths
-                            // so actions and names remain reachable.
+                            widget_style::diagnostic_row_spacing(ui);
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            // Hover painting must never change allocated row geometry.
+                            let widgets = &mut ui.visuals_mut().widgets;
+                            widgets.inactive.expansion = 0.0;
+                            widgets.hovered.expansion = 0.0;
+                            widgets.active.expansion = 0.0;
+                            widgets.open.expansion = 0.0;
                             if ui.available_width() >= 420.0 {
                                 inline_fix_header(
                                     ui,
                                     |ui| {
-                                        if ui
-                                            .add_enabled(can_add, mint_text_button(action))
-                                            .clicked()
-                                        {
+                                        if inline_fix_action(ui, can_add, action) {
                                             selected = Some(index);
                                         }
                                         if ui
                                             .add_enabled_ui(verified, |ui| {
-                                                icon_buttons::copy_url_button(ui, None).clicked()
+                                                icon_buttons::compact_copy_url_button(ui).clicked()
                                             })
                                             .inner
                                         {
                                             ui.ctx().copy_text(rule.replacement.clone());
                                         }
+                                        inline_fix_status(ui, kind, local);
                                     },
-                                    |ui| {
-                                        inline_fix_heading(ui, item, kind, true);
-                                    },
+                                    |ui| inline_fix_heading(ui, item, true),
                                 );
                             } else {
+                                // Keep names and controls reachable at narrow window sizes.
                                 ui.horizontal_wrapped(|ui| {
-                                    inline_fix_heading(ui, item, kind, false);
+                                    inline_fix_heading(ui, item, false);
+                                    inline_fix_status(ui, kind, local);
                                     if ui
                                         .add_enabled_ui(verified, |ui| {
-                                            icon_buttons::copy_url_button(ui, None).clicked()
+                                            icon_buttons::compact_copy_url_button(ui).clicked()
                                         })
                                         .inner
                                     {
                                         ui.ctx().copy_text(rule.replacement.clone());
                                     }
-                                    if ui.add_enabled(can_add, mint_text_button(action)).clicked() {
+                                    if inline_fix_action(ui, can_add, action) {
                                         selected = Some(index);
                                     }
                                 });
                             }
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&rule.description).small().weak(),
-                                )
-                                .wrap(),
-                            );
                         });
                 });
             }
-        }
-        let mut recheck = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.hyperlink_to(
-                "Elytras / drg-pakfixes",
-                "https://github.com/Elytras/drg-pakfixes",
-            );
-            if ui
-                .add_enabled(can_recheck, mint_text_button("Recheck files"))
-                .clicked()
-            {
-                recheck = true;
-            }
-        });
-        // Allow retry even when there has never been a successful review.
-        if recheck && selected.is_none() {
-            self.reset_pak_fix_review(ui);
-            set_pak_fix_status(ui.ctx(), Some((profile_id.clone(), ReviewStatus::Checking)));
-            return;
         }
         let Some(VerifiedReview { scan, available }) = review else {
             return;
@@ -1429,21 +1443,22 @@ mod tests {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for _ in 0..2 {
                             let top = ui.next_widget_position().y;
-                            let height = ui.spacing().interact_size.y.max(20.0);
+                            let height = widget_style::diagnostic_row_height(ui);
                             inline_fix_header(
                                 ui,
                                 |ui| {
-                                    ui.add(mint_text_button("Add fix PAK"));
+                                    inline_fix_action(ui, true, "Add fix PAK");
                                     ui.add_enabled_ui(true, |ui| {
                                         icon_buttons::copy_url_button(ui, None);
                                     });
+                                    inline_fix_status(ui, "Add-on patch", false);
                                     assert!(
                                         ui.min_rect().height() <= height + 4.0,
                                         "Action widgets exceed header height"
                                     );
                                 },
                                 |ui| {
-                                    inline_fix_heading(ui, &item, "Add-on patch", true);
+                                    inline_fix_heading(ui, &item, true);
                                     assert!(
                                         ui.min_rect().height() <= height + 4.0,
                                         "Heading widgets exceed header height"

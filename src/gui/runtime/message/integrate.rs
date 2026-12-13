@@ -20,6 +20,89 @@ use std::{
 use tokio::sync::mpsc::{self, Sender};
 use tracing::{error, warn};
 
+// mintfixed-full-install-error-logging-v1
+// Keep the full error tree separate from the deliberately compact GUI status.
+// This is evaluated only on a failed job, never in the render loop.
+fn integration_failure_log_details(
+    error: &IntegrationError,
+    entries: &[crate::state::InstallEntry],
+    store: &ModStore,
+) -> String {
+    use std::fmt::Write as _;
+
+    fn append(
+        out: &mut String,
+        error: &IntegrationError,
+        entries: &[crate::state::InstallEntry],
+        store: &ModStore,
+        depth: usize,
+    ) {
+        let indent = "  ".repeat(depth);
+        let _ = writeln!(out, "{indent}{error}");
+        match error {
+            IntegrationError::ArchiveErrors { errors }
+            | IntegrationError::DownloadErrors { errors } => {
+                for (index, child) in errors.iter().enumerate() {
+                    let _ = writeln!(out, "{indent}Failure {}:", index + 1);
+                    append(out, child, entries, store, depth + 1);
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some(info) = error.mod_info() {
+            let _ = writeln!(out, "{indent}Mod: {}", info.name);
+            let _ = writeln!(out, "{indent}Source: {}", info.spec.url);
+            let _ = writeln!(out, "{indent}Resolved: {}", info.resolution.url.0);
+            let resolved_file = if info.provider == "modio" {
+                crate::providers::modio::pinned_file(&info.resolution.url.0)
+            } else {
+                None
+            };
+            if let Some((id, file)) = resolved_file {
+                let _ = writeln!(out, "{indent}mod.io mod ID: {id}; file ID: {file}");
+            }
+            for entry in entries.iter().filter(|entry| {
+                if let Some(pair) = resolved_file {
+                    store.cached_modio_file(&entry.spec) == Some(pair) || entry.spec == info.spec
+                } else {
+                    entry.spec == info.spec || entry.spec.url == info.resolution.url.0
+                }
+            }) {
+                let _ = writeln!(
+                    out,
+                    "{indent}Selected entry: {} — {}",
+                    entry.location, entry.spec.url
+                );
+            }
+        } else if let Some(id) = error.opt_mod_id() {
+            let _ = writeln!(out, "{indent}mod.io mod ID: {id}");
+            for entry in entries.iter().filter(|entry| {
+                entry.spec.dependency_identity().and_then(|(_, id)| id) == Some(id)
+                    || store
+                        .cached_modio_file(&entry.spec)
+                        .is_some_and(|(mod_id, _)| mod_id == id)
+            }) {
+                let _ = writeln!(
+                    out,
+                    "{indent}Matching selected entry: {} — {}",
+                    entry.location, entry.spec.url
+                );
+            }
+        }
+        // Display the underlying source chain, not Debug dumps of provider state.
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            let _ = writeln!(out, "{indent}Caused by: {cause}");
+            source = cause.source();
+        }
+    }
+
+    let mut details = String::new();
+    append(&mut details, error, entries, store, 0);
+    details
+}
+
 type IntegrationResult = (
     crate::installation::report::InstallReport,
     Option<Record>,
@@ -54,9 +137,9 @@ impl Integrate {
                 let archive_evidence = Arc::new(std::sync::Mutex::new(Vec::new()));
                 let mut recovered_downloads = Vec::new();
                 let res = integrate_async(
-                    store,
+                    Arc::clone(&store),
                     ctx.clone(),
-                    entries,
+                    entries.clone(),
                     fsd_pak,
                     config,
                     rid,
@@ -67,6 +150,10 @@ impl Integrate {
                     &mut recovered_downloads,
                 )
                 .await;
+                if let Err(error) = &res {
+                    let details = integration_failure_log_details(error, &entries, &store);
+                    error!("Installation failed:\n{details}");
+                }
                 let archive_evidence = std::mem::take(
                     &mut *archive_evidence
                         .lock()
@@ -121,15 +208,36 @@ impl Integrate {
                     app.status_state.last_action =
                         Some(LastAction::failure("no provider".to_string()));
                 }
+                // mintfixed-enabled-version-errors-v1
+                Err(IntegrationError::VersionConflicts { count, msg }) => {
+                    // Resolution can change cached Latest identities. Rebuild the
+                    // active profile's conflict index before displaying Diagnostics.
+                    app.profile_issues.clear();
+                    let mut action = LastAction::failure(format!(
+                        "Installation blocked: {count} version {}. See Diagnostics.",
+                        if count == 1 { "conflict" } else { "conflicts" },
+                    ));
+                    action.details = Some(msg);
+                    action.version_conflict_revision = Some((
+                        app.state.mod_data.revision(),
+                        app.state.store.metadata_revision(),
+                    ));
+                    app.status_state.last_action = Some(action);
+                }
                 Err(e) => {
-                    error!("{}", e);
                     let expired_token = match &e {
                         IntegrationError::ProviderError { source } => {
                             app.report_expired_modio_token(source)
                         }
                         _ => false,
                     };
-                    if !expired_token {
+                    // mintfixed-modio-not-found-diagnostics-v1
+                    if !expired_token
+                        && let IntegrationError::ProviderError { source } = &e
+                        && let Some(action) = app.modio_not_found_action(source)
+                    {
+                        app.status_state.last_action = Some(action);
+                    } else if !expired_token {
                         if let IntegrationError::ProviderError { source } = &e {
                             app.status_state
                                 .record_problematic_mod(source.opt_mod_id(), e.to_string());
@@ -532,6 +640,65 @@ mod download_collection_tests {
             modio_tags: None,
             modio_id: None,
         }
+    }
+
+    #[test]
+    fn full_install_error_logging_retains_all_children_and_selected_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModStore::new(dir.path(), &HashMap::new()).unwrap();
+        let infos = [info("first"), info("second")];
+        let entries = [
+            crate::state::InstallEntry {
+                spec: infos[0].spec.clone(),
+                location: "profile test, standalone row 1".into(),
+            },
+            crate::state::InstallEntry {
+                spec: infos[1].spec.clone(),
+                location: "profile test, group Utilities, mod 2".into(),
+            },
+        ];
+        let error = IntegrationError::ArchiveErrors {
+            errors: vec![
+                IntegrationError::CtxtGenericError {
+                    source: Box::new(std::io::Error::other("first archive detail")),
+                    mod_info: Box::new(infos[0].clone()),
+                },
+                IntegrationError::DownloadErrors {
+                    errors: vec![IntegrationError::CtxtDownloadError {
+                        source: Box::new(ProviderError::ProviderNotFound {
+                            url: infos[1].spec.url.clone(),
+                        }),
+                        mod_info: Box::new(infos[1].clone()),
+                    }],
+                },
+            ],
+        };
+        let details = integration_failure_log_details(&error, &entries, &store);
+        for expected in [
+            "first archive detail",
+            "first.zip",
+            "second.zip",
+            "profile test, standalone row 1",
+            "profile test, group Utilities, mod 2",
+            "Failure 1:",
+            "Failure 2:",
+            "Caused by:",
+        ] {
+            assert!(details.contains(expected), "missing {expected}: {details}");
+        }
+    }
+
+    #[test]
+    fn full_install_error_logging_preserves_version_conflict_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModStore::new(dir.path(), &HashMap::new()).unwrap();
+        let error = IntegrationError::VersionConflicts {
+            count: 1,
+            msg: "Preset Framework: file 123 in standalone; file 456 in Utilities".into(),
+        };
+        let details = integration_failure_log_details(&error, &[], &store);
+        assert!(details.contains("file 123 in standalone"));
+        assert!(details.contains("file 456 in Utilities"));
     }
 
     #[test]

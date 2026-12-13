@@ -71,6 +71,16 @@ fn unknown_versions_are_pending_not_guessed_from_similar_names() {
     assert!(issues.versions.is_empty());
     assert!(issues.duplicates.is_empty());
     assert_eq!(issues.pending.len(), 2);
+    // mintfixed-modio-not-found-diagnostics-v1
+    // A confirmed missing mod is no longer waiting for metadata. Other unknown
+    // entries must remain pending, and no fabricated identity is introduced.
+    store.mark_modio_unavailable(&spec("https://mod.io/g/drg/m/example"));
+    let issues = ProfileIssues::collect(&data, "p", &store);
+    assert_eq!(issues.pending.len(), 1);
+    assert!(issues.pending[0].ends_with("/example-2"));
+    assert!(issues.versions.is_empty());
+    store.clear_modio_unavailable(&spec("https://mod.io/g/drg/m/example"));
+    assert_eq!(ProfileIssues::collect(&data, "p", &store).pending.len(), 2);
 }
 #[test]
 fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_remain_distinct() {
@@ -93,7 +103,7 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
     let pin = "https://mod.io/g/drg/m/speedometer#123/10";
     // An old or renamed URL slug must not override the real cached title.
     // The fixture deliberately has no cached dependency metadata.
-    let issues_data = Data {
+    let mut issues_data = Data {
         bitfix_scripts: Vec::new(),
         active_profile: "p".into(),
         profiles: BTreeMap::from([(
@@ -111,6 +121,30 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
     let issues = ProfileIssues::collect(&issues_data, "p", &store);
     assert_eq!(issues.versions.len(), 1);
     assert!(issues.versions[0].starts_with("Speedometer (mod.io ID 123) has multiple versions:"));
+    // mintfixed-enabled-version-errors-v1
+    assert_eq!(issues.version_conflicts.len(), 1);
+    {
+        let ModOrGroup::Individual(member) =
+            &mut issues_data.profiles.get_mut("p").unwrap().mods[1]
+        else {
+            panic!()
+        };
+        member.enabled = false;
+    }
+    let issues = ProfileIssues::collect(&issues_data, "p", &store);
+    assert!(issues.versions.is_empty());
+    assert!(issues.version_conflicts.is_empty());
+    {
+        let ModOrGroup::Individual(member) =
+            &mut issues_data.profiles.get_mut("p").unwrap().mods[1]
+        else {
+            panic!()
+        };
+        member.enabled = true;
+    }
+    let issues = ProfileIssues::collect(&issues_data, "p", &store);
+    assert_eq!(issues.version_conflicts.len(), 1);
+    assert!(issues.version_conflicts[0].blocks_installation());
     let mut existing = member(latest);
     existing.enabled = false;
     let mut profile = ModProfile_v0_1_0 {
@@ -219,4 +253,91 @@ fn readding_moves_to_top_removes_old_copies_and_preserves_other_versions_and_gro
     assert!(matches!(&profile.mods[3], ModOrGroup::Individual(mc) if mc.spec.url == different));
     assert!(promote_standalone(&mut profile, &spec(alias), &store));
     assert_eq!(profile.mods.len(), 4);
+}
+
+// mintfixed-keep-newest-version-v1
+#[test]
+fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
+    use crate::state::{MemberOverrides, ModGroup};
+    let old = "https://mod.io/g/drg/m/example#123/99";
+    let new = "https://mod.io/g/drg/m/example#123/10";
+    let other = "https://mod.io/g/drg/m/other#456/99";
+    let mut data = Data {
+        bitfix_scripts: Vec::new(),
+        active_profile: "p".into(),
+        groups: BTreeMap::from([(
+            "Shared".into(),
+            ModGroup {
+                id: crate::state::new_id(),
+                description: None,
+                tint_color: None,
+                mods: vec![member(old), member(other)],
+            },
+        )]),
+        profiles: BTreeMap::from([
+            (
+                "p".into(),
+                ModProfile_v0_1_0 {
+                    id: crate::state::new_id(),
+                    mods: vec![
+                        ModOrGroup::Individual(member(old)),
+                        ModOrGroup::Individual(member(new)),
+                        ModOrGroup::Group {
+                            id: crate::state::new_id(),
+                            group_name: "Shared".into(),
+                            enabled: true,
+                            member_overrides: MemberOverrides::default(),
+                        },
+                    ],
+                },
+            ),
+            (
+                "q".into(),
+                ModProfile_v0_1_0 {
+                    id: crate::state::new_id(),
+                    mods: vec![ModOrGroup::Group {
+                        id: crate::state::new_id(),
+                        group_name: "Shared".into(),
+                        enabled: true,
+                        member_overrides: MemberOverrides::default(),
+                    }],
+                },
+            ),
+        ]),
+    };
+    let conflict = VersionConflict {
+        mod_id: 123,
+        name: "Example".into(),
+        files: BTreeMap::from([(99, vec![]), (10, vec![])]),
+        enabled_versions: 2,
+    };
+    let lookup = |spec: &ModSpecification| crate::providers::modio::pinned_file(&spec.url);
+    assert_eq!(
+        disable_older_version_entries(&mut data, "p", &conflict, 42, lookup),
+        0
+    );
+    assert_eq!(
+        disable_older_version_entries(&mut data, "p", &conflict, 10, lookup),
+        2
+    );
+    assert_eq!(
+        enabled_members(&data, "p")
+            .iter()
+            .map(|member| member.spec.url.as_str())
+            .collect::<Vec<_>>(),
+        [new, other]
+    );
+    assert_eq!(
+        enabled_members(&data, "q")
+            .iter()
+            .map(|member| member.spec.url.as_str())
+            .collect::<Vec<_>>(),
+        [old, other]
+    );
+    assert!(data.groups["Shared"].mods[0].enabled);
+    assert_eq!(data.profiles["p"].mods.len(), 3);
+    assert_eq!(
+        disable_older_version_entries(&mut data, "p", &conflict, 10, lookup),
+        0
+    );
 }
