@@ -347,27 +347,28 @@ impl ProfileIssues {
                     index + 1,
                     if enabled { "" } else { " (disabled)" }
                 );
-                if let Artifact::Modio(id, file) = &artifact {
-                    if enabled && mint_lib::mod_replacements::removal_for(spec).is_none() {
-                        names.entry(*id).or_insert_with(|| {
-                            store
-                                .cached_modio_name(*id)
-                                .or_else(|| {
-                                    spec.url
-                                        .strip_prefix("https://mod.io/g/drg/m/")
-                                        .and_then(|path| path.split(['#', '/']).next())
-                                        .filter(|slug| !slug.is_empty())
-                                        .map(|slug| slug.replace('-', " "))
-                                })
-                                .unwrap_or_else(|| "Unknown mod".to_owned())
-                        });
-                        versions
-                            .entry(*id)
-                            .or_default()
-                            .entry(*file)
-                            .or_default()
-                            .push(location);
-                    }
+                if let Artifact::Modio(id, file) = &artifact
+                    && enabled
+                    && mint_lib::mod_replacements::removal_for(spec).is_none()
+                {
+                    names.entry(*id).or_insert_with(|| {
+                        store
+                            .cached_modio_name(*id)
+                            .or_else(|| {
+                                spec.url
+                                    .strip_prefix("https://mod.io/g/drg/m/")
+                                    .and_then(|path| path.split(['#', '/']).next())
+                                    .filter(|slug| !slug.is_empty())
+                                    .map(|slug| slug.replace('-', " "))
+                            })
+                            .unwrap_or_else(|| "Unknown mod".to_owned())
+                    });
+                    versions
+                        .entry(*id)
+                        .or_default()
+                        .entry(*file)
+                        .or_default()
+                        .push(location);
                 }
                 if enabled
                     && mint_lib::mod_replacements::removal_for(spec).is_none()
