@@ -8,11 +8,6 @@ use super::{
 };
 use crate::providers::ModProvider;
 
-/// Look up the display name directly from cached mod.io metadata.
-/// Unlike `get_mod_info`, this does not require dependency metadata.
-// mintfixed-readable-version-tooltip-v1
-/// Exact file's human-readable version, without IDs or network requests.
-// mintfixed-keep-newest-version-v1
 // File IDs and version labels are not chronological ordering keys.
 fn newest_version_by_date(files: impl IntoIterator<Item = (u32, Option<u64>)>) -> Option<u32> {
     let mut newest: Option<(u32, u64)> = None;
@@ -76,6 +71,7 @@ fn keep_newest_version_uses_upload_dates_and_rejects_ambiguity() {
     );
 }
 
+/// Exact file's human-readable version, without IDs or network requests.
 pub(crate) fn cached_version_label(id: u32, file: u32, cache: &ProviderCache) -> Option<String> {
     let cache = cache.read().unwrap();
     cache
@@ -92,6 +88,7 @@ pub(crate) fn cached_version_label(id: u32, file: u32, cache: &ProviderCache) ->
         .map(str::to_owned)
 }
 
+/// Look up the display name without requiring cached dependencies.
 pub(crate) fn cached_name(id: u32, cache: &ProviderCache) -> Option<String> {
     let cache = cache.read().unwrap();
     cache
@@ -132,10 +129,10 @@ pub struct ModioCache {
     pub(super) last_update_time: Option<SystemTime>,
     #[serde(default, deserialize_with = "deserialize_unavailable")]
     pub(super) unavailable_names: HashMap<String, Unavailable>,
-    // mintfixed-keep-cached-version-v1
+
     // Acknowledgements belong to an exact pinned mod/file pair, not a slug or Latest.
-    #[serde(default)]
-    pub(in crate::providers) kept_versions: HashSet<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub(in crate::providers) kept_versions: std::collections::BTreeSet<(u32, u32)>,
 }
 
 /// A mod.io mod that answered as gone: how many times in a row, and when it
@@ -202,7 +199,7 @@ impl Default for ModioCache {
             mods: Default::default(),
             last_update_time: Some(SystemTime::now()),
             unavailable_names: HashMap::new(),
-            kept_versions: HashSet::new(),
+            kept_versions: Default::default(),
         }
     }
 }
@@ -258,6 +255,30 @@ pub(crate) fn is_unavailable(cache: &ProviderCache, url: &str) -> bool {
         .unwrap()
         .get::<ModioCache>(MODIO_PROVIDER_ID)
         .is_some_and(|c| c.unavailable_names.contains_key(parsed.name_id))
+}
+
+/// Whether cached metadata is sufficient to construct ModInfo, without
+/// allocating its names, versions, tags or dependencies.
+pub(crate) fn has_cached_metadata(url: &str, cache: &ProviderCache) -> bool {
+    let Ok(parsed) = parse_url(url) else {
+        return false;
+    };
+    let cache = cache.read().unwrap();
+    let Some(state) = cache.get::<ModioCache>(MODIO_PROVIDER_ID) else {
+        return false;
+    };
+    let Some(id) = parsed
+        .mod_id
+        .or_else(|| state.mod_id_map.get(parsed.name_id).copied())
+    else {
+        return false;
+    };
+    state.mods.get(&id).is_some_and(|info| {
+        (parsed.modfile_id.is_some() || info.latest_modfile.is_some())
+            && state.dependencies.get(&id).is_some_and(|deps| {
+                deps.iter().all(|dep| state.mods.contains_key(dep))
+            })
+    })
 }
 
 pub(crate) fn cache_counts(cache: &ProviderCache) -> (usize, usize) {
@@ -560,4 +581,17 @@ mod keep_cached_version_tests {
             serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
         assert!(legacy.kept_versions.is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn empty_kept_versions_preserve_legacy_cache_format() {
+    let mut cache = ModioCache::default();
+    assert!(serde_json::to_value(&cache).unwrap().get("kept_versions").is_none());
+    cache.kept_versions.insert((2, 10));
+    cache.kept_versions.insert((1, 20));
+    assert_eq!(
+        serde_json::to_value(&cache).unwrap()["kept_versions"],
+        serde_json::json!([[1, 20], [2, 10]])
+    );
 }

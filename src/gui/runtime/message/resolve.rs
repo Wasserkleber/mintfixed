@@ -442,7 +442,6 @@ impl ResolveMods {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    // mintfixed-modio-not-found-diagnostics-v1
                     if let Some(action) = app.modio_not_found_action(&e) {
                         app.status_state.last_action = Some(action);
                     } else if !app.report_expired_modio_token(&e) {

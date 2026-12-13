@@ -1,4 +1,3 @@
-// mintfixed-uniform-diagnostics-rows-v1
 //! Profile-scoped recommendations for direct additions and imported groups/profiles.
 use super::pak_fix_identity::{
     FixVersion, Identities, IdentityKey, PakFixScan, Revision, git_blob, scan as scan_identities,
@@ -156,7 +155,6 @@ fn inline_fix_header(
     add_heading(&mut heading);
 }
 
-// mintfixed-compact-pak-fix-rows-v1
 fn inline_fix_heading(ui: &mut Ui, item: &Recommendation, single_line: bool) {
     let tint = if ui.visuals().dark_mode {
         egui::Color32::from_rgb(140, 172, 205)
@@ -196,7 +194,6 @@ fn inline_fix_status(ui: &mut Ui, kind: &str, local: bool) {
 }
 
 fn inline_fix_action(ui: &mut Ui, enabled: bool, action: &str) -> bool {
-    // mintfixed-match-pak-fix-buttons-v1
     // Inherit the shared Diagnostics row spacing and the ordinary Mintfixed
     // text-button style, just like Show in Mods and Keep cached version.
     ui.add_enabled(enabled, mint_text_button(action).truncate())
@@ -1171,7 +1168,6 @@ impl App {
         }
     }
 
-    // mintfixed-pak-fix-header-actions-v1
     pub(in crate::gui) fn recheck_diagnostics_pak_fixes(&mut self, ui: &Ui, profile_name: &str) {
         if self.diagnostics_busy() {
             return;
@@ -1201,7 +1197,6 @@ impl App {
         // failed upstream refresh. Only the current verified snapshot can apply.
         // Rendering must not probe the filesystem. The download worker
         // canonicalizes and validates this directory before network I/O.
-        // mintfixed-stable-refresh-geometry-v1
         // Only display a status row when there are no recommendation rows.
         // Existing recommendations stay at exactly the same position while
         // their actions are disabled pending verification.

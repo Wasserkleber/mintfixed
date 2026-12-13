@@ -1,7 +1,7 @@
 use crate::gui::*;
+use crate::gui::diagnostics::{DiagnosticFailure, DiagnosticTarget};
 
 impl App {
-    // mintfixed-modio-not-found-diagnostics-v1
     // NoModsForNameId has no numeric ID. Use the actual slug, not an invented
     // ID, and the same effective enabled scope used by installation preflight.
     pub(in crate::gui) fn modio_not_found_action(
@@ -20,7 +20,9 @@ impl App {
         let locations = unavailable_mods::install_blockers(
             data,
             &data.active_profile,
-            |candidate| modio_not_found_matches(candidate, name_id),
+            |candidate| {
+                self.eligible_install_spec(candidate) && modio_not_found_matches(candidate, name_id)
+            },
             |candidate| {
                 store
                     .get_mod_info(candidate)
@@ -29,7 +31,11 @@ impl App {
             },
         );
         let has_location = !locations.is_empty();
-        if has_location {
+        let saved_reference = has_location
+            || crate::mod_identity::all_specs(data)
+                .iter()
+                .any(|candidate| modio_not_found_matches(candidate, name_id));
+        if saved_reference {
             // A confirmed empty lookup is already classified as unavailable by
             // the provider. Persist that state so the existing retry, badge and
             // cached-download logic can handle it even without numeric metadata.
@@ -43,6 +49,8 @@ impl App {
                 }
             }
             self.profile_issues.clear();
+        }
+        if has_location {
             // The original provider error is already logged by the operation.
             // Add the affected saved locations that could not be inferred from
             // a numeric mod ID in that error.
@@ -57,8 +65,11 @@ impl App {
             format!("Mod not found on mod.io: {name_id}.")
         });
         action.profile_id = self.active_profile_id();
-        action.open_mod_diagnostics = has_location;
-        action.open_unavailable_diagnostics = has_location;
+        if has_location {
+            action.diagnostic_target = Some(DiagnosticTarget::Unavailable);
+            action.diagnostic_failure =
+                Some(DiagnosticFailure::Unavailable(preflight_specs(&locations)));
+        }
         let mut details = format!("{error}\n\nSource: {}", spec.url);
         if has_location {
             details.push_str("\n\n");
@@ -88,16 +99,11 @@ impl App {
         if !self.preflight_bitfix_sources() {
             return false;
         }
-        // mintfixed-aggregate-preflight-errors-v1
         let data = &self.state.mod_data;
         let store = &self.state.store;
         // Match the install selection: disabled members/groups are excluded by
         // install_blockers, and disabled optional subsystems are not installed.
-        let eligible = |spec: &ModSpecification| {
-            (self.state.config.native_mods_enabled || !crate::native_mods::is_native_spec(spec))
-                && (self.state.config.bitfix_enabled || !crate::bitfix::is_patch_spec(spec))
-                && mint_lib::mod_replacements::removal_for(spec).is_none()
-        };
+        let eligible = |spec: &ModSpecification| self.eligible_install_spec(spec);
         let missing_files = unavailable_mods::install_blockers(
             data,
             &data.active_profile,
@@ -208,13 +214,17 @@ impl App {
                 });
             details.push_str(&format!("\n\nCache update result:\n{previous}"));
         }
-        // mintfixed-full-install-error-logging-v1
         tracing::error!(profile = %data.active_profile, after_cache_update, "Installation preflight failed:\n{details}");
         let mut action = LastAction::failure(format!("{summary}. See Diagnostics."));
         action.profile_id = self.active_profile_id();
-        action.open_mod_diagnostics = true;
-        action.open_unavailable_diagnostics =
-            missing_specs.is_empty() && recorded_specs.is_empty() && !unavailable_specs.is_empty();
+        action.diagnostic_target = preflight_target(
+            !missing_specs.is_empty() || !recorded_specs.is_empty(),
+            !unavailable_specs.is_empty(),
+        );
+        action.diagnostic_failure = Some(DiagnosticFailure::Preflight {
+            missing: missing_specs,
+            unavailable: unavailable_specs,
+        });
         action.details = Some(details);
         action.unavailable_locations = locations;
         self.status_state.last_action = Some(action);
@@ -235,6 +245,15 @@ fn preflight_specs(
         .iter()
         .map(|location| location.spec.clone())
         .collect()
+}
+
+fn preflight_target(mod_errors: bool, unavailable: bool) -> Option<DiagnosticTarget> {
+    match (mod_errors, unavailable) {
+        (true, true) => Some(DiagnosticTarget::ModErrorsAndUnavailable),
+        (true, false) => Some(DiagnosticTarget::ModErrors),
+        (false, true) => Some(DiagnosticTarget::Unavailable),
+        (false, false) => None,
+    }
 }
 
 fn preflight_issue_summary(missing: usize, uncached: usize, recorded: usize) -> Option<String> {
@@ -314,4 +333,16 @@ mod modio_not_found_diagnostics_tests {
             "example"
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn preflight_routes_all_blocking_sections() {
+    assert_eq!(
+        preflight_target(true, true),
+        Some(DiagnosticTarget::ModErrorsAndUnavailable)
+    );
+    assert_eq!(preflight_target(true, false), Some(DiagnosticTarget::ModErrors));
+    assert_eq!(preflight_target(false, true), Some(DiagnosticTarget::Unavailable));
+    assert_eq!(preflight_target(false, false), None);
 }

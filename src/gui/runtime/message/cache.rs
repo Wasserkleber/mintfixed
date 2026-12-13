@@ -1,7 +1,9 @@
 use super::{Message, MessageHandle};
 use crate::gui::app::state::ProblematicModKey;
+use crate::gui::diagnostics::{DiagnosticFailure, DiagnosticTarget};
 use crate::gui::{App, LastAction, WindowProviderParameters, request_counter::RequestID};
-use crate::providers::ProviderError;
+use crate::providers::{ModSpecification, ModStore, ProviderError};
+use std::collections::BTreeSet;
 use tracing::{error, info, warn};
 
 #[derive(Debug)]
@@ -31,14 +33,10 @@ impl UpdateCache {
                 retry_metadata.push((id, spec));
             }
         }
-        let mut in_active_profile = Vec::new();
-        let data = &app.state.mod_data;
-        data.for_each_mod(&data.active_profile, |mc| {
-            in_active_profile.push(mc.spec.clone())
-        });
+        let active_specs = app.active_install_specs();
         let update = crate::providers::CacheUpdate {
             strict,
-            referenced: in_active_profile,
+            referenced: active_specs.iter().cloned().collect(),
         };
         let handle = tokio::spawn(async move {
             let mut recovered_metadata = Vec::new();
@@ -46,8 +44,8 @@ impl UpdateCache {
                 store.update_cache(&update).await?;
                 let mut missing = referenced
                     .into_iter()
-                    .filter(|spec| spec.url.starts_with("https://mod.io/g/drg/m/"))
-                    .filter(|spec| store.get_mod_info(spec).is_none())
+                    .filter(|spec| crate::providers::modio::is_valid_modio_url(&spec.url))
+                    .filter(|spec| !store.has_cached_modio_metadata(spec))
                     // An unavailable mod is asked about on the same retry
                     // interval as in update_cache.
                     .filter(|spec| store.modio_retry_due(spec))
@@ -69,7 +67,8 @@ impl UpdateCache {
                         missing.len(),
                         spec.url
                     );
-                    match store.resolve_mod(spec.clone(), false).await {
+                    let recheck = store.is_modio_unavailable(spec);
+                    match store.resolve_mod(spec.clone(), recheck).await {
                         Ok(_) => store.clear_modio_unavailable(spec),
                         Err(error) if crate::providers::modio::is_unavailable_error(&error) => {
                             warn!(
@@ -78,7 +77,10 @@ impl UpdateCache {
                             );
                             store.mark_modio_unavailable(spec);
                         }
-                        Err(error) if strict || error.is_expired_modio_token() => {
+                        Err(error)
+                            if error.is_expired_modio_token()
+                                || (strict && active_specs.contains(spec)) =>
+                        {
                             return Err(error);
                         }
                         // Counted in `remaining` below and reported there.
@@ -99,24 +101,28 @@ impl UpdateCache {
                     if !store.modio_retry_due(&spec) {
                         continue;
                     }
+                    let active = active_specs
+                        .iter()
+                        .any(|candidate| candidate.matches_identity(&spec));
                     match store.resolve_mod(spec.clone(), true).await {
                         Ok(_) => {
                             store.clear_modio_unavailable(&spec);
                             recovered_metadata.push(id);
                         }
                         Err(error) if crate::providers::modio::is_unavailable_error(&error) => {
+                            warn!(
+                                "mod.io mod unavailable during metadata retry: {} ({error})",
+                                spec.url
+                            );
                             store.mark_modio_unavailable(&spec);
                         }
-                        Err(error) if strict || error.is_expired_modio_token() => {
+                        Err(error) if error.is_expired_modio_token() || (strict && active) => {
                             return Err(error);
                         }
                         Err(error) => warn!("could not retry metadata for {} ({error})", spec.url),
                     }
                 }
-                let remaining = missing
-                    .iter()
-                    .filter(|spec| store.get_mod_info(spec).is_none())
-                    .count();
+                let remaining = pending_metadata(&active_specs, &store).len();
                 let (cached, unavailable) = store.modio_cache_counts();
                 store.save_cache_metadata()?;
                 Ok::<(usize, usize, usize), ProviderError>((remaining, cached, unavailable))
@@ -147,11 +153,12 @@ impl UpdateCache {
                 .clear_recovered_metadata(&self.recovered_metadata);
             let unavailable_details = match &self.result {
                 Ok((_, _, unavailable)) if *unavailable > 0 => {
-                    Some(crate::gui::unavailable_mods::entries(
+                    Some(crate::gui::unavailable_mods::install_blockers(
                         &app.state.mod_data,
-                        // mintfixed-keep-cached-version-v1
+                        &app.state.mod_data.active_profile,
                         |spec| {
-                            app.state.store.is_modio_unavailable(spec)
+                            app.eligible_install_spec(spec)
+                                && app.state.store.is_modio_unavailable(spec)
                                 && !(app.state.store.is_kept_modio_version(spec)
                                     && app.state.store.has_cached_modio_download(spec))
                         },
@@ -193,16 +200,22 @@ impl UpdateCache {
                 }
                 Ok((remaining, cached, unavailable)) => {
                     warn!(
-                        "cache updated with {remaining} references missing metadata and {unavailable} unavailable mods"
+                        "cache updated: {cached} cached mods, {remaining} active entries awaiting metadata, {unavailable} unavailable mods"
                     );
-                    // A missing active mod cannot be safely installed after updating.
-                    // The failure status prevents the automatic install from starting.
-                    app.status_state.last_action = Some(LastAction::failure(format!(
-                        "Cache updated: {cached} cached mod.io mods, {unavailable} unavailable; {remaining} entries lack metadata"
-                    )));
+                    let pending = pending_metadata(&app.active_install_specs(), &app.state.store);
+                    let mut action = LastAction::failure(format!(
+                        "Cache updated: {remaining} enabled entries awaiting metadata. See Diagnostics."
+                    ));
+                    action.profile_id = app.active_profile_id();
+                    action.diagnostic_target = Some(if unavailable > 0 {
+                        DiagnosticTarget::MetadataAndUnavailable
+                    } else {
+                        DiagnosticTarget::Metadata
+                    });
+                    action.diagnostic_failure = Some(DiagnosticFailure::Metadata(pending));
+                    app.status_state.last_action = Some(action);
                 }
                 Err(ProviderError::NoProvider { url, factory }) => {
-                    // mintfixed-full-install-error-logging-v1
                     error!("Cache update failed: no configured provider for {url}");
                     app.window_provider_parameters =
                         Some(WindowProviderParameters::new(factory, &app.state));
@@ -211,19 +224,35 @@ impl UpdateCache {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    // mintfixed-modio-not-found-diagnostics-v1
                     if let Some(action) = app.modio_not_found_action(&e) {
                         app.status_state.last_action = Some(action);
                     } else if !app.report_expired_modio_token(&e) {
-                        app.status_state
-                            .record_problematic_mod(e.opt_mod_id(), e.to_string());
-                        app.status_state.last_action = Some(LastAction::failure(e.to_string()));
+                        let id = e.opt_mod_id();
+                        app.status_state.record_problematic_mod(id, e.to_string());
+                        let mut action = LastAction::failure(e.to_string());
+                        if let Some(id) = id {
+                            let key = ProblematicModKey::Modio(id);
+                            if app.active_install_specs().iter().any(|spec| {
+                                key.matches(spec, app.state.store.get_mod_info(spec).as_ref())
+                            }) {
+                                action.diagnostic_target = Some(DiagnosticTarget::ModErrors);
+                                action.diagnostic_failure =
+                                    Some(DiagnosticFailure::ModErrors(vec![key]));
+                                action.profile_id = app.active_profile_id();
+                            }
+                        }
+                        app.status_state.last_action = Some(action);
                     }
                 }
             }
             for location in unavailable_details.iter().flatten() {
                 warn!(
-                    "mod.io no longer lists a mod a profile uses; integrating its cached files: {}",
+                    "Unavailable mod.io entry ({}): {}",
+                    if app.state.store.has_cached_modio_download(&location.spec) {
+                        "cached download available"
+                    } else {
+                        "no cached download"
+                    },
                     location.label.replace('\n', " ")
                 );
             }
@@ -246,4 +275,34 @@ impl UpdateCache {
             app.install_state.update_rid = None;
         }
     }
+}
+
+fn pending_metadata(
+    active: &BTreeSet<ModSpecification>,
+    store: &ModStore,
+) -> BTreeSet<ModSpecification> {
+    active
+        .iter()
+        .filter(|spec| store.awaiting_modio_metadata(spec))
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn metadata_recovery_counts_unique_active_sources_not_confirmed_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ModStore::new(dir.path(), &std::collections::HashMap::new()).unwrap();
+    let missing = ModSpecification::new("https://mod.io/g/drg/m/example#12/4".into());
+    let gone = ModSpecification::new("https://mod.io/g/drg/m/gone".into());
+    let local = ModSpecification::new("C:/mods/example.pak".into());
+    store.mark_modio_unavailable(&gone);
+    let active = BTreeSet::from([missing.clone(), gone.clone(), local]);
+    assert_eq!(
+        pending_metadata(&active, &store),
+        BTreeSet::from([missing])
+    );
+    store.clear_modio_unavailable(&gone);
+    assert_eq!(pending_metadata(&active, &store).len(), 2);
+    assert!(pending_metadata(&BTreeSet::new(), &store).is_empty());
 }

@@ -19,6 +19,16 @@ impl ModStore {
         crate::providers::modio::clear_unavailable(&self.cache, &spec.url);
     }
 
+    pub(crate) fn has_cached_modio_metadata(&self, spec: &ModSpecification) -> bool {
+        crate::providers::modio::has_cached_metadata(&spec.url, &self.cache)
+    }
+
+    pub(crate) fn awaiting_modio_metadata(&self, spec: &ModSpecification) -> bool {
+        crate::providers::modio::is_valid_modio_url(&spec.url)
+            && !self.is_modio_unavailable(spec)
+            && !self.has_cached_modio_metadata(spec)
+    }
+
     pub fn modio_cache_counts(&self) -> (usize, usize) {
         crate::providers::modio::cache_counts(&self.cache)
     }
@@ -27,8 +37,6 @@ impl ModStore {
         crate::providers::modio::cached_file(&spec.url, &self.cache)
     }
 
-    // mintfixed-readable-version-tooltip-v1
-    // mintfixed-keep-newest-version-v1
     pub(crate) fn cached_newest_modio_version(
         &self,
         id: u32,
@@ -53,7 +61,6 @@ impl ModStore {
     }
 }
 
-// mintfixed-keep-cached-version-v1
 impl ModStore {
     /// Acknowledgement is deliberately separate from actual upstream availability.
     /// This does no filesystem I/O; callers must also verify the cached download.

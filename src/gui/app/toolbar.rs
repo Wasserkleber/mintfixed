@@ -247,7 +247,6 @@ impl App {
         }
     }
 
-    // mintfixed-shared-update-cache-v1
     pub(in crate::gui) fn frame_update_cache_button(
         &mut self,
         ui: &mut Ui,
@@ -354,14 +353,7 @@ impl App {
     }
 
     pub(in crate::gui) fn frame_toolbar_status(&mut self, ui: &mut Ui, show_pak_status: bool) {
-        // Clear obsolete actual install failures before selecting a status.
-        clear_stale_version_conflict_action(
-            &mut self.status_state.last_action,
-            (
-                self.state.mod_data.revision(),
-                self.state.store.metadata_revision(),
-            ),
-        );
+        self.refresh_diagnostic_failure(ui.ctx());
         // Render fixed action buttons first (right-to-left), then confine
         // status text to the actual remainder of the toolbar row.
         let status_width = ui.available_width().max(0.0);
@@ -456,29 +448,8 @@ impl App {
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                             let summary = format!("({}): {}", last_action.timeago(), message);
                             if status_message(ui, &summary) {
-                                if last_action.version_conflict_revision.is_some() {
-                                    self.open_version_warning_diagnostics(ui.ctx());
-                                    return;
-                                }
-                                // mintfixed-modio-not-found-diagnostics-v1
-                                if last_action.open_unavailable_diagnostics {
-                                    self.status_state.status_details = None;
-                                    self.status_state.status_locations.clear();
-                                    self.status_state.live_unavailable_details = false;
-                                    self.open_mod_error_diagnostics(
-                                        ui.ctx(),
-                                        crate::gui::diagnostics::BadgeDiagnostic::Unavailable,
-                                    );
-                                    return;
-                                }
-                                if last_action.open_mod_diagnostics {
-                                    self.status_state.status_details = None;
-                                    self.status_state.status_locations.clear();
-                                    self.status_state.live_unavailable_details = false;
-                                    self.open_mod_error_diagnostics(
-                                        ui.ctx(),
-                                        crate::gui::diagnostics::BadgeDiagnostic::ModErrors,
-                                    );
+                                if let Some(target) = last_action.diagnostic_target {
+                                    self.open_diagnostic_target(ui.ctx(), target);
                                     return;
                                 }
                                 self.status_state.live_unavailable_details = false;
@@ -660,68 +631,4 @@ mod bottom_toolbar_tests {
     }
 }
 
-// mintfixed-version-errors-on-install-only-v1
 // Version findings are live in Diagnostics, not synthetic LastAction errors.
-// A real install failure describes a specific profile/cache revision; discard
-// it once that snapshot changes, without creating a new toolbar error.
-fn clear_stale_version_conflict_action(
-    last_action: &mut Option<LastAction>,
-    revision: (u64, (u64, u64)),
-) {
-    if last_action.as_ref().is_some_and(|action| {
-        action
-            .version_conflict_revision
-            .is_some_and(|previous| previous != revision)
-    }) {
-        *last_action = None;
-    }
-}
-
-#[cfg(test)]
-mod version_conflict_toolbar_tests {
-    use super::*;
-
-    #[test]
-    fn version_conflict_toolbar_does_not_create_live_error() {
-        let mut action = None;
-        clear_stale_version_conflict_action(&mut action, (1, (2, 3)));
-        assert!(action.is_none());
-        let mut success = Some(LastAction::success("Installed".into()));
-        clear_stale_version_conflict_action(&mut success, (4, (5, 6)));
-        assert!(matches!(
-            success.unwrap().status,
-            LastActionStatus::Success(_)
-        ));
-    }
-
-    #[test]
-    fn version_conflict_toolbar_preserves_real_failure_until_revision_changes() {
-        let revision = (1, (2, 3));
-        let mut failure = LastAction::failure(
-            "Installation blocked: 1 version conflict. See Diagnostics.".into(),
-        );
-        failure.version_conflict_revision = Some(revision);
-        let mut action = Some(failure);
-        clear_stale_version_conflict_action(&mut action, revision);
-        assert!(matches!(
-            action.as_ref().map(|action| &action.status),
-            Some(LastActionStatus::Failure(_))
-        ));
-        assert_eq!(
-            action.as_ref().unwrap().version_conflict_revision,
-            Some(revision)
-        );
-        clear_stale_version_conflict_action(&mut action, (2, (2, 3)));
-        assert!(action.is_none());
-    }
-
-    #[test]
-    fn version_conflict_toolbar_preserves_other_errors() {
-        let mut action = Some(LastAction::failure("Other installation error".into()));
-        clear_stale_version_conflict_action(&mut action, (1, (2, 3)));
-        assert!(matches!(
-            action.unwrap().status,
-            LastActionStatus::Failure(_)
-        ));
-    }
-}

@@ -480,7 +480,6 @@ fn is_native_component(path: &Path) -> bool {
         && (name.eq_ignore_ascii_case(MANIFEST) || is_safe_name(name))
 }
 
-// mintfixed-verified-unavailable-install-v1
 // Read the actual post-filter integration manifest, not the desired profile fingerprint.
 // A skipped entry can be present in the fingerprint but absent from the archive.
 type InstalledModioFiles = std::collections::BTreeSet<(u32, u32)>;

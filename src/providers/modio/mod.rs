@@ -32,6 +32,7 @@ pub use api::DrgModio;
 #[cfg(test)]
 use api::MockDrgModio;
 pub use cache::ModioCache;
+pub(crate) use cache::has_cached_metadata;
 pub(crate) use cache::{
     cache_counts, clear_unavailable, is_unavailable, mark_unavailable, unavailable_retry_due,
 };

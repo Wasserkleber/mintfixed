@@ -2,6 +2,8 @@
 use crate::gui::*;
 
 mod conflict_lookup;
+mod failure;
+pub(in crate::gui) use failure::{DiagnosticFailure, DiagnosticTarget, install_spec_eligible};
 mod logs;
 mod overview;
 mod page;

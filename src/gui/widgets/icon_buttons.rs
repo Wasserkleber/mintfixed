@@ -10,14 +10,12 @@ pub(in crate::gui) fn delete_button(ui: &mut Ui) -> egui::Response {
     delete_button_sized(ui, 18.0, 14.0)
 }
 
-// mintfixed-mod-error-compact-height-v1
 // The caller sets a text-height interaction row and zero vertical button padding.
 pub(in crate::gui) fn compact_delete_button(ui: &mut Ui) -> egui::Response {
     let height = ui.spacing().interact_size.y;
     with_stable_compact_geometry(ui, |ui| delete_button_sized(ui, height, height.min(14.0)))
 }
 
-// mintfixed-stable-diagnostics-hover-v1
 // Change only paint expansion; preserve the allocated hitbox, colors, and
 // surrounding UI style. No extra layout scope is introduced.
 fn with_stable_compact_geometry(

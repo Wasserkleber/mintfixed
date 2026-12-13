@@ -369,8 +369,7 @@ fn enabled_version_errors_disabled_groups_do_not_warn_or_block_and_shared_member
         ]),
     };
     let issues = ProfileIssues::collect(&data, "p", &store);
-    // mintfixed-enabled-version-errors-v1
-    assert!(issues.versions.is_empty());
+    assert!(issues.version_conflicts.is_empty());
     assert!(issues.version_conflicts.is_empty());
     assert!(!issues.duplicate(None, 0));
     assert!(!issues.duplicate(Some("same"), 0));

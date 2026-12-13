@@ -313,12 +313,9 @@ pub struct App {
 
 struct LastAction {
     profile_id: Option<String>,
-    open_mod_diagnostics: bool,
-    // mintfixed-modio-not-found-diagnostics-v1
-    open_unavailable_diagnostics: bool,
-    // mintfixed-enabled-version-errors-v1
-    // Snapshot of the profile/cache revision for a version-specific failure.
-    version_conflict_revision: Option<(u64, (u64, u64))>,
+    diagnostic_target: Option<diagnostics::DiagnosticTarget>,
+    diagnostic_failure: Option<diagnostics::DiagnosticFailure>,
+    diagnostic_checked: Option<(u64, (u64, u64), Instant)>,
     details: Option<String>,
     unavailable_locations: Vec<unavailable_mods::Location>,
     timestamp: Instant,
@@ -326,28 +323,10 @@ struct LastAction {
 }
 impl LastAction {
     fn success(msg: String) -> Self {
-        Self {
-            profile_id: None,
-            open_mod_diagnostics: false,
-            open_unavailable_diagnostics: false,
-            version_conflict_revision: None,
-            details: None,
-            unavailable_locations: Vec::new(),
-            timestamp: Instant::now(),
-            status: LastActionStatus::Success(msg),
-        }
+        Self::from_status(LastActionStatus::Success(msg))
     }
     fn failure(msg: String) -> Self {
-        Self {
-            profile_id: None,
-            open_mod_diagnostics: false,
-            open_unavailable_diagnostics: false,
-            version_conflict_revision: None,
-            details: None,
-            unavailable_locations: Vec::new(),
-            timestamp: Instant::now(),
-            status: LastActionStatus::Failure(msg),
-        }
+        Self::from_status(LastActionStatus::Failure(msg))
     }
     fn info(msg: String) -> Self {
         Self::from_status(LastActionStatus::Info(msg))
@@ -358,9 +337,9 @@ impl LastAction {
     fn from_status(status: LastActionStatus) -> Self {
         Self {
             profile_id: None,
-            open_mod_diagnostics: false,
-            open_unavailable_diagnostics: false,
-            version_conflict_revision: None,
+            diagnostic_target: None,
+            diagnostic_failure: None,
+            diagnostic_checked: None,
             details: None,
             unavailable_locations: Vec::new(),
             timestamp: Instant::now(),

@@ -223,22 +223,19 @@ fn enabled_members(data: &Data, profile: &str) -> Vec<EnabledMember> {
     result
 }
 
-// mintfixed-compact-version-conflicts-v1
 #[derive(Debug)]
 pub(crate) struct VersionConflict {
     pub(crate) mod_id: u32,
     pub(crate) name: String,
     pub(crate) files: BTreeMap<u32, Vec<String>>,
-    pub(crate) enabled_versions: usize,
 }
 
 impl VersionConflict {
     pub(crate) fn blocks_installation(&self) -> bool {
-        self.enabled_versions > 1
+        self.files.len() > 1
     }
 }
 
-// mintfixed-keep-newest-version-v1
 /// Resolve only the exact current conflict. Never turn off a whole shared group,
 /// mutate another profile's enablement, or change the selected versions/URLs.
 pub(crate) fn disable_older_version_entries(
@@ -312,7 +309,6 @@ pub(crate) fn disable_older_version_entries(
 
 #[derive(Default)]
 pub(crate) struct ProfileIssues {
-    pub(crate) versions: Vec<String>,
     pub(crate) version_conflicts: Vec<VersionConflict>,
     pub(crate) pending: Vec<String>,
     duplicates: HashSet<(Option<String>, usize)>,
@@ -352,7 +348,6 @@ impl ProfileIssues {
                     if enabled { "" } else { " (disabled)" }
                 );
                 if let Artifact::Modio(id, file) = &artifact {
-                    // mintfixed-enabled-version-errors-v1
                     if enabled && mint_lib::mod_replacements::removal_for(spec).is_none() {
                         names.entry(*id).or_insert_with(|| {
                             store
@@ -373,12 +368,12 @@ impl ProfileIssues {
                             .or_default()
                             .push(location);
                     }
-                } else if enabled
-                    && spec.url.starts_with("https://mod.io/g/drg/m/")
-                    && !store.is_modio_unavailable(spec)
+                }
+                if enabled
+                    && mint_lib::mod_replacements::removal_for(spec).is_none()
+                    && store.awaiting_modio_metadata(spec)
                 {
-                    // mintfixed-modio-not-found-diagnostics-v1
-                    result.pending.push(format!("{location}: {}", spec.url));
+                    result.pending.push(spec.url.clone());
                 }
                 // Preserve the separate standalone check for enabled entries. Within a
                 // group, a disabled duplicate is still a duplicate membership.
@@ -422,21 +417,12 @@ impl ProfileIssues {
                         .get(&id)
                         .cloned()
                         .unwrap_or_else(|| "Unknown mod".to_owned()),
-
-                    enabled_versions: files.len(),
-                    files: files.clone(),
+                    files,
                 });
-                let entries = files
-                    .into_iter()
-                    .map(|(file, places)| format!("file {file} in {}", places.join(", ")))
-                    .collect::<Vec<_>>();
-                result.versions.push(format!(
-                    "{} (mod.io ID {id}) has multiple versions: {}",
-                    names.get(&id).map(String::as_str).unwrap_or("Unknown mod"),
-                    entries.join("; ")
-                ));
             }
         }
+        result.pending.sort_unstable();
+        result.pending.dedup();
         // One O(n + d) pass *only when the mod-data or provider-metadata
         // revision changes*. The GUI just reads cached warnings every frame.
         let members = enabled_members(data, profile);

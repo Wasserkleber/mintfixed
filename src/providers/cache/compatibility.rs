@@ -51,7 +51,32 @@ pub(in crate::providers) fn open(
     Ok(cache)
 }
 
-fn normalize_tags(value: &mut Value) {
+fn normalize_unordered_fields(value: &mut Value) {
+    // Acknowledgements were previously serialized from a HashSet. Empty and
+    // absent defaults, and the order of valid pairs, have the same meaning.
+    if let Some(modio) = value
+        .pointer_mut("/cache/modio")
+        .and_then(Value::as_object_mut)
+    {
+        if modio
+            .get("kept_versions")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            modio.remove("kept_versions");
+        } else if let Some(pairs) = modio
+            .get_mut("kept_versions")
+            .and_then(Value::as_array_mut)
+        {
+            pairs.sort_by_key(|pair| {
+                (
+                    pair.get(0).and_then(Value::as_u64),
+                    pair.get(1).and_then(Value::as_u64),
+                )
+            });
+        }
+    }
+
     // ModioMod.tags is a HashSet; its serialized array order is not meaningful.
     if let Some(mods) = value
         .pointer_mut("/cache/modio/mods")
@@ -66,7 +91,7 @@ fn normalize_tags(value: &mut Value) {
 }
 
 fn value_digest(mut value: Value) -> String {
-    normalize_tags(&mut value);
+    normalize_unordered_fields(&mut value);
     value.sort_all_objects();
     let mut hash = Sha256::new();
     hash.update(b"json\0");
@@ -303,4 +328,17 @@ mod mirror_tests {
         assert!(mirror(&native, &VersionAnnotatedCache::default()).is_err());
         assert_eq!(std::fs::read(root.join(SHARED)).unwrap(), b"future");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn acknowledgement_order_and_empty_defaults_are_not_external_edits() {
+    let a = serde_json::json!({"cache":{"modio":{"kept_versions":[[2,10],[1,20]]}}});
+    let b = serde_json::json!({"cache":{"modio":{"kept_versions":[[1,20],[2,10]]}}});
+    let c = serde_json::json!({"cache":{"modio":{"kept_versions":[[1,20]]}}});
+    let empty = serde_json::json!({"cache":{"modio":{"kept_versions":[]}}});
+    let absent = serde_json::json!({"cache":{"modio":{}}});
+    assert_eq!(value_digest(a), value_digest(b.clone()));
+    assert_ne!(value_digest(b), value_digest(c));
+    assert_eq!(value_digest(empty), value_digest(absent));
 }

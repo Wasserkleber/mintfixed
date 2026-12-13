@@ -357,7 +357,6 @@ fn unavailable_download_status_checks_listed_versions_and_refreshes_on_request()
     assert!(locations.iter().all(|entry| entry.is_cached()));
 }
 
-// mintfixed-keep-cached-version-v1
 #[test]
 fn keep_cached_version_pins_only_the_selected_occurrence_and_rejects_stale_rows() {
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
@@ -412,4 +411,32 @@ fn keep_cached_version_pins_only_the_selected_occurrence_and_rejects_stale_rows(
         location,
         ModSpecification::new(format!("{url}/43"))
     ));
+}
+
+#[test]
+fn merged_cache_install_locations_preserve_newer_occurrences() {
+    use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
+    let mut data = ModData_v0_1_0::default();
+    data.profiles.clear();
+    data.groups.clear();
+    data.profiles.insert(
+        "A".into(),
+        ModProfile_v0_1_0 {
+            mods: vec![
+                ModOrGroup::Individual(mod_config("https://mod.io/g/drg/m/example#7/41")),
+                ModOrGroup::Individual(mod_config("https://mod.io/g/drg/m/example#7/42")),
+            ],
+            ..Default::default()
+        },
+    );
+    let earlier = unavailable_mods::entries(&data, |_| true, |_| "Earlier".into());
+    let mut current = unavailable_mods::entries(
+        &data,
+        |spec| spec.url.ends_with("/42"),
+        |_| "Newer".into(),
+    );
+    unavailable_mods::merge_locations(&mut current, earlier);
+    assert_eq!(current.len(), 2);
+    assert_eq!(current[0].name, "Newer");
+    assert_eq!(current[1].name, "Earlier");
 }

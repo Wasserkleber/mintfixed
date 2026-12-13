@@ -68,17 +68,16 @@ fn unknown_versions_are_pending_not_guessed_from_similar_names() {
         )]),
     };
     let issues = ProfileIssues::collect(&data, "p", &store);
-    assert!(issues.versions.is_empty());
+    assert!(issues.version_conflicts.is_empty());
     assert!(issues.duplicates.is_empty());
     assert_eq!(issues.pending.len(), 2);
-    // mintfixed-modio-not-found-diagnostics-v1
     // A confirmed missing mod is no longer waiting for metadata. Other unknown
     // entries must remain pending, and no fabricated identity is introduced.
     store.mark_modio_unavailable(&spec("https://mod.io/g/drg/m/example"));
     let issues = ProfileIssues::collect(&data, "p", &store);
     assert_eq!(issues.pending.len(), 1);
     assert!(issues.pending[0].ends_with("/example-2"));
-    assert!(issues.versions.is_empty());
+    assert!(issues.version_conflicts.is_empty());
     store.clear_modio_unavailable(&spec("https://mod.io/g/drg/m/example"));
     assert_eq!(ProfileIssues::collect(&data, "p", &store).pending.len(), 2);
 }
@@ -119,10 +118,9 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
         groups: BTreeMap::new(),
     };
     let issues = ProfileIssues::collect(&issues_data, "p", &store);
-    assert_eq!(issues.versions.len(), 1);
-    assert!(issues.versions[0].starts_with("Speedometer (mod.io ID 123) has multiple versions:"));
-    // mintfixed-enabled-version-errors-v1
     assert_eq!(issues.version_conflicts.len(), 1);
+    assert_eq!(issues.version_conflicts[0].name, "Speedometer");
+    assert_eq!(issues.version_conflicts[0].mod_id, 123);
     {
         let ModOrGroup::Individual(member) =
             &mut issues_data.profiles.get_mut("p").unwrap().mods[1]
@@ -132,7 +130,6 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
         member.enabled = false;
     }
     let issues = ProfileIssues::collect(&issues_data, "p", &store);
-    assert!(issues.versions.is_empty());
     assert!(issues.version_conflicts.is_empty());
     {
         let ModOrGroup::Individual(member) =
@@ -255,7 +252,6 @@ fn readding_moves_to_top_removes_old_copies_and_preserves_other_versions_and_gro
     assert_eq!(profile.mods.len(), 4);
 }
 
-// mintfixed-keep-newest-version-v1
 #[test]
 fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
     use crate::state::{MemberOverrides, ModGroup};
@@ -309,7 +305,6 @@ fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
         mod_id: 123,
         name: "Example".into(),
         files: BTreeMap::from([(99, vec![]), (10, vec![])]),
-        enabled_versions: 2,
     };
     let lookup = |spec: &ModSpecification| crate::providers::modio::pinned_file(&spec.url);
     assert_eq!(
@@ -340,4 +335,29 @@ fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
         disable_older_version_entries(&mut data, "p", &conflict, 10, lookup),
         0
     );
+}
+
+#[test]
+fn pinned_metadata_is_independent_of_version_identity_and_counts_unique_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ModStore::new(dir.path(), &HashMap::new()).unwrap();
+    let mut data = Data::default();
+    let profile = data.active_profile.clone();
+    let a = "https://mod.io/g/drg/m/example#123/10";
+    let b = "https://mod.io/g/drg/m/example#123/11";
+    let mut disabled = member("https://mod.io/g/drg/m/disabled#456/1");
+    disabled.enabled = false;
+    data.profiles.get_mut(&profile).unwrap().mods = vec![
+        ModOrGroup::Individual(member(a)),
+        ModOrGroup::Individual(member(a)),
+        ModOrGroup::Individual(member(b)),
+        ModOrGroup::Individual(disabled),
+    ];
+    let issues = ProfileIssues::collect(&data, &profile, &store);
+    assert_eq!(issues.pending, vec![a.to_owned(), b.to_owned()]);
+    assert_eq!(issues.version_conflicts.len(), 1);
+    store.mark_modio_unavailable(&spec(a));
+    assert!(ProfileIssues::collect(&data, &profile, &store).pending.is_empty());
+    store.clear_modio_unavailable(&spec(a));
+    assert_eq!(ProfileIssues::collect(&data, &profile, &store).pending.len(), 2);
 }

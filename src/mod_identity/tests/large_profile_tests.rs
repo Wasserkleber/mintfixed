@@ -271,7 +271,7 @@ fn large_profile_6000_standalone_and_shared_group_entries() {
     assert!(issues.duplicate(None, 6000));
     assert!(issues.missing_dependencies(None, "duplicate").is_empty());
     assert!(issues.pending.is_empty());
-    assert!(issues.versions.is_empty());
+    assert!(issues.version_conflicts.is_empty());
 
     // Disabling one group entry must remove only that instance's members.
     for item in &mut data.profiles.get_mut("big").unwrap().mods {
@@ -331,7 +331,7 @@ fn large_profile_scaling_benchmark() {
         let start = Instant::now();
         let issues = ProfileIssues::collect(&data, "big", &store);
         let collect_elapsed = start.elapsed();
-        assert!(issues.versions.is_empty());
+        assert!(issues.version_conflicts.is_empty());
         let members = enabled_members(&data, "big");
         assert_eq!(members.len(), count * 4 / 5);
         let start = Instant::now();

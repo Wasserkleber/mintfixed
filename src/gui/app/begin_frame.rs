@@ -16,7 +16,6 @@ impl App {
         // do some init things that depend on ctx so cannot be done earlier
         if !self.has_run_init {
             self.has_run_init = true;
-            // mintfixed-startup-status-v1
             if self.status_state.last_action.is_none() {
                 self.status_state.last_action = Some(LastAction::info("Mintfixed started".into()));
             }
@@ -79,8 +78,10 @@ impl App {
                                 }
                             });
                     action.details = Some(format!("{cache_details}\n\n{install_details}"));
-                    action.unavailable_locations =
-                        std::mem::take(&mut self.install_state.cache_install_locations);
+                    unavailable_mods::merge_locations(
+                        &mut action.unavailable_locations,
+                        std::mem::take(&mut self.install_state.cache_install_locations),
+                    );
                     match &mut action.status {
                         LastActionStatus::Success(message)
                         | LastActionStatus::Info(message)

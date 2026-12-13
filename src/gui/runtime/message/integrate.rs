@@ -2,6 +2,7 @@ use super::{InstallPhase, Message, MessageHandle};
 use crate::gui::app::state::{
     ArchiveErrorEvidence, ArchiveEvidenceList, ProblematicModKey, confirmed_archive_evidence,
 };
+use crate::gui::diagnostics::{DiagnosticFailure, DiagnosticTarget};
 use crate::gui::{
     App, LastAction, SpecFetchProgress, WindowProviderParameters,
     request_counter::{RequestCounter, RequestID},
@@ -20,7 +21,6 @@ use std::{
 use tokio::sync::mpsc::{self, Sender};
 use tracing::{error, warn};
 
-// mintfixed-full-install-error-logging-v1
 // Keep the full error tree separate from the deliberately compact GUI status.
 // This is evaluated only on a failed job, never in the render loop.
 fn integration_failure_log_details(
@@ -101,6 +101,21 @@ fn integration_failure_log_details(
     let mut details = String::new();
     append(&mut details, error, entries, store, 0);
     details
+}
+
+fn integration_error_keys(error: &IntegrationError) -> Vec<ProblematicModKey> {
+    match error {
+        IntegrationError::ArchiveErrors { errors }
+        | IntegrationError::DownloadErrors { errors } => {
+            errors.iter().flat_map(integration_error_keys).collect()
+        }
+        _ => error
+            .mod_info()
+            .map(ProblematicModKey::archive)
+            .or_else(|| error.opt_mod_id().map(ProblematicModKey::Modio))
+            .into_iter()
+            .collect(),
+    }
 }
 
 type IntegrationResult = (
@@ -208,7 +223,6 @@ impl Integrate {
                     app.status_state.last_action =
                         Some(LastAction::failure("no provider".to_string()));
                 }
-                // mintfixed-enabled-version-errors-v1
                 Err(IntegrationError::VersionConflicts { count, msg }) => {
                     // Resolution can change cached Latest identities. Rebuild the
                     // active profile's conflict index before displaying Diagnostics.
@@ -218,10 +232,19 @@ impl Integrate {
                         if count == 1 { "conflict" } else { "conflicts" },
                     ));
                     action.details = Some(msg);
-                    action.version_conflict_revision = Some((
-                        app.state.mod_data.revision(),
-                        app.state.store.metadata_revision(),
-                    ));
+                    action.diagnostic_target = Some(DiagnosticTarget::Versions);
+                    let ids = crate::mod_identity::ProfileIssues::collect(
+                        &app.state.mod_data,
+                        &app.state.mod_data.active_profile,
+                        &app.state.store,
+                    )
+                    .version_conflicts
+                    .into_iter()
+                    .map(|conflict| conflict.mod_id)
+                    .collect::<std::collections::BTreeSet<_>>();
+                    if !ids.is_empty() {
+                        action.diagnostic_failure = Some(DiagnosticFailure::Versions(ids));
+                    }
                     app.status_state.last_action = Some(action);
                 }
                 Err(e) => {
@@ -231,7 +254,6 @@ impl Integrate {
                         }
                         _ => false,
                     };
-                    // mintfixed-modio-not-found-diagnostics-v1
                     if !expired_token
                         && let IntegrationError::ProviderError { source } = &e
                         && let Some(action) = app.modio_not_found_action(source)
@@ -252,17 +274,27 @@ impl Integrate {
                             | IntegrationError::DownloadErrors { errors } => Some(errors),
                             _ => None,
                         };
-                        if (aggregate.is_some()
-                            || e.mod_info().is_some()
-                            || e.opt_mod_id().is_some())
-                            && !summary.ends_with("See Diagnostics.")
-                        {
+                        let active = app.active_install_specs();
+                        let keys: Vec<_> = integration_error_keys(&e)
+                            .into_iter()
+                            .filter(|key| {
+                                active.iter().any(|spec| {
+                                    key.matches(spec, app.state.store.get_mod_info(spec).as_ref())
+                                })
+                            })
+                            .collect();
+                        if !keys.is_empty() && !summary.ends_with("See Diagnostics.") {
                             summary.push_str(". See Diagnostics.");
+                        } else if keys.is_empty()
+                            && let Some(message) = summary.strip_suffix(" See Diagnostics.")
+                        {
+                            summary = message.to_owned();
                         }
                         let mut action = LastAction::failure(summary);
-                        action.open_mod_diagnostics = aggregate.is_some()
-                            || e.mod_info().is_some()
-                            || e.opt_mod_id().is_some();
+                        if !keys.is_empty() {
+                            action.diagnostic_target = Some(DiagnosticTarget::ModErrors);
+                            action.diagnostic_failure = Some(DiagnosticFailure::ModErrors(keys));
+                        }
                         if let Some(errors) = aggregate {
                             action.details = Some(
                                 errors

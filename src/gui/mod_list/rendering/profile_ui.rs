@@ -355,11 +355,6 @@ impl App {
                 .insert(profile.to_owned(), (revision, issues));
         }
         let issues = &self.profile_issues[profile].1;
-        // mintfixed-version-warning-toolbar-v1
-        // Live version conflicts are shown in Diagnostics; failed installations use the status area.
-        // mintfixed-metadata-diagnostics-v1
-        // Unresolved metadata is displayed only in Diagnostics.
-
         let ModData {
             profiles, groups, ..
         } = self.state.mod_data.deref_mut().deref_mut();
@@ -433,8 +428,12 @@ impl App {
                 ($app:ident, $mc:ident, $info:ident) => {{
                     row_errors.borrow_mut().entry($mc.spec.clone()).or_insert_with(|| {
                     let mut result = ModRowIssues::default();
-                    if let Some(rule) = mint_lib::mod_replacements::removal_for(&$mc.spec) {
-                        result.errors.push(format!("{} will be skipped during installation. {}", rule.original_name, rule.description));
+                    if !crate::gui::diagnostics::install_spec_eligible(
+                        &$mc.spec,
+                        $app.state.config.native_mods_enabled,
+                        $app.state.config.bitfix_enabled,
+                    ) {
+                        return result;
                     }
                     if $app.state.store.is_modio_unavailable(&$mc.spec) {
                         // Only unavailable sources need a filesystem cache check. Reuse it for
@@ -453,7 +452,6 @@ impl App {
                                 cached
                             }
                         };
-                        // mintfixed-keep-cached-version-v1
                         // A missing archive is always an error, even after acknowledgement.
                         if !unavailable_mods::keep_cached_version_hides_warning($app.state.store.is_kept_modio_version(spec), cached) {
                             result.set_unavailable(cached);

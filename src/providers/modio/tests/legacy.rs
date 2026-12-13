@@ -828,3 +828,84 @@ async fn missing_modfile_refresh_changes_latest_but_not_explicit_pin() {
     // rather than being silently replaced by the latest version.
     assert_eq!(pinned_file(&info.resolution.url.0), Some((7, 42)));
 }
+
+#[tokio::test]
+async fn metadata_not_found_then_recovered_cached_file_lifecycle() {
+    let cache = Arc::new(RwLock::new(ConfigWrapper::<VersionAnnotatedCache>::memory(
+        VersionAnnotatedCache::default(),
+    )));
+    let temp = tempfile::tempdir().unwrap();
+    let blobs = BlobCache::new(temp.path());
+    let spec = ModSpecification::new("https://mod.io/g/drg/m/refactor-offline-mod".into());
+    assert!(!has_cached_metadata(&spec.url, &cache));
+    assert!(!is_unavailable(&cache, &spec.url));
+
+    let mut missing = MockDrgModio::new();
+    missing
+        .expect_fetch_mods_by_name()
+        .times(1)
+        .returning(|_| Ok(Vec::new()));
+    let failure = ModioProvider::new(missing)
+        .resolve_mod(&spec, true, cache.clone())
+        .await
+        .unwrap_err();
+    assert!(is_unavailable_error(&failure));
+    mark_unavailable(&cache, &spec.url);
+    assert!(is_unavailable(&cache, &spec.url));
+    assert!(!has_cached_download(&spec.url, &cache, &blobs));
+
+    let mut recovered = MockDrgModio::new();
+    recovered
+        .expect_fetch_mods_by_name()
+        .times(1)
+        .returning(|_| Ok(vec![ModioModResponse { id: 7 }]));
+    recovered.expect_fetch_mod().times(1).returning(|_, id| {
+        assert_eq!(id, 7);
+        Ok(refactor_sample_cached_mod())
+    });
+    recovered.expect_fetch_dependencies().times(1).returning(|_, id| {
+        assert_eq!(id, 7);
+        Ok(Vec::new())
+    });
+    let provider = ModioProvider::new(recovered);
+    let mut request = spec.clone();
+    let info = loop {
+        match provider
+            .resolve_mod(&request, false, cache.clone())
+            .await
+            .unwrap()
+        {
+            ModResponse::Redirect(next) => request = next,
+            ModResponse::Resolve(info) => break info,
+        }
+    };
+    clear_unavailable(&cache, &spec.url);
+    assert!(!is_unavailable(&cache, &spec.url));
+    assert!(has_cached_metadata(&spec.url, &cache));
+    assert_eq!(pinned_file(&info.resolution.url.0), Some((7, 42)));
+    let blob = blobs.write(b"recovered archive").unwrap();
+    let path = blobs.get_path(&blob).unwrap();
+    cache
+        .write()
+        .unwrap()
+        .get_mut::<ModioCache>(MODIO_PROVIDER_ID)
+        .modfile_blobs
+        .insert(42, blob);
+    assert!(has_cached_download(&spec.url, &cache, &blobs));
+    assert_eq!(
+        provider
+            .fetch_mod(&info.resolution, false, cache, &blobs, None)
+            .await
+            .unwrap(),
+        path
+    );
+    let entries = crate::state::InstallEntry::requested(std::slice::from_ref(&spec));
+    let resolved = HashMap::from([(spec, info)]);
+    assert_eq!(
+        crate::installation::validation::select_installation_inputs(&entries, &resolved)
+            .unwrap()
+            .mods
+            .len(),
+        1
+    );
+}

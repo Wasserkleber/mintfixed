@@ -335,7 +335,6 @@ mod tests {
     }
 }
 
-// mintfixed-uniform-diagnostics-rows-v1
 /// Standard height for single-line Diagnostics findings. Use the same native
 /// control height as Mod errors; allow the font or accessibility scaling to
 /// grow the row instead of clipping the contents.

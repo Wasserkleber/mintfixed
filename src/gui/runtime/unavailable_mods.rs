@@ -136,6 +136,30 @@ pub(in crate::gui) fn entries(
     locations
 }
 
+/// Preserve the newer installation findings, adding only earlier cache
+/// occurrences that are not already represented in that result.
+pub(in crate::gui) fn merge_locations(current: &mut Vec<Location>, earlier: Vec<Location>) {
+    let identity = |location: &Location| {
+        (
+            location.spec.clone(),
+            location.target.as_ref().map(|target| {
+                (
+                    target.profile_id.clone(),
+                    target.group_entry_id.clone(),
+                    target.mod_id.clone(),
+                )
+            }),
+            location.target.is_none().then(|| location.label.clone()),
+        )
+    };
+    let mut seen: BTreeSet<_> = current.iter().map(identity).collect();
+    current.extend(
+        earlier
+            .into_iter()
+            .filter(|location| seen.insert(identity(location))),
+    );
+}
+
 pub(in crate::gui) fn describe(locations: &[Location]) -> String {
     if locations.is_empty() {
         "Unavailable entries remain in the cache, but none are referenced by saved profiles or groups.".into()
@@ -249,7 +273,6 @@ pub(in crate::gui) fn install_blockers(
     result
 }
 
-// mintfixed-verified-unavailable-install-v1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::gui) enum DiagnosticAvailability {
     Installed,
@@ -291,7 +314,7 @@ impl DiagnosticAvailability {
     }
 
     pub fn is_missing(self) -> bool {
-        self == Self::Missing
+        matches!(self, Self::Missing | Self::InstalledCacheMissing)
     }
 }
 
@@ -325,10 +348,10 @@ fn unavailable_install_verification_status_never_confuses_cache_and_installation
     );
     assert!(!InstalledCacheMissing.is_healthy());
     assert!(Missing.is_missing());
+    assert!(InstalledCacheMissing.is_missing());
 }
 
 impl Location {
-    // mintfixed-enabled-diagnostic-scope-v1
     pub(in crate::gui) fn belongs_to_occurrences(
         &self,
         occurrences: &BTreeSet<(Option<String>, String)>,
@@ -393,7 +416,6 @@ pub(in crate::gui) fn copy_details(details: &str, locations: &[Location]) -> Str
     format!("{details}\n\nDownload cache status (listed versions):\n\n{cache_status}")
 }
 
-// mintfixed-keep-cached-version-v1
 /// Resolve stable target IDs again when the button is clicked. Never pin a row
 /// whose version changed after Diagnostics was drawn. A shared group is edited once.
 pub(in crate::gui) fn pin_cached_target(
