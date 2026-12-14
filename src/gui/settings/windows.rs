@@ -581,8 +581,11 @@ impl App {
                         ui.end_row();
                     }
                     SettingsSection::Storage => {
-                        ui.label("Disk usage:");
-                        ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                widget_style::section_heading_color(ui.visuals()),
+                                section_title(section),
+                            );
                             if ui
                                 .add_enabled(!operation_busy, mint_text_button("Measure"))
                                 .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
@@ -603,11 +606,11 @@ impl App {
                                     Err(error) => format!("Could not measure cache storage: {error}"),
                                 });
                             }
-                            if let Some(notice) = &window.history_storage_notice {
-                                ui.add(egui::Label::new(notice).wrap());
-                            }
                         });
-                        ui.end_row();
+                        if let Some(notice) = &window.history_storage_notice {
+                            ui.add_space(2.0);
+                            ui.add(egui::Label::new(notice).wrap());
+                        }
                     }
                     SettingsSection::Bitfix => {
                         ui.label("Bitfix:");
@@ -647,8 +650,8 @@ impl App {
                 }
             } else if scope == MainTab::History && ui.available_width() >= 640.0 {
                 ui.columns(2, |columns| {
-                    draw_section(&mut columns[0], SettingsSection::History);
-                    draw_section(&mut columns[1], SettingsSection::Storage);
+                    draw_section(&mut columns[0], SettingsSection::Storage);
+                    draw_section(&mut columns[1], SettingsSection::History);
                 });
             } else {
                 for &section in contextual_sections(scope) {
@@ -809,15 +812,15 @@ enum SettingsSection {
     NativeMods,
 }
 
-const SETTINGS_LEFT: [SettingsSection; 3] = [
+const SETTINGS_LEFT: [SettingsSection; 4] = [
     SettingsSection::Files,
     SettingsSection::Cache,
+    SettingsSection::Storage,
     SettingsSection::Account,
 ];
-const SETTINGS_RIGHT: [SettingsSection; 4] = [
+const SETTINGS_RIGHT: [SettingsSection; 3] = [
     SettingsSection::Interface,
     SettingsSection::History,
-    SettingsSection::Storage,
     SettingsSection::Updates,
 ];
 
@@ -827,7 +830,7 @@ fn contextual_sections(scope: MainTab) -> &'static [SettingsSection] {
         MainTab::Mods => &[Paths, Files, Cache, Account],
         MainTab::Diagnostics if cfg!(windows) => &[Interface, Cache],
         MainTab::Diagnostics => &[Cache],
-        MainTab::History => &[History, Storage],
+        MainTab::History => &[Storage, History],
         MainTab::Bitfix => &[Bitfix],
         MainTab::CrashReporter => &[CrashReporter],
         MainTab::NativeMods => &[NativeMods],
@@ -871,6 +874,11 @@ fn settings_section(
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            // Storage has a header action and independent result text, not a settings grid.
+            if section == SettingsSection::Storage {
+                add_contents(ui);
+                return;
+            }
             ui.colored_label(
                 widget_style::section_heading_color(ui.visuals()),
                 section_title(section),
@@ -948,7 +956,7 @@ mod settings_scope_tests {
     fn contextual_sections_match_the_active_page() {
         assert_eq!(
             contextual_sections(MainTab::History),
-            &[SettingsSection::History, SettingsSection::Storage]
+            &[SettingsSection::Storage, SettingsSection::History]
         );
         assert_eq!(contextual_sections(MainTab::Bitfix), &[SettingsSection::Bitfix]);
         assert_eq!(contextual_sections(MainTab::Mods), &[SettingsSection::Paths, SettingsSection::Files, SettingsSection::Cache, SettingsSection::Account]);
