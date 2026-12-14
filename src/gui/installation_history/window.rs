@@ -369,7 +369,8 @@ impl HistoryWindow {
         if let Some((index, entry)) = self.protection_request.take()
             && !busy
         {
-            match installation_history::set_snapshot_protected(&state.dirs.data_dir, index, &entry) {
+            match installation_history::set_snapshot_protected(&state.dirs.data_dir, index, &entry)
+            {
                 Ok(()) => self.refresh(&state.dirs.data_dir),
                 Err(error) => self.feedback = Some(error),
             }
