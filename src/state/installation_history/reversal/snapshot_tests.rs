@@ -24,7 +24,10 @@ fn fixture() -> ModData_v0_1_0 {
 }
 
 fn snapshot(data: &ModData_v0_1_0) -> Snapshot {
-    Snapshot::capture_data(data).unwrap().configuration_backup().unwrap()
+    Snapshot::capture_data(data)
+        .unwrap()
+        .configuration_backup()
+        .unwrap()
 }
 
 fn file(url: &str) -> SelectedMod {
@@ -44,7 +47,11 @@ fn exact_restore_rejects_unpinned_missing_and_ambiguous_files_atomically() {
         let mut data = fixture();
         let before = serde_json::to_value(&data).unwrap();
         let snapshot = snapshot(&data).with_files(files);
-        assert!(snapshot.restore_recorded_files_with(&mut data, |_, _| true).is_err());
+        assert!(
+            snapshot
+                .restore_recorded_files_with(&mut data, |_, _| true)
+                .is_err()
+        );
         assert_eq!(serde_json::to_value(&data).unwrap(), before);
     }
 }
@@ -52,14 +59,23 @@ fn exact_restore_rejects_unpinned_missing_and_ambiguous_files_atomically() {
 #[test]
 fn exact_restore_leaves_disabled_rows_and_unrelated_bitfix_unchanged() {
     let mut data = fixture();
-    data.get_active_profile_mut().mods.push(ModOrGroup::Individual(config(
-        "disabled", "https://mod.io/g/drg/m/disabled#14", false,
-    )));
+    data.get_active_profile_mut()
+        .mods
+        .push(ModOrGroup::Individual(config(
+            "disabled",
+            "https://mod.io/g/drg/m/disabled#14",
+            false,
+        )));
     let snapshot = snapshot(&data).with_files(vec![file(OLD)]);
     let disabled = serde_json::to_value(&data.get_active_profile().mods[1]).unwrap();
     let bitfix = serde_json::to_value(&data.bitfix_scripts).unwrap();
-    snapshot.restore_recorded_files_with(&mut data, |_, _| true).unwrap();
-    assert_eq!(serde_json::to_value(&data.get_active_profile().mods[1]).unwrap(), disabled);
+    snapshot
+        .restore_recorded_files_with(&mut data, |_, _| true)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&data.get_active_profile().mods[1]).unwrap(),
+        disabled
+    );
     assert_eq!(serde_json::to_value(&data.bitfix_scripts).unwrap(), bitfix);
 }
 
@@ -100,13 +116,17 @@ fn malformed_snapshot_rows_cannot_partially_change_profile() {
 #[test]
 fn exact_restore_checks_duplicate_file_only_once() {
     let mut data = fixture();
-    data.get_active_profile_mut().mods.push(ModOrGroup::Individual(config("second", FLOAT, true)));
+    data.get_active_profile_mut()
+        .mods
+        .push(ModOrGroup::Individual(config("second", FLOAT, true)));
     let snapshot = snapshot(&data).with_files(vec![file(OLD), file(OLD)]);
     let checks = std::cell::Cell::new(0);
-    snapshot.restore_recorded_files_with(&mut data, |spec, hash| {
-        checks.set(checks.get() + 1);
-        spec.url == OLD && hash == "a".repeat(64)
-    }).unwrap();
+    snapshot
+        .restore_recorded_files_with(&mut data, |spec, hash| {
+            checks.set(checks.get() + 1);
+            spec.url == OLD && hash == "a".repeat(64)
+        })
+        .unwrap();
     assert_eq!(checks.get(), 1);
 }
 
@@ -145,7 +165,12 @@ fn reconstructed_group_preserves_member_override_identity() {
     let snapshot = snapshot(&data);
     data.groups.get_mut("default").unwrap().mods.clear();
     snapshot.restore_configuration(&mut data).unwrap();
-    let ModOrGroup::Group { group_name, member_overrides, .. } = &data.get_active_profile().mods[0] else {
+    let ModOrGroup::Group {
+        group_name,
+        member_overrides,
+        ..
+    } = &data.get_active_profile().mods[0]
+    else {
         panic!("expected restored group");
     };
     let restored = &data.groups[group_name].mods[0];
@@ -166,7 +191,10 @@ fn tampered_group_definition_is_rejected() {
         member_overrides: Default::default(),
     }];
     let mut snapshot = snapshot(&data);
-    snapshot.group_catalog.as_mut().unwrap()[0].definition.as_mut().unwrap()["mods"][0]["spec"]["url"] = Value::from(NEW);
+    snapshot.group_catalog.as_mut().unwrap()[0]
+        .definition
+        .as_mut()
+        .unwrap()["mods"][0]["spec"]["url"] = Value::from(NEW);
     data.groups.get_mut("default").unwrap().mods.clear();
     let before = serde_json::to_value(&data).unwrap();
     assert!(snapshot.restore_configuration(&mut data).is_err());
@@ -176,7 +204,9 @@ fn tampered_group_definition_is_rejected() {
 #[test]
 fn preview_detects_order_only_changes_without_membership_changes() {
     let mut data = fixture();
-    data.get_active_profile_mut().mods.push(ModOrGroup::Individual(config("second", NEW, false)));
+    data.get_active_profile_mut()
+        .mods
+        .push(ModOrGroup::Individual(config("second", NEW, false)));
     let snapshot = snapshot(&data);
     data.get_active_profile_mut().mods.reverse();
     let preview = snapshot.preview(&data).unwrap();

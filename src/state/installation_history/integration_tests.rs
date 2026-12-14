@@ -104,7 +104,11 @@ fn cache_store(dir: &Path, latest: u32) -> std::sync::Arc<ModStore> {
             }
         }
     });
-    fs::write(dir.join("cache.json"), serde_json::to_vec(&metadata).unwrap()).unwrap();
+    fs::write(
+        dir.join("cache.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
     ModStore::new(dir, &HashMap::new()).unwrap().into()
 }
 
@@ -133,8 +137,14 @@ fn manual_snapshot_round_trip_restores_configuration_after_restart() {
     let entries = load(&state.dirs.data_dir).unwrap();
     assert_eq!(entries.len(), 3);
     assert!(entries[1].protected);
-    assert_eq!(entries[1].snapshot_note.as_deref(), Some("Backup before restore"));
-    assert_eq!(entries[2].snapshot_note.as_deref(), Some("Restored configuration"));
+    assert_eq!(
+        entries[1].snapshot_note.as_deref(),
+        Some("Backup before restore")
+    );
+    assert_eq!(
+        entries[2].snapshot_note.as_deref(),
+        Some("Restored configuration")
+    );
 }
 
 #[test]
@@ -170,7 +180,10 @@ fn history_lock_survives_restart_and_rejects_stale_ui_state() {
 #[test]
 fn locked_snapshot_survives_repeated_writes_and_retention() {
     let (_dir, mut state) = fixture();
-    state.config.installation_history_retention.records_per_scope = 1;
+    state
+        .config
+        .installation_history_retention
+        .records_per_scope = 1;
     set_mods(&mut state, &[OLD]);
     create_manual_snapshot(&state).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
@@ -193,14 +206,20 @@ fn snapshot_cannot_restore_into_different_profile_even_with_same_mods() {
     set_mods(&mut state, &[SOURCE]);
     create_manual_snapshot(&state).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
-    state.mod_data.profiles.insert("other".into(), Default::default());
+    state
+        .mod_data
+        .profiles
+        .insert("other".into(), Default::default());
     state.mod_data.active_profile = "other".into();
     set_mods(&mut state, &[SOURCE]);
     let before = serde_json::to_value(&**state.mod_data).unwrap();
     let history = fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap();
     assert!(restore_snapshot(&mut state, 0, &entries[0], false).is_err());
     assert_eq!(serde_json::to_value(&**state.mod_data).unwrap(), before);
-    assert_eq!(fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(), history);
+    assert_eq!(
+        fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(),
+        history
+    );
 }
 
 #[test]
@@ -224,7 +243,10 @@ fn deleted_and_recreated_profile_does_not_inherit_snapshot() {
     set_mods(&mut state, &[OLD]);
     create_manual_snapshot(&state).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
-    state.mod_data.profiles.insert("default".into(), Default::default());
+    state
+        .mod_data
+        .profiles
+        .insert("default".into(), Default::default());
     set_mods(&mut state, &[NEW]);
     assert!(restore_snapshot(&mut state, 0, &entries[0], false).is_err());
     assert_eq!(profile_urls(&state), [NEW]);
@@ -233,7 +255,10 @@ fn deleted_and_recreated_profile_does_not_inherit_snapshot() {
 #[test]
 fn stale_snapshot_index_cannot_restore_a_different_record() {
     let (_dir, mut state) = fixture();
-    state.config.installation_history_retention.records_per_scope = 1;
+    state
+        .config
+        .installation_history_retention
+        .records_per_scope = 1;
     set_mods(&mut state, &[OLD]);
     create_manual_snapshot(&state).unwrap();
     let old = load(&state.dirs.data_dir).unwrap();
@@ -283,7 +308,11 @@ fn local_exact_restore_survives_restart_and_rejects_changed_bytes() {
     set_mods(&mut state, &[url]);
     install_record(
         &state,
-        vec![SelectedMod::new(url, None, Some(Sha256::digest(b"recorded bytes").into()))],
+        vec![SelectedMod::new(
+            url,
+            None,
+            Some(Sha256::digest(b"recorded bytes").into()),
+        )],
     );
     let entries = load(&state.dirs.data_dir).unwrap();
     set_mods(&mut state, &[NEW]);
@@ -305,12 +334,15 @@ fn cache_update_revert_install_and_reopen_uses_exact_old_version() {
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     let capture = CacheVersionCapture::capture(&state);
     state.store = cache_store(&dir.path().join("new-cache"), 2);
-    assert!(record_cache_update(
-        &state.dirs.data_dir,
-        capture,
-        &state.store,
-        HistoryRetention::default(),
-    ).unwrap());
+    assert!(
+        record_cache_update(
+            &state.dirs.data_dir,
+            capture,
+            &state.store,
+            HistoryRetention::default(),
+        )
+        .unwrap()
+    );
     let entries = load(&state.dirs.data_dir).unwrap();
     let Change::Reversible(action) = &entries[1].changes[0] else {
         panic!("expected verified version revert");
@@ -340,13 +372,22 @@ fn cache_update_retains_both_versions_during_archive() {
         capture,
         &state.store,
         HistoryRetention::default(),
-    ).unwrap();
+    )
+    .unwrap();
     let pins = historical_specs(&state.dirs.data_dir).unwrap();
     assert!(pins.contains(&spec(OLD)));
     assert!(pins.contains(&spec(NEW)));
     state.store.archive_unreferenced(&pins).unwrap();
-    assert!(state.store.verify_cached_modio_blob(&spec(OLD), Some(&hash(b"old version"))));
-    assert!(state.store.verify_cached_modio_blob(&spec(NEW), Some(&hash(b"new version"))));
+    assert!(
+        state
+            .store
+            .verify_cached_modio_blob(&spec(OLD), Some(&hash(b"old version")))
+    );
+    assert!(
+        state
+            .store
+            .verify_cached_modio_blob(&spec(NEW), Some(&hash(b"new version")))
+    );
 }
 
 #[test]
@@ -362,16 +403,24 @@ fn corrupt_cached_version_cannot_mutate_profile_or_mark_reverted() {
         capture,
         &state.store,
         HistoryRetention::default(),
-    ).unwrap();
+    )
+    .unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
     let Change::Reversible(action) = &entries[0].changes[0] else {
         panic!("expected version revert");
     };
-    fs::write(cache_dir.join("blobs").join(hash(b"old version")), b"corrupt").unwrap();
+    fs::write(
+        cache_dir.join("blobs").join(hash(b"old version")),
+        b"corrupt",
+    )
+    .unwrap();
     let history = fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap();
     assert!(revert_change(&mut state, (0, 0, entries[0].unix_seconds), action).is_err());
     assert_eq!(profile_urls(&state), [SOURCE]);
-    assert_eq!(fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(), history);
+    assert_eq!(
+        fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(),
+        history
+    );
 }
 
 #[test]
@@ -387,13 +436,17 @@ fn cache_update_install_creates_snapshot_without_duplicate_version_change() {
         capture,
         &state.store,
         HistoryRetention::default(),
-    ).unwrap();
+    )
+    .unwrap();
     install_record(&state, vec![cached_selection(NEW, b"new version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
     assert_eq!(entries.len(), 3);
     assert!(entries[2].has_recorded_files());
     assert!(entries[2].changes.is_empty());
-    assert_eq!(entries[2].snapshot_note.as_deref(), Some("Installed cached updates"));
+    assert_eq!(
+        entries[2].snapshot_note.as_deref(),
+        Some("Installed cached updates")
+    );
 }
 
 #[test]

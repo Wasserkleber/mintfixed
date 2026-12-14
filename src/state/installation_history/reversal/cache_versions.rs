@@ -207,7 +207,10 @@ mod tests {
     #[test]
     fn duplicate_capture_is_not_recorded_twice() {
         let changes = CacheVersionCapture::changes_with(
-            vec![capture("one", Some("row"), true), capture("one", Some("row"), true)],
+            vec![
+                capture("one", Some("row"), true),
+                capture("one", Some("row"), true),
+            ],
             |_| Some((12, 2)),
         );
         assert_eq!(changes[&profile_key("one")].len(), 1);
@@ -216,7 +219,10 @@ mod tests {
     #[test]
     fn same_source_in_distinct_rows_has_distinct_actions() {
         let changes = CacheVersionCapture::changes_with(
-            vec![capture("one", Some("first"), true), capture("one", Some("second"), true)],
+            vec![
+                capture("one", Some("first"), true),
+                capture("one", Some("second"), true),
+            ],
             |_| Some((12, 2)),
         );
         assert_eq!(changes[&profile_key("one")].len(), 2);
