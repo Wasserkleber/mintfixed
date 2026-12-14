@@ -168,6 +168,17 @@ impl ProviderError {
         }
     }
 
+    pub(crate) fn is_rejected_modio_token(&self) -> bool {
+        match self {
+            Self::DrgModioError { source } => source.is_rejected_token(),
+            Self::ModCtxtModioError { source, .. } => {
+                source.error_ref() == Some(11005)
+                    || source.status().is_some_and(|status| status.as_u16() == 401)
+            }
+            _ => false,
+        }
+    }
+
     pub fn opt_mod_id(&self) -> Option<u32> {
         match self {
             ProviderError::DrgModioError { source } => source.opt_mod_id(),

@@ -113,6 +113,22 @@ impl DrgModioError {
         }
     }
 
+    /// A definitive authentication rejection, not a permission or transport error.
+    pub(crate) fn is_rejected_token(&self) -> bool {
+        match self {
+            Self::GenericModioError { source }
+            | Self::CheckFailed { source }
+            | Self::FetchModFilesFailed { source, .. }
+            | Self::FetchModFileFailed { source, .. }
+            | Self::FetchModFailed { source, .. }
+            | Self::FetchDependenciesFailed { source, .. } => {
+                source.error_ref() == Some(11005)
+                    || source.status().is_some_and(|status| status.as_u16() == 401)
+            }
+            _ => false,
+        }
+    }
+
     /// A missing file is not proof that the entire mod is unavailable.
     /// Never retry authentication, permissions, rate-limit or transport failures here.
     pub(crate) fn missing_file(&self) -> Option<(u32, u32, &str)> {

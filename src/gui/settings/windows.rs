@@ -8,6 +8,9 @@ const EXPIRED_MODIO_TOKEN_MESSAGE: &str = "Your mod.io access token has expired 
 impl App {
     /// Report account-level failures without highlighting a particular mod.
     pub(in crate::gui) fn report_expired_modio_token(&mut self, error: &ProviderError) -> bool {
+        if error.is_rejected_modio_token() {
+            self.modio_token_rejected = true;
+        }
         if !error.is_expired_modio_token() {
             return false;
         }
@@ -39,6 +42,9 @@ impl App {
                 match res {
                     Ok(()) => {
                         let window = self.window_provider_parameters.take().unwrap();
+                        if window.factory.id == "modio" {
+                            self.modio_token_rejected = false;
+                        }
                         self.state
                             .config
                             .provider_parameters
@@ -51,6 +57,13 @@ impl App {
                         return;
                     }
                     Err(e) => {
+                        if window.factory.id == "modio"
+                            && e.is_rejected_modio_token()
+                            && self.state.config.provider_parameters.get("modio")
+                                == Some(&window.parameters)
+                        {
+                            self.modio_token_rejected = true;
+                        }
                         tracing::warn!("mod.io credential validation failed: {e}");
                         window.check_error = Some(if e.is_expired_modio_token() {
                             EXPIRED_MODIO_TOKEN_MESSAGE.into()
@@ -373,16 +386,31 @@ impl App {
                         }
                     }
                     SettingsSection::Account => {
-                        ui.label("Access token:");
+                        let issue = modio_token_issue(
+                            self.state.config.provider_parameters.get("modio"),
+                            self.modio_token_rejected,
+                        );
+                        let color = ui.visuals().error_fg_color;
+                        if let Some(message) = issue {
+                            ui.colored_label(color, "Access token:").on_hover_text(message);
+                        } else {
+                            ui.label("Access token:");
+                        }
                         if let Some(provider_factory) = ModStore::get_provider_factories()
                             .find(|factory| factory.id == "modio")
                         {
+                            let button = if issue.is_some() {
+                                mint_text_button(RichText::new("Configure").color(color))
+                                    .stroke(egui::Stroke::new(1.0, color))
+                            } else {
+                                mint_text_button("Configure")
+                            };
                             if ui
                                 .add_enabled(
                                     !operation_busy && !provider_busy && !provider_factory.parameters.is_empty(),
-                                    mint_text_button("Configure"),
+                                    button,
                                 )
-                                .on_hover_text("Configure mod.io access token")
+                                .on_hover_text(issue.unwrap_or("Configure mod.io access token"))
                                 .on_disabled_hover_text("Wait for the current operation to finish.")
                                 .clicked()
                             {
@@ -551,7 +579,9 @@ impl App {
                             }
                         }
                         ui.end_row();
-                        ui.label("Storage usage:");
+                    }
+                    SettingsSection::Storage => {
+                        ui.label("Disk usage:");
                         ui.vertical(|ui| {
                             if ui
                                 .add_enabled(!operation_busy, mint_text_button("Measure"))
@@ -731,6 +761,7 @@ enum SettingsSection {
     Cache,
     Interface,
     History,
+    Storage,
     Updates,
     Bitfix,
     CrashReporter,
@@ -742,9 +773,10 @@ const SETTINGS_LEFT: [SettingsSection; 3] = [
     SettingsSection::Cache,
     SettingsSection::Account,
 ];
-const SETTINGS_RIGHT: [SettingsSection; 3] = [
+const SETTINGS_RIGHT: [SettingsSection; 4] = [
     SettingsSection::Interface,
     SettingsSection::History,
+    SettingsSection::Storage,
     SettingsSection::Updates,
 ];
 
@@ -754,7 +786,7 @@ fn contextual_sections(scope: MainTab) -> &'static [SettingsSection] {
         MainTab::Mods => &[Paths, Files, Cache, Account],
         MainTab::Diagnostics if cfg!(windows) => &[Interface, Cache],
         MainTab::Diagnostics => &[Cache],
-        MainTab::History => &[History],
+        MainTab::History => &[History, Storage],
         MainTab::Bitfix => &[Bitfix],
         MainTab::CrashReporter => &[CrashReporter],
         MainTab::NativeMods => &[NativeMods],
@@ -771,6 +803,7 @@ fn section_title(section: SettingsSection) -> &'static str {
         SettingsSection::Cache => "Cache",
         SettingsSection::Interface => "Interface",
         SettingsSection::History => "History",
+        SettingsSection::Storage => "Storage usage",
         SettingsSection::Updates => "Updates",
         SettingsSection::Bitfix => "Bitfix",
         SettingsSection::CrashReporter => "Crash Reporter",
@@ -814,6 +847,22 @@ fn settings_section(
     ui.add_space(2.0);
 }
 
+fn modio_token_issue(
+    parameters: Option<&HashMap<String, String>>,
+    rejected: bool,
+) -> Option<&'static str> {
+    if parameters
+        .and_then(|params| params.get("oauth"))
+        .is_none_or(|token| token.trim().is_empty())
+    {
+        Some("No mod.io access token configured")
+    } else if rejected {
+        Some("The saved mod.io access token was rejected. Configure a new token.")
+    } else {
+        None
+    }
+}
+
 fn settings_title(scope: MainTab) -> &'static str {
     match scope {
         MainTab::Mods => "Mods settings",
@@ -836,6 +885,18 @@ mod settings_scope_tests {
     use super::*;
 
     #[test]
+    fn missing_blank_and_rejected_modio_tokens_show_error() {
+        assert!(modio_token_issue(None, false).is_some());
+        let mut params = HashMap::new();
+        assert!(modio_token_issue(Some(&params), false).is_some());
+        params.insert("oauth".into(), " ".into());
+        assert!(modio_token_issue(Some(&params), false).is_some());
+        params.insert("oauth".into(), "test-token".into());
+        assert!(modio_token_issue(Some(&params), false).is_none());
+        assert!(modio_token_issue(Some(&params), true).is_some());
+    }
+
+    #[test]
     fn settings_layout_grows_path_fields_without_unbounded_width() {
         assert_eq!(settings_path_width(300.0), 100.0);
         assert!(settings_path_width(880.0) > settings_path_width(620.0));
@@ -844,7 +905,10 @@ mod settings_scope_tests {
 
     #[test]
     fn contextual_sections_match_the_active_page() {
-        assert_eq!(contextual_sections(MainTab::History), &[SettingsSection::History]);
+        assert_eq!(
+            contextual_sections(MainTab::History),
+            &[SettingsSection::History, SettingsSection::Storage]
+        );
         assert_eq!(contextual_sections(MainTab::Bitfix), &[SettingsSection::Bitfix]);
         assert_eq!(contextual_sections(MainTab::Mods), &[SettingsSection::Paths, SettingsSection::Files, SettingsSection::Cache, SettingsSection::Account]);
         assert!(contextual_sections(MainTab::Settings).is_empty());
