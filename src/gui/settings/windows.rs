@@ -646,22 +646,15 @@ impl App {
                             }
                             if ui
                                 .add_enabled(!operation_busy, mint_text_button("Measure"))
-                                .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
+                                .on_hover_text("Measure the installation history file; does not delete anything.")
                                 .clicked()
                             {
-                                window.history_storage_notice = Some(match self.state.store.cache_disk_usage() {
-                                    Ok((count, bytes)) => {
-                                        let history_bytes = std::fs::metadata(
-                                            self.state.dirs.data_dir.join("installation_history.json"),
-                                        )
-                                        .map_or(0, |metadata| metadata.len());
-                                        format!(
-                                            "Cache: {:.2} GiB ({count} files)\nHistory: {:.2} MiB",
-                                            bytes as f64 / 1073741824.0,
-                                            history_bytes as f64 / 1048576.0
-                                        )
-                                    }
-                                    Err(error) => format!("Could not measure cache storage: {error}"),
+                                window.history_storage_notice = Some(match std::fs::metadata(
+                                    self.state.dirs.data_dir.join("installation_history.json"),
+                                ) {
+                                    Ok(metadata) => format!("History: {:.2} MiB", metadata.len() as f64 / 1048576.0),
+                                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => "History: 0.00 MiB".into(),
+                                    Err(error) => format!("Could not measure history storage: {error}"),
                                 });
                             }
                         });
@@ -685,7 +678,7 @@ impl App {
                         self.crash_reporter_enable_control(ui, diagnostics_busy);
                         rows.end_row(ui);
                         ui.label("Static Blueprint analysis:");
-                        self.crash_reporter_static_analysis_control(ui, diagnostics_busy, false);
+                        self.crash_reporter_static_analysis_control(ui, diagnostics_busy);
                         rows.end_row(ui);
                     }
                 });

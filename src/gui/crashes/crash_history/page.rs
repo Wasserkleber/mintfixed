@@ -496,9 +496,6 @@ impl App {
                     .halign(egui::Align::Max),
                 );
                 ui.add_space(8.0);
-                ui.separator();
-                self.crash_reporter_static_analysis_control(ui, busy, true);
-                ui.add_space(8.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     // Paint the small crash glyph at the current DPI, as in Bitfix.
                     let (icon_rect, _) =
@@ -572,7 +569,6 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         busy: bool,
-        show_label: bool,
     ) {
         let setting = if self.crash_history.scan_failed {
             None
@@ -604,22 +600,6 @@ impl App {
                 Some(Err(error)) => { ui.weak("Config unavailable").on_hover_text(error); }
                 None => { ui.weak("Unavailable"); }
             }
-        let static_analysis_enabled = !self.crash_history.scan_failed
-            && self
-                .crash_history
-                .reporter_status
-                .as_ref()
-                .is_some_and(|status| matches!(&status.static_analysis, Ok(true)));
-        let static_analysis_label_color = if !static_analysis_enabled {
-            ui.visuals().text_color()
-        } else if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(145, 200, 173)
-        } else {
-            egui::Color32::from_rgb(36, 100, 66)
-        };
-        if show_label {
-            ui.colored_label(static_analysis_label_color, "Static Blueprint analysis:");
-        }
     }
 
     pub(in crate::gui) fn frame_crash_reporter_page(&mut self, ctx: &egui::Context) {
