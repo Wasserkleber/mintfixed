@@ -205,7 +205,7 @@ impl HistoryWindow {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.separator();
-                let buttons = ui.horizontal_wrapped(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
                     let action = |ui: &mut egui::Ui| {
                         let label = "Restore & install";
@@ -222,8 +222,7 @@ impl HistoryWindow {
                         action(ui)
                     };
                     (cancel, confirm)
-                }).inner;
-                buttons
+                }).inner
             });
         let (cancel, confirm) = modal.inner;
         match apply_snapshot_choice(confirm, || {

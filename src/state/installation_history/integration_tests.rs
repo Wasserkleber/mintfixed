@@ -717,18 +717,24 @@ fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
         .iter()
         .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
         .collect();
-    assert_eq!(other_entries.len(), 3);
+    assert_eq!(other_entries.len(), 4);
+    // The edit preceding restoration is recorded independently.
     assert_eq!(
         other_entries[1].snapshot_note.as_deref(),
+        Some("Shared groups changed")
+    );
+    assert!(!other_entries[1].has_snapshot());
+    assert_eq!(
+        other_entries[2].snapshot_note.as_deref(),
         Some("Backup before restore")
     );
     assert_eq!(
-        other_entries[2].snapshot_note.as_deref(),
+        other_entries[3].snapshot_note.as_deref(),
         Some("Shared groups restored")
     );
-    assert!(other_entries[1].has_snapshot());
     assert!(other_entries[2].has_snapshot());
-    assert!(!other_entries[2].has_recorded_files());
+    assert!(other_entries[3].has_snapshot());
+    assert!(!other_entries[3].has_recorded_files());
     assert!(
         history
             .entries

@@ -442,9 +442,7 @@ impl Snapshot {
         };
         let mut checked = std::collections::BTreeSet::new();
         data.for_each_enabled_mod(&data.active_profile, |mc| {
-            if crate::bitfix::is_patch_spec(&mc.spec)
-                || !checked.insert(mc.spec.url.clone())
-            {
+            if crate::bitfix::is_patch_spec(&mc.spec) || !checked.insert(mc.spec.url.clone()) {
                 return;
             }
             let key = config_key(&mc.spec.url);
@@ -473,7 +471,8 @@ impl Snapshot {
                         .cached_modio_name(after.0)
                         .unwrap_or_else(|| mod_label(&mc.spec.url));
                     let version = |id, file| {
-                        store.cached_modio_version_label(id, file)
+                        store
+                            .cached_modio_version_label(id, file)
                             .unwrap_or_else(|| format!("file {file}"))
                     };
                     notice.changed.push(format!(
@@ -491,10 +490,9 @@ impl Snapshot {
                 });
                 match digest {
                     Ok(digest) if digest != file.version => {
-                        notice.changed.push(format!(
-                            "{}: local file changed",
-                            mod_label(&mc.spec.url)
-                        ));
+                        notice
+                            .changed
+                            .push(format!("{}: local file changed", mod_label(&mc.spec.url)));
                     }
                     Ok(_) => {}
                     Err(_) => notice.unknown += 1,
@@ -608,4 +606,3 @@ pub(super) fn available_group_name(original: &str, exists: impl Fn(&str) -> bool
     }
     name
 }
-

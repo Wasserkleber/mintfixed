@@ -328,7 +328,14 @@ impl App {
                                     ui.label("");
                                 }
                                 ui.add_sized(
-                                    egui::vec2(if compact { ui.available_width() } else { path_width }, 0.0),
+                                    egui::vec2(
+                                        if compact {
+                                            ui.available_width()
+                                        } else {
+                                            path_width
+                                        },
+                                        0.0,
+                                    ),
                                     egui::Label::new(
                                         RichText::new(error).color(ui.visuals().error_fg_color),
                                     )
@@ -338,11 +345,18 @@ impl App {
                             }
                         }
                         if compact {
-                            settings_action_row(ui, rows, true, |ui| {
-                                ui.label("Move local mods");
-                            }, |ui| {
-                                consolidate |= move_local_mods_button(ui, window, can_consolidate, true);
-                            });
+                            settings_action_row(
+                                ui,
+                                rows,
+                                true,
+                                |ui| {
+                                    ui.label("Move local mods");
+                                },
+                                |ui| {
+                                    consolidate |=
+                                        move_local_mods_button(ui, window, can_consolidate, true);
+                                },
+                            );
                         }
                         if page {
                             ui.label("App data folder:");
@@ -382,7 +396,8 @@ impl App {
                         }
                         if page {
                             ui.label("Move local mods:");
-                            consolidate |= move_local_mods_button(ui, window, can_consolidate, false);
+                            consolidate |=
+                                move_local_mods_button(ui, window, can_consolidate, false);
                             rows.end_row(ui);
                         }
                         if page {
@@ -460,42 +475,65 @@ impl App {
                             self.modio_token_rejected,
                         );
                         let color = ui.visuals().error_fg_color;
-                        settings_action_row(ui, rows, compact, |ui| {
-                            if let Some(message) = issue {
-                                ui.colored_label(color, if compact { "Access token" } else { "Access token:" })
-                                    .on_hover_text(message);
-                            } else {
-                                ui.label(if compact { "Access token" } else { "Access token:" });
-                            }
-                        }, |ui| {
-                            if let Some(provider_factory) =
-                                ModStore::get_provider_factories().find(|factory| factory.id == "modio")
-                            {
-                                let button = if issue.is_some() {
-                                    mint_text_button(RichText::new("Configure").color(color))
-                                        .stroke(egui::Stroke::new(1.0, color))
-                                } else {
-                                    mint_text_button("Configure")
-                                };
-                                if ui
-                                    .add_enabled(
-                                        !operation_busy
-                                            && !provider_busy
-                                            && !provider_factory.parameters.is_empty(),
-                                        button,
+                        settings_action_row(
+                            ui,
+                            rows,
+                            compact,
+                            |ui| {
+                                if let Some(message) = issue {
+                                    ui.colored_label(
+                                        color,
+                                        if compact {
+                                            "Access token"
+                                        } else {
+                                            "Access token:"
+                                        },
                                     )
-                                    .on_hover_text(issue.unwrap_or("Configure mod.io access token"))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.")
-                                    .clicked()
-                                {
-                                    self.window_provider_parameters = Some(
-                                        WindowProviderParameters::new(provider_factory, &self.state),
-                                    );
+                                    .on_hover_text(message);
+                                } else {
+                                    ui.label(if compact {
+                                        "Access token"
+                                    } else {
+                                        "Access token:"
+                                    });
                                 }
-                            } else {
-                                ui.label("mod.io provider unavailable");
-                            }
-                        });
+                            },
+                            |ui| {
+                                if let Some(provider_factory) = ModStore::get_provider_factories()
+                                    .find(|factory| factory.id == "modio")
+                                {
+                                    let button = if issue.is_some() {
+                                        mint_text_button(RichText::new("Configure").color(color))
+                                            .stroke(egui::Stroke::new(1.0, color))
+                                    } else {
+                                        mint_text_button("Configure")
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            !operation_busy
+                                                && !provider_busy
+                                                && !provider_factory.parameters.is_empty(),
+                                            button,
+                                        )
+                                        .on_hover_text(
+                                            issue.unwrap_or("Configure mod.io access token"),
+                                        )
+                                        .on_disabled_hover_text(
+                                            "Wait for the current operation to finish.",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.window_provider_parameters =
+                                            Some(WindowProviderParameters::new(
+                                                provider_factory,
+                                                &self.state,
+                                            ));
+                                    }
+                                } else {
+                                    ui.label("mod.io provider unavailable");
+                                }
+                            },
+                        );
                     }
                     SettingsSection::Interface => {
                         if page {
@@ -550,12 +588,22 @@ impl App {
                         }
                     }
                     SettingsSection::Cache => {
-                        settings_action_row(ui, rows, compact, |ui| {
-                            ui.label(if compact { "Metadata cache" } else { "Metadata cache:" });
-                        }, |ui| {
-                            let cache_root = &self.state.dirs.cache_dir;
-                            let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
-                            ui.add_enabled_ui(!operation_busy, |ui| {
+                        settings_action_row(
+                            ui,
+                            rows,
+                            compact,
+                            |ui| {
+                                ui.label(if compact {
+                                    "Metadata cache"
+                                } else {
+                                    "Metadata cache:"
+                                });
+                            },
+                            |ui| {
+                                let cache_root = &self.state.dirs.cache_dir;
+                                let mut enabled =
+                                    crate::integrate::metadata_cache::configured(cache_root);
+                                ui.add_enabled_ui(!operation_busy, |ui| {
                                 ui.with_layout(
                                     if compact { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) },
                                     |ui| {
@@ -581,13 +629,23 @@ impl App {
                                     }
                                 });
                             });
-                        });
+                            },
+                        );
 
-                        settings_action_row(ui, rows, compact, |ui| {
-                            ui.label(if compact { "Stop on update errors" } else { "Stop on update errors:" });
-                        }, |ui| {
-                            let config = &mut self.state.config;
-                            if ui
+                        settings_action_row(
+                            ui,
+                            rows,
+                            compact,
+                            |ui| {
+                                ui.label(if compact {
+                                    "Stop on update errors"
+                                } else {
+                                    "Stop on update errors:"
+                                });
+                            },
+                            |ui| {
+                                let config = &mut self.state.config;
+                                if ui
                                 .add_enabled(!operation_busy, toggle_switch(&mut config.strict_cache_update))
                                 .on_disabled_hover_text("Wait for the current operation to finish.")
                                 .on_hover_text("When a mod can't be refreshed (network, rate limit, auth), stop Update cache with an error. Off: warn and keep using the cached version. Mods removed from mod.io never stop it.")
@@ -595,13 +653,23 @@ impl App {
                             {
                                 config.save().unwrap();
                             }
-                        });
+                            },
+                        );
                         if includes_settings(scope, MainTab::Mods) {
-                            settings_action_row(ui, rows, compact, |ui| {
-                                ui.label(if compact { "Archive unused mods" } else { "Archive unused mods:" });
-                            }, |ui| {
-                                let config = &mut self.state.config;
-                                if ui
+                            settings_action_row(
+                                ui,
+                                rows,
+                                compact,
+                                |ui| {
+                                    ui.label(if compact {
+                                        "Archive unused mods"
+                                    } else {
+                                        "Archive unused mods:"
+                                    });
+                                },
+                                |ui| {
+                                    let config = &mut self.state.config;
+                                    if ui
                                     .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
                                     .on_disabled_hover_text("Wait for the current operation to finish.")
                                     .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
@@ -609,7 +677,8 @@ impl App {
                                 {
                                     config.save().unwrap();
                                 }
-                            });
+                                },
+                            );
                         }
                     }
                     SettingsSection::Updates => {
