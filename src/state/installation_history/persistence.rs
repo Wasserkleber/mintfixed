@@ -691,7 +691,11 @@ mod retention_tests {
         };
         bounded_bytes(&mut history, policy, 2).unwrap();
         assert_eq!(
-            history.entries.iter().map(|e| e.unix_seconds).collect::<Vec<_>>(),
+            history
+                .entries
+                .iter()
+                .map(|e| e.unix_seconds)
+                .collect::<Vec<_>>(),
             vec![2, 3]
         );
         bounded_bytes(&mut history, policy, 1).unwrap();

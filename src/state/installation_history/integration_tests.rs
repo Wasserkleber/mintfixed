@@ -175,7 +175,10 @@ fn restoration_backup_is_retained_until_a_later_history_write() {
     restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].snapshot_note.as_deref(), Some("Backup before restore"));
+    assert_eq!(
+        entries[0].snapshot_note.as_deref(),
+        Some("Backup before restore")
+    );
     set_mods(&mut state, &[NEW]);
     install_record(&state, vec![cached_selection(NEW, b"new version")]);
     assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 1);

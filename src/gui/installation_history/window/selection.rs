@@ -75,6 +75,4 @@ mod tests {
         b.profile_id = Some("two".into());
         assert_eq!(restore_selection(&[a], Some(0), &[b]), None);
     }
-
-
 }
