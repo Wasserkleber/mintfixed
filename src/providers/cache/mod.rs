@@ -225,7 +225,7 @@ pub(in crate::providers) fn read_cache_metadata(
     Ok(cache)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlobRef(String);
 
 #[derive(Debug, Snafu)]
@@ -262,6 +262,55 @@ impl BlobCache {
         Ok(BlobRef(hash))
     }
 
+    pub(super) fn disk_usage(&self) -> std::io::Result<(u64, u64)> {
+        let mut bytes = 0_u64;
+        let mut count = 0_u64;
+        for entry in std::fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if entry.file_type()?.is_file() {
+                count += 1;
+                bytes = bytes.saturating_add(entry.metadata()?.len());
+            }
+        }
+        Ok((count, bytes))
+    }
+
+    pub(super) fn hash_of(&self, blob: &BlobRef) -> Option<String> {
+        (blob.0.len() == 64 && blob.0.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| self.get_path(blob))
+            .flatten()
+            .map(|_| blob.0.clone())
+    }
+
+    pub(super) fn verify(&self, blob: &BlobRef, expected: Option<&str>) -> bool {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let Some(hash) = self.hash_of(blob) else {
+            return false;
+        };
+        if expected.is_some_and(|expected| expected != hash) {
+            return false;
+        }
+        let Ok(mut file) = std::fs::File::open(self.path.join(&hash)) else {
+            return false;
+        };
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 65536];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => digest.update(&buffer[..count]),
+                Err(_) => return false,
+            }
+        }
+        hex::encode(digest.finalize()) == hash
+    }
+
     pub(super) fn get_path(&self, blob: &BlobRef) -> Option<PathBuf> {
         let path = self.path.join(&blob.0);
         path.is_file().then_some(path)
@@ -272,6 +321,21 @@ impl BlobCache {
 mod cache_initialization_tests {
     use super::*;
     use crate::providers::{http::HttpProviderCache, modio::ModioCache};
+
+    #[test]
+    fn historical_blob_verification_rejects_missing_or_modified_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = BlobCache::new(dir.path());
+        let blob = cache.write(b"old mod contents").unwrap();
+        let hash = cache.hash_of(&blob).unwrap();
+        assert!(cache.verify(&blob, Some(&hash)));
+        assert!(!cache.verify(&blob, Some("wrong")));
+        let path = cache.get_path(&blob).unwrap();
+        fs::write(&path, b"changed contents").unwrap();
+        assert!(!cache.verify(&blob, Some(&hash)));
+        fs::remove_file(path).unwrap();
+        assert!(!cache.verify(&blob, Some(&hash)));
+    }
 
     #[test]
     fn missing_and_existing_typed_entries() {

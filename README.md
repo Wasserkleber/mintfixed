@@ -26,6 +26,12 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 - Bulk local mod import and configurable storage locations.
 - Dependency warnings, mod replacement recommendations, and improved handling of unavailable mods.
 
+### Installation history
+
+- Profile-specific snapshots and reversible mod changes.
+- Restore configurations with saved version preferences and notices for changed mod versions.
+- Separate Bitfix and read-only DLL history, with configurable retention.
+
 ### Crash diagnostics & compatibility
 
 - Integrated [BP-Crash-Reporter](https://github.com/Elytras/BP-Crash-Reporter) with Blueprint and native crash diagnostics.

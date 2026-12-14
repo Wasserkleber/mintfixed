@@ -120,7 +120,7 @@ pub(super) fn group_option_row(
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(2),
-                ui.visuals().selection.bg_fill,
+                crate::gui::widget_style::selection_button_fill(ui.visuals()),
             );
         }
         let dot = accent.unwrap_or_else(|| {
@@ -134,8 +134,6 @@ pub(super) fn group_option_row(
             .circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 4.0, dot);
         let text_color = if let Some(tint) = accent {
             management_text(ui, tint)
-        } else if highlighted {
-            ui.visuals().selection.stroke.color
         } else {
             ui.visuals().text_color()
         };

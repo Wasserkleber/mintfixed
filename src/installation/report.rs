@@ -114,12 +114,6 @@ impl InstallReport {
             let label = if removed == 1 { "mod" } else { "mods" };
             summary.push_str(&format!(" Skipped {removed} known broken {label}."));
         }
-        match self.asset_conflicts {
-            Some(0) => {}
-            Some(1) => summary.push_str(" 1 asset conflict resolved."),
-            Some(count) => summary.push_str(&format!(" {count} asset conflicts resolved.")),
-            None => summary.push_str(" Asset conflicts not rescanned."),
-        }
         match (
             self.bitfix_active && self.bitfix_scripts_installed == 0,
             self.crash_reporter_installed,
@@ -145,7 +139,9 @@ impl InstallReport {
                 entry.name, entry.location, entry.reason
             ));
         }
-        if self.asset_conflicts.is_some_and(|count| count > 0) {
+        if let Some(count) = self.asset_conflicts.filter(|count| *count > 0) {
+            let noun = if count == 1 { "conflict" } else { "conflicts" };
+            lines.push(format!("{count} asset {noun} resolved."));
             lines.push(
                 "Conflicts count each package (including its sidecars) or standalone file \
                  once per winning/losing mod pair. Contents are not compared. \
@@ -214,7 +210,7 @@ mod tests {
             asset_conflicts: Some(228),
             ..Default::default()
         };
-        let base = "Installed 186 mods. Skipped 0 duplicates. 228 asset conflicts resolved.";
+        let base = "Installed 186 mods. Skipped 0 duplicates.";
         for (bitfix, reporter, suffix) in [
             (false, false, ""),
             (true, false, " Installed Bitfix."),
@@ -260,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn asset_conflict_summary_distinguishes_zero_and_unscanned() {
+    fn asset_conflict_count_is_retained_only_in_details() {
         let mut report = InstallReport {
             installed: 2,
             asset_conflicts: Some(0),
@@ -268,9 +264,11 @@ mod tests {
         };
         assert_eq!(report.summary(), "Installed 2 mods. Skipped 0 duplicates.");
         report.asset_conflicts = Some(1);
-        assert!(report.summary().ends_with("1 asset conflict resolved."));
+        assert_eq!(report.summary(), "Installed 2 mods. Skipped 0 duplicates.");
+        assert!(report.details().contains("1 asset conflict resolved."));
         report.asset_conflicts = Some(3);
-        assert!(report.summary().ends_with("3 asset conflicts resolved."));
+        assert_eq!(report.summary(), "Installed 2 mods. Skipped 0 duplicates.");
+        assert!(report.details().contains("3 asset conflicts resolved."));
         assert!(report.details().contains("See mint.log"));
 
         report
@@ -279,7 +277,7 @@ mod tests {
         assert!(report.details().contains("Example component failure"));
 
         report.asset_conflicts = None;
-        assert!(report.summary().ends_with("Asset conflicts not rescanned."));
+        assert_eq!(report.summary(), "Installed 2 mods. Skipped 0 duplicates.");
         assert!(report.details().contains("Existing PAK reused"));
     }
 }

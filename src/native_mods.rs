@@ -663,6 +663,21 @@ pub fn installed(installation: &DRGInstallation, data_dir: &Path) -> Vec<Entry> 
     read_allowlist(&dir).unwrap_or_default()
 }
 
+/// Read authorization for history without treating malformed or foreign
+/// manifests as a verified empty selection. This never grants authorization.
+pub(crate) fn authorized_for_history(
+    installation: &DRGInstallation,
+    data_dir: &Path,
+) -> Result<Vec<Entry>, String> {
+    let dir = storage_dir(data_dir, installation);
+    match read_bootstrap(&installation.binaries_directory()) {
+        None => Ok(Vec::new()),
+        Some(Ok(_)) if points_to(installation, &dir) => read_allowlist(&dir),
+        Some(Ok(_)) => Err("DLL authorization belongs to another installation data folder".into()),
+        Some(Err(error)) => Err(error),
+    }
+}
+
 /// Whether the game points at a storage folder other than this application data folder's (an
 /// install made with another `--appdata`, say): its authorization is not this Mintfixed's.
 pub fn points_elsewhere(installation: &DRGInstallation, data_dir: &Path) -> bool {
@@ -1039,6 +1054,30 @@ mod tests {
     }
 
     #[test]
+    fn history_authorization_does_not_confuse_foreign_or_invalid_pointers_with_empty() {
+        let g = game();
+        assert!(
+            authorized_for_history(&g.installation, &g.data)
+                .unwrap()
+                .is_empty()
+        );
+        let file = g.file("a.dll", b"MZ a");
+        g.publish(std::slice::from_ref(&file)).unwrap();
+        let entries = authorized_for_history(&g.installation, &g.data).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].sha256, file.2);
+        assert!(authorized_for_history(&g.installation, &g.data.join("foreign")).is_err());
+        fs::write(bootstrap_path(&g.installation), b"invalid pointer").unwrap();
+        assert!(authorized_for_history(&g.installation, &g.data).is_err());
+        disable(&g.installation).unwrap();
+        assert!(
+            authorized_for_history(&g.installation, &g.data)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn publish_installs_and_removes_only_its_own_files() {
         let g = game();
         let a = g.file("a.dll", b"MZ a");
@@ -1169,6 +1208,9 @@ mod tests {
         assert_eq!(prune(&g.installation, &g.data, &trusted).unwrap(), one);
         assert!(!g.dir.join("mintmod_a.dll").exists());
         assert_eq!(g.allowed(), ["mintmod_b.dll"]);
+        let entries = authorized_for_history(&g.installation, &g.data).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, b.0);
         // A hash that no longer matches is dropped too.
         trusted.insert(b.0.clone(), "changed".into());
         assert_eq!(prune(&g.installation, &g.data, &trusted).unwrap(), one);

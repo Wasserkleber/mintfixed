@@ -8,7 +8,6 @@ pub(super) enum Kind {
     Disabled,
     Updated,
     Reordered,
-    Profile,
 }
 
 pub(super) struct Candidate {
@@ -26,6 +25,7 @@ pub(super) fn candidate(kind: Kind, summary: String, edit: Edit) -> Candidate {
             affected_mods: None,
             affected_keys: Vec::new(),
             group_digest: None,
+            cache_guard: None,
         },
     }
 }
@@ -256,7 +256,7 @@ fn action_source(edit: &Edit, snapshot: &Snapshot) -> Option<(bool, String)> {
             (target, config_key(row_spec(row.value.as_ref()?)?))
         }
         Edit::Member { after, .. } => return Some((false, after.spec_key.clone())),
-        Edit::Profile { .. } => return None,
+        Edit::GroupVersion { .. } => return None,
     };
     if target.group_id.is_some() {
         return None;
@@ -274,20 +274,13 @@ pub(super) fn diagnostic_key(sourced: &SourcedChange) -> Option<AttributionKey> 
         Change::Disabled(_) => Kind::Disabled,
         Change::Updated { .. } => Kind::Updated,
         Change::Reordered { .. } => Kind::Reordered,
-        Change::ProfileSwitched => Kind::Profile,
         _ => return None,
     };
-    if kind == Kind::Profile {
-        return Some((kind, None));
-    }
     let source = sourced.1.as_ref().filter(|(_, key)| !key.is_empty())?;
     Some((kind, Some(source.clone())))
 }
 
 pub(super) fn candidate_key(candidate: &Candidate, snapshot: &Snapshot) -> Option<AttributionKey> {
-    if candidate.kind == Kind::Profile && matches!(&candidate.action.edit, Edit::Profile { .. }) {
-        return Some((Kind::Profile, None));
-    }
     if candidate.kind == Kind::Reordered
         || (candidate.kind == Kind::Updated
             && !matches!(

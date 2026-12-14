@@ -1,6 +1,14 @@
 use super::*;
 use controls::Category;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HistoryScope {
+    #[default]
+    Profile,
+    Global,
+    Dlls,
+}
+
 #[derive(Default)]
 pub(in crate::gui) struct HistoryWindow {
     open: bool,
@@ -10,10 +18,27 @@ pub(in crate::gui) struct HistoryWindow {
     error: Option<String>,
     feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
+    pending_snapshot: Option<(usize, Entry)>,
+    snapshot_preview: Option<Result<installation_history::RestorePreview, String>>,
+    snapshot_changes_expanded: bool,
+    snapshot_versions_expanded: bool,
+    snapshot_opened_at: Option<f64>,
+    snapshot_version_check: Option<confirmation::SnapshotVersionCheck>,
+    snapshot_restore_error: Option<String>,
+    recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
+    recovery_notice: Option<String>,
+    recovery_progress: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        usize,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )>,
     search: String,
     reversible_only: bool,
     category: Category,
+    scope: HistoryScope,
+    active_profile_id: Option<String>,
     selected: Option<usize>,
+    selection_cleared_by_user: bool,
     selection_generation: u64,
     refresh_requested: bool,
 }
@@ -88,9 +113,115 @@ impl HistoryWindow {
         }
     }
 
+    pub(in crate::gui) fn recovery_busy(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    fn start_recovery(
+        &mut self,
+        ctx: &egui::Context,
+        state: &State,
+        requests: Vec<(crate::providers::ModSpecification, String)>,
+    ) {
+        if self.recovery.is_some() {
+            return;
+        }
+        let store = state.store.clone();
+        let ctx = ctx.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.recovery = Some(receiver);
+        self.recovery_notice = None;
+        self.feedback = None;
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let count = requests.len();
+        self.recovery_progress = Some((progress.clone(), count, cancelled.clone()));
+        tokio::spawn(async move {
+            let result = async {
+                for (spec, hash) in requests {
+                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err(
+                            "Recovery cancelled; already verified files remain cached".into()
+                        );
+                    }
+                    store
+                        .recover_historical_mod(&spec, &hash)
+                        .await
+                        .map_err(|error| format!("{}: {error}", spec.url))?;
+                    progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    ctx.request_repaint();
+                }
+                Ok(count)
+            }
+            .await;
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    // Poll even after navigation away from History, so the shared operation
+    // gate is always released and a completed download never alters a profile.
+    pub(in crate::gui) fn poll_recovery(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.recovery else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(count)) => {
+                self.recovery_notice = Some(format!(
+                    "Verified {count} historical mod.io files. Select Restore or Revert to apply them."
+                ));
+                self.recovery = None;
+            }
+            Ok(Err(error)) => {
+                self.feedback = Some(error);
+                self.recovery = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.feedback = Some("Historical file recovery stopped unexpectedly".into());
+                self.recovery = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
     pub(in crate::gui) fn close_page(&mut self) {
         self.open = false;
         self.pending = None;
+        self.pending_snapshot = None;
+    }
+
+    fn entry_visible(&self, entry: &Entry) -> bool {
+        match self.scope {
+            HistoryScope::Profile => {
+                self.active_profile_id.is_some()
+                    && entry.profile_id == self.active_profile_id
+                    && !entry.global
+            }
+            HistoryScope::Global => entry.global && !entry.is_dll_history(),
+            HistoryScope::Dlls => entry.is_dll_history(),
+        }
+    }
+
+    fn entry_matches(&self, index: usize, query: &str, current_snapshot: Option<usize>) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        if !self.entry_visible(entry) {
+            return false;
+        }
+        let query = list::snapshot_query(entry, query, current_snapshot == Some(index));
+        entry
+            .changes
+            .iter()
+            .any(|change| self.matching(change, query))
+            || (entry.changes.is_empty()
+                && (entry.has_snapshot()
+                    || entry.snapshot_note.as_deref() == Some("Reverted configuration change"))
+                && self.category == Category::All
+                && !self.reversible_only
+                && query.is_empty())
     }
 
     fn select(&mut self, selected: Option<usize>) {
@@ -100,19 +231,90 @@ impl HistoryWindow {
         }
     }
 
-    pub(in crate::gui) fn show_page(&mut self, ui: &mut egui::Ui, state: &mut State, busy: bool) {
+    fn click_snapshot(&mut self, index: usize) {
+        self.pending = None;
+        self.pending_snapshot = None;
+        let selected = selection::toggle_selection(self.selected, index);
+        self.selection_cleared_by_user = selected.is_none();
+        self.select(selected);
+    }
+
+    fn synchronize_selection(&mut self, query: &str, current_snapshot: Option<usize>) {
+        if self.selection_cleared_by_user {
+            return;
+        }
+        let selected_visible = self
+            .selected
+            .is_some_and(|index| self.entry_matches(index, query, current_snapshot));
+        if !selected_visible {
+            let selected = (0..self.entries.len())
+                .rev()
+                .find(|&index| self.entry_matches(index, query, current_snapshot));
+            self.select(selected);
+        }
+    }
+
+    pub(in crate::gui) fn show_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut State,
+        busy: bool,
+    ) -> bool {
         if !self.open {
             self.open(&state.dirs.data_dir);
         }
         let ctx = ui.ctx().clone();
         self.poll_refresh(&ctx);
+        let profile_id = state
+            .mod_data
+            .try_get_active_profile()
+            .map(|profile| installation_history::profile_key(&profile.id));
+        if self.active_profile_id != profile_id {
+            self.active_profile_id = profile_id;
+            self.selection_cleared_by_user = false;
+            self.pending = None;
+            self.pending_snapshot = None;
+            self.select(None);
+        }
+        let scope = self.scope;
         self.controls(ui);
+        if self.scope != scope {
+            self.selection_cleared_by_user = false;
+            self.pending = None;
+            self.pending_snapshot = None;
+            self.select(None);
+        }
         ui.add_space(crate::gui::App::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
         if !state.config.installation_history_enabled {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 "Recording is disabled in Settings.",
             );
+        }
+        if self.recovery_busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                if let Some((progress, total, cancelled)) = &self.recovery_progress {
+                    let done = progress.load(std::sync::atomic::Ordering::Relaxed);
+                    ui.label(format!("Historical files: {done}/{total}"));
+                    if ui
+                        .add_enabled(
+                            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                            crate::gui::mint_text_button("Cancel"),
+                        )
+                        .on_hover_text("Stop after the current file finishes")
+                        .clicked()
+                    {
+                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+        if let Some(message) = &self.recovery_notice {
+            ui.label(message);
+            if ui.small_button("Dismiss recovery message").clicked() {
+                self.recovery_notice = None;
+            }
         }
         if let Some(message) = &self.feedback {
             ui.horizontal_wrapped(|ui| {
@@ -128,24 +330,12 @@ impl HistoryWindow {
         }
         let busy = busy || self.error.is_some();
         let query = self.search.trim().to_lowercase();
-        let selected_visible = self
-            .selected
-            .and_then(|index| self.entries.get(index))
-            .is_some_and(|entry| {
-                entry
-                    .changes
-                    .iter()
-                    .any(|change| self.matching(change, &query))
-            });
-        if !selected_visible {
-            let selected = self.entries.iter().rposition(|entry| {
-                entry
-                    .changes
-                    .iter()
-                    .any(|change| self.matching(change, &query))
-            });
-            self.select(selected);
-        }
+        let current_snapshot = if self.scope == HistoryScope::Profile && self.error.is_none() {
+            Entry::current_snapshot_index(&self.entries, &state.mod_data)
+        } else {
+            None
+        };
+        self.synchronize_selection(&query, current_snapshot);
         let height = ui.available_height().max(0.0);
         // Match Crash Reporter's wide master/detail layout and narrow stacked fallback.
         if ui.available_width() >= 700.0 {
@@ -159,19 +349,25 @@ impl HistoryWindow {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = original_spacing;
                         ui.set_max_width(width);
-                        self.list_ui(ui, height, &query);
+                        self.list_ui(ui, height, &query, current_snapshot);
                     },
                 );
                 ui.add(egui::Separator::default().spacing(1.0));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.x = original_spacing;
-                    self.details_ui(ui, height, busy, &query);
+                    self.details_ui(ui, height, busy, &query, current_snapshot);
                 });
             });
         } else {
-            self.list_ui(ui, (height * 0.30).max(50.0), &query);
+            self.list_ui(ui, (height * 0.30).max(50.0), &query, current_snapshot);
             ui.separator();
-            self.details_ui(ui, ui.available_height().max(0.0), busy, &query);
+            self.details_ui(
+                ui,
+                ui.available_height().max(0.0),
+                busy,
+                &query,
+                current_snapshot,
+            );
         }
         if self.refresh_requested {
             self.refresh_requested = false;
@@ -179,6 +375,7 @@ impl HistoryWindow {
             ctx.request_repaint();
         }
         self.confirm_pending(&ctx, state, busy);
+        self.confirm_snapshot(&ctx, state, busy)
     }
 }
 
@@ -187,3 +384,126 @@ mod controls;
 mod details;
 mod list;
 mod selection;
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn deselection_survives_subsequent_frames_and_refresh() {
+        let entries = [1, 2]
+            .into_iter()
+            .map(|timestamp| {
+                serde_json::from_value(serde_json::json!({
+                    "unix_seconds": timestamp,
+                    "mintfixed_version": "test",
+                    "changes": [{"Added": "a.pak"}],
+                    "global": true
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut window = HistoryWindow {
+            scope: HistoryScope::Global,
+            entries,
+            ..Default::default()
+        };
+        window.synchronize_selection("", None);
+        assert_eq!(window.selected, Some(1));
+        window.click_snapshot(0);
+        window.synchronize_selection("", None);
+        assert_eq!(window.selected, Some(0));
+        window.click_snapshot(0);
+        let generation = window.selection_generation;
+        for _ in 0..3 {
+            window.synchronize_selection("", None);
+            assert_eq!(window.selected, None);
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok(window.entries.clone())).unwrap();
+        window.loading = Some(receiver);
+        window.poll_refresh(&egui::Context::default());
+        window.synchronize_selection("", None);
+        assert_eq!(window.selected, None);
+        assert_eq!(window.selection_generation, generation);
+        window.click_snapshot(1);
+        window.synchronize_selection("", None);
+        assert_eq!(window.selected, Some(1));
+    }
+
+    fn search_entry(note: Option<&str>, changes: serde_json::Value) -> Entry {
+        serde_json::from_value(serde_json::json!({
+            "unix_seconds": 1,
+            "mintfixed_version": "test",
+            "changes": changes,
+            "profile_id": "profile",
+            "snapshot_note": note,
+            "snapshot": {
+                "profile": "profile",
+                "rows": [],
+                "lua": [],
+                "members": []
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn snapshot_search_matches_displayed_titles_and_original_notes() {
+        let mut window = HistoryWindow {
+            active_profile_id: Some("profile".into()),
+            entries: vec![
+                search_entry(Some("Backup before restore"), serde_json::json!([])),
+                search_entry(
+                    Some("Restored configuration (recorded versions)"),
+                    serde_json::json!([{"RemovedFromList": "https://mod.io/g/drg/m/preset-framework"}]),
+                ),
+            ],
+            ..Default::default()
+        };
+        assert!(window.entry_matches(0, "pre-restore snapshot", Some(1)));
+        assert!(window.entry_matches(0, "backup before restore", Some(1)));
+        assert!(window.entry_matches(1, "snapshot restored", Some(1)));
+        assert!(window.entry_matches(1, "current configuration", Some(1)));
+        assert!(!window.entry_matches(0, "current configuration", Some(1)));
+        assert!(!window.entry_matches(1, "current configuration", None));
+        assert!(window.entry_matches(1, "removed preset framework", Some(1)));
+        assert!(!window.entry_matches(0, "preset framework", Some(1)));
+        window.synchronize_selection("pre-restore snapshot", Some(1));
+        assert_eq!(window.selected, Some(0));
+        window.synchronize_selection("current configuration", Some(1));
+        assert_eq!(window.selected, Some(1));
+
+        window.category = Category::Membership;
+        assert!(window.entry_matches(1, "snapshot restored", Some(1)));
+        assert!(!window.entry_matches(0, "pre-restore snapshot", Some(1)));
+        window.category = Category::Updated;
+        assert!(!window.entry_matches(1, "snapshot restored", Some(1)));
+        window.category = Category::All;
+        window.reversible_only = true;
+        assert!(!window.entry_matches(1, "current configuration", Some(1)));
+        assert!(!window.entry_matches(0, "pre-restore snapshot", Some(1)));
+    }
+
+    #[test]
+    fn dll_history_is_not_mixed_into_bitfix_or_profile_history() {
+        let mut window = HistoryWindow::default();
+        let mut entry: Entry = serde_json::from_value(serde_json::json!({
+            "unix_seconds": 1,
+            "mintfixed_version": "test",
+            "changes": [],
+            "global": true,
+            "profile_id": "dll:game"
+        }))
+        .unwrap();
+        assert!(!window.entry_visible(&entry));
+        window.scope = HistoryScope::Global;
+        assert!(!window.entry_visible(&entry));
+        window.scope = HistoryScope::Dlls;
+        assert!(window.entry_visible(&entry));
+        entry.profile_id = None;
+        assert!(!window.entry_visible(&entry));
+        window.scope = HistoryScope::Global;
+        assert!(window.entry_visible(&entry));
+    }
+}

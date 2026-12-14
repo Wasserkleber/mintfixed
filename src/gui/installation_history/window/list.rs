@@ -1,7 +1,13 @@
 use super::*;
 
 impl HistoryWindow {
-    pub(super) fn list_ui(&mut self, ui: &mut egui::Ui, height: f32, query: &str) {
+    pub(super) fn list_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        query: &str,
+        current_snapshot: Option<usize>,
+    ) {
         let top = ui.cursor().top();
         // Compact pane header; leave the main page heading and filters alone.
         crate::gui::installation_history::page::mini_toolbar(ui)
@@ -48,14 +54,16 @@ impl HistoryWindow {
             .show(ui, |ui| {
                 let mut count = 0;
                 for (index, entry) in self.entries.iter().enumerate().rev() {
+                    if !self.entry_matches(index, query, current_snapshot) {
+                        continue;
+                    }
+                    let change_query =
+                        snapshot_query(entry, query, current_snapshot == Some(index));
                     let matches = entry
                         .changes
                         .iter()
-                        .filter(|change| self.matching(change, query))
+                        .filter(|change| self.matching(change, change_query))
                         .count();
-                    if matches == 0 {
-                        continue;
-                    }
                     let visual_index = count;
                     count += 1;
                     let active = self.selected == Some(index);
@@ -65,26 +73,46 @@ impl HistoryWindow {
                     } else {
                         visuals.widgets.inactive.text_color()
                     };
-                    let secondary = if active {
-                        foreground
-                    } else {
-                        crate::gui::widget_style::secondary_text_color(visuals)
-                    };
+                    let secondary = crate::gui::widget_style::secondary_text_color(visuals);
                     let font_id = egui::TextStyle::Button.resolve(ui.style());
                     let mut label = egui::text::LayoutJob::default();
                     label.wrap.max_rows = 2;
-                    let (title, title_kind) = entry_snapshot_title(entry);
-                    let title_color = if title_kind == Some("Profile switched") {
-                        change_color(ui, "Profile switched")
-                    } else if active {
-                        foreground
-                    } else {
-                        title_kind.map_or_else(
-                            || crate::gui::widget_style::heading_color(ui.visuals()),
-                            |kind| change_color(ui, kind),
+                    let (historical_title, historical_kind) = entry_snapshot_title(entry);
+                    let current = current_snapshot == Some(index);
+                    let (title, title_kind) = if current {
+                        (
+                            "Current configuration".to_owned(),
+                            Some("Current configuration"),
                         )
+                    } else {
+                        (historical_title.clone(), historical_kind)
                     };
+                    let title_color = title_kind.map_or_else(
+                        || {
+                            if active {
+                                foreground
+                            } else {
+                                crate::gui::widget_style::heading_color(ui.visuals())
+                            }
+                        },
+                        |kind| change_color(ui, kind),
+                    );
                     let visible_title = fit_snapshot_title(ui, &title, &font_id, title_color);
+                    let mut tooltip_title = title.clone();
+                    if current {
+                        tooltip_title.push('\n');
+                        tooltip_title.push_str(&historical_title);
+                    }
+                    if let Some(note) = entry.snapshot_note.as_deref()
+                        && note != historical_title
+                        && !matches!(
+                            note,
+                            "Restored configuration" | "Restored configuration (recorded versions)"
+                        )
+                    {
+                        tooltip_title.push('\n');
+                        tooltip_title.push_str(note);
+                    }
                     label.append(
                         &format!("{visible_title}\n"),
                         0.0,
@@ -94,13 +122,18 @@ impl HistoryWindow {
                             ..Default::default()
                         },
                     );
-                    let summary = if matches == entry.changes.len() {
-                        change_count(matches)
-                    } else {
-                        format!("{matches} of {} changes", entry.changes.len())
+                    let summary =
+                        snapshot_change_summary(entry.changes.len(), matches, historical_kind);
+                    let age = age_label(entry.unix_seconds);
+                    let subtitle = match &summary {
+                        Some(summary) => format!("{age} · {summary}"),
+                        None => age,
                     };
+                    let tooltip_summary = summary
+                        .as_ref()
+                        .map_or_else(String::new, |summary| format!("\n{summary}"));
                     label.append(
-                        &format!("{} · {summary}", age_label(entry.unix_seconds)),
+                        &subtitle,
                         0.0,
                         egui::TextFormat {
                             font_id,
@@ -122,9 +155,9 @@ impl HistoryWindow {
                                         label,
                                     )
                                     .on_hover_text(format!(
-                                        "{title}\n{}\n{summary}\n{}",
-                                        snapshot_timestamp(entry.unix_seconds),
-                                        entry.mintfixed_version
+                                        "{}\n{}{tooltip_summary}",
+                                        tooltip_title,
+                                        snapshot_timestamp(entry.unix_seconds)
                                     ))
                                 },
                             )
@@ -146,16 +179,13 @@ impl HistoryWindow {
                 }
             });
         if let Some(index) = selected {
-            self.select(Some(index));
+            self.click_snapshot(index);
         }
     }
 }
 
 // Snapshot titles describe recorded changes, not filtered subsets.
 fn snapshot_kind(change: &Change) -> (&str, String) {
-    if matches!(change, Change::Reversible(action) if action.summary == "Active profile changed") {
-        return ("Profile switched", String::new());
-    }
     change_display(change)
 }
 
@@ -178,30 +208,61 @@ fn snapshot_category(kind: &str) -> &'static str {
     }
 }
 
-// Use recorded names, not the current configuration: old profiles may be renamed
-// or deleted. Plain "to" avoids the missing arrow glyph in some Mintfixed fonts.
-fn entry_snapshot_title(entry: &Entry) -> (String, Option<&str>) {
-    let (title, kind) = snapshot_title(&entry.changes);
-    if kind == Some("Profile switched")
-        && let Some((before, after)) = &entry.profile_transition
-        && !before.trim().is_empty()
-        && !after.trim().is_empty()
-    {
-        return (format!("{before} to {after}"), kind);
+fn snapshot_change_summary(total: usize, matches: usize, kind: Option<&str>) -> Option<String> {
+    if total == 0 && kind == Some("Pre-restore snapshot") {
+        None
+    } else if matches == total {
+        Some(change_count(matches))
+    } else {
+        Some(format!("{matches} of {total} changes"))
     }
-    (title, kind)
+}
+
+fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
+    match note {
+        "Restored configuration" | "Restored configuration (recorded versions)" => {
+            ("Snapshot restored", Some("Snapshot restored"))
+        }
+        "Shared groups restored" => (note, Some("Snapshot restored")),
+        "Initial configuration" => (note, Some("Initial configuration")),
+        "Backup before restore" => ("Pre-restore snapshot", Some("Pre-restore snapshot")),
+        "Backup before restore (completion not recorded)" => (
+            "Pre-restore snapshot (incomplete)",
+            Some("Pre-restore snapshot"),
+        ),
+        _ => (note, None),
+    }
+}
+
+// A snapshot-title match selects the event, not an individual change.
+// Category and revertible filters still apply to every change in that event.
+pub(super) fn snapshot_query<'a>(entry: &Entry, query: &'a str, current: bool) -> &'a str {
+    if query.is_empty()
+        || (current && "current configuration".contains(query))
+        || entry_snapshot_title(entry).0.to_lowercase().contains(query)
+        || entry
+            .snapshot_note
+            .as_ref()
+            .is_some_and(|note| note.to_lowercase().contains(query))
+    {
+        ""
+    } else {
+        query
+    }
+}
+
+fn entry_snapshot_title(entry: &Entry) -> (String, Option<&str>) {
+    if let Some(note) = &entry.snapshot_note {
+        let (title, kind) = snapshot_note_title(note);
+        return (title.to_owned(), kind);
+    }
+    snapshot_title(&entry.changes)
 }
 
 fn snapshot_title(changes: &[Change]) -> (String, Option<&str>) {
     let Some(first) = changes.first() else {
         return ("Installation snapshot".into(), None);
     };
-    if changes.iter().any(|change| {
-        matches!(change, Change::ProfileSwitched)
-            || matches!(change, Change::Reversible(action) if action.summary == "Active profile changed")
-    }) {
-        return ("Profile switched".into(), Some("Profile switched"));
-    }
     let (kind, detail) = snapshot_kind(first);
     if changes.len() == 1 {
         let title = if detail.is_empty() {
@@ -341,7 +402,7 @@ mod snapshot_title_tests {
     }
 
     #[test]
-    fn snapshot_titles_summarize_all_changes_without_guessing_a_profile_switch() {
+    fn snapshot_titles_summarize_all_changes() {
         let selected = Change::Added("a.pak".into());
         let removed = Change::Removed("b.pak".into());
         let enabled = Change::Enabled("c.pak".into());
@@ -359,31 +420,53 @@ mod snapshot_title_tests {
             snapshot_title(&[selected.clone(), removed, enabled, disabled]).0,
             "1 disabled, 1 enabled, 1 selected, 1 more"
         );
+    }
+
+    #[test]
+    fn restoration_notes_use_short_titles_and_distinct_accents() {
         assert_eq!(
-            snapshot_title(&[selected, Change::ProfileSwitched]).0,
-            "Profile switched"
+            snapshot_note_title("Restored configuration (recorded versions)"),
+            ("Snapshot restored", Some("Snapshot restored"))
+        );
+        assert_eq!(
+            snapshot_note_title("Restored configuration"),
+            ("Snapshot restored", Some("Snapshot restored"))
+        );
+        assert_eq!(
+            snapshot_note_title("Backup before restore"),
+            ("Pre-restore snapshot", Some("Pre-restore snapshot"))
+        );
+        assert_eq!(
+            snapshot_note_title("Backup before restore (completion not recorded)"),
+            (
+                "Pre-restore snapshot (incomplete)",
+                Some("Pre-restore snapshot")
+            )
+        );
+        assert_eq!(
+            snapshot_note_title("Initial configuration"),
+            ("Initial configuration", Some("Initial configuration"))
         );
     }
 
     #[test]
-    fn named_profile_switch_title_uses_historical_names_and_legacy_fallback() {
-        let mut entry: Entry = serde_json::from_value(serde_json::json!({
-            "unix_seconds": 1,
-            "mintfixed_version": "test",
-            "changes": ["ProfileSwitched", {"Added": "example.pak"}]
-        }))
-        .unwrap();
+    fn backup_subtitle_omits_only_empty_change_counts() {
         assert_eq!(
-            entry_snapshot_title(&entry),
-            ("Profile switched".into(), Some("Profile switched"))
+            snapshot_change_summary(0, 0, Some("Pre-restore snapshot")),
+            None
         );
-        entry.profile_transition = Some(("Default".into(), "Modded".into()));
         assert_eq!(
-            entry_snapshot_title(&entry),
-            ("Default to Modded".into(), Some("Profile switched"))
+            snapshot_change_summary(0, 0, None),
+            Some("0 changes".into())
         );
-        entry.changes = vec![Change::AddedToList("a.pak".into())];
-        assert_eq!(entry_snapshot_title(&entry).0, "Added a.pak");
+        assert_eq!(
+            snapshot_change_summary(1, 1, Some("Pre-restore snapshot")),
+            Some("1 change".into())
+        );
+        assert_eq!(
+            snapshot_change_summary(2, 1, None),
+            Some("1 of 2 changes".into())
+        );
     }
 
     #[test]

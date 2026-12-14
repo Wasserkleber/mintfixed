@@ -1,0 +1,845 @@
+//! Disk-backed history workflows. No game installation, network, or mod.io
+//! credentials are needed; the cached file bytes and metadata are synthetic.
+use super::*;
+use crate::{
+    Dirs,
+    providers::{ModSpecification, ModStore},
+    state::{ModConfig, ModData_v0_1_0, ModOrGroup, State},
+};
+use serde_json::json;
+
+const SOURCE: &str = "https://mod.io/g/drg/m/history-test#12";
+const OLD: &str = "https://mod.io/g/drg/m/history-test#12/1";
+const NEW: &str = "https://mod.io/g/drg/m/history-test#12/2";
+
+fn spec(url: &str) -> ModSpecification {
+    ModSpecification::new(url.into())
+}
+
+fn config(url: &str) -> ModConfig {
+    ModConfig {
+        id: crate::state::new_id(),
+        spec: spec(url),
+        description: None,
+        required: false,
+        member_id: None,
+        enabled: true,
+        priority: 0,
+    }
+}
+
+fn state_at(root: &Path) -> State {
+    State::init(Dirs::from_path(root).unwrap()).unwrap()
+}
+
+fn fixture() -> (tempfile::TempDir, State) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_at(dir.path());
+    **state.mod_data = ModData_v0_1_0::default();
+    state.mod_data.save().unwrap();
+    (dir, state)
+}
+
+fn set_mods(state: &mut State, urls: &[&str]) {
+    state.mod_data.get_active_profile_mut().mods = urls
+        .iter()
+        .map(|url| ModOrGroup::Individual(config(url)))
+        .collect();
+    state.mod_data.save().unwrap();
+}
+
+fn profile_urls(state: &State) -> Vec<String> {
+    state
+        .mod_data
+        .get_active_profile()
+        .mods
+        .iter()
+        .map(|row| match row {
+            ModOrGroup::Individual(mc) => mc.spec.url.clone(),
+            _ => panic!("expected standalone mod"),
+        })
+        .collect()
+}
+
+fn install_record(state: &State, files: Vec<SelectedMod>) {
+    let profile = state.mod_data.get_active_profile();
+    let context = Context::new(Some(&profile.id), Vec::new(), false)
+        .with_profile_name(&state.mod_data.active_profile)
+        .with_reversal(state);
+    record_with_context_policy(
+        &state.dirs.data_dir,
+        Some(("test", files)),
+        Some(context),
+        state.config.installation_history_retention,
+        Some(&state.mod_data),
+    )
+    .unwrap();
+}
+
+fn hash(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn cache_store(dir: &Path, latest: u32) -> std::sync::Arc<ModStore> {
+    fs::create_dir_all(dir.join("blobs")).unwrap();
+    let old = hash(b"old version");
+    let new = hash(b"new version");
+    fs::write(dir.join("blobs").join(&old), b"old version").unwrap();
+    fs::write(dir.join("blobs").join(&new), b"new version").unwrap();
+    let metadata = json!({
+        "version": "0.0.0",
+        "cache": {
+            "modio": {
+                "type": "ModioCache",
+                "mod_id_map": {"history-test": 12},
+                "mods": {"12": {
+                    "name_id": "history-test",
+                    "name": "History test",
+                    "latest_modfile": latest,
+                    "modfiles": [{"id": latest, "date_added": 0, "version": null, "changelog": null}],
+                    "tags": []
+                }},
+                "dependencies": {"12": []},
+                "modfile_blobs": {"1": old, "2": new},
+                "last_update_time": null
+            }
+        }
+    });
+    fs::write(
+        dir.join("cache.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    ModStore::new(dir, &HashMap::new()).unwrap().into()
+}
+
+fn cached_selection(url: &str, bytes: &[u8]) -> SelectedMod {
+    SelectedMod::new(SOURCE, Some(url), None).with_blob_hash(Some(hash(bytes)))
+}
+
+#[test]
+fn installed_snapshot_round_trip_restores_configuration_after_restart() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 1);
+    let original = profile_urls(&state);
+    set_mods(&mut state, &[NEW]);
+    drop(state);
+
+    let mut state = state_at(dir.path());
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    assert_eq!(profile_urls(&state), original);
+    drop(state);
+
+    let state = state_at(dir.path());
+    assert_eq!(profile_urls(&state), original);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries[1].snapshot_note.as_deref(),
+        Some("Backup before restore")
+    );
+    assert_eq!(
+        entries[2].snapshot_note.as_deref(),
+        Some("Restored configuration")
+    );
+}
+
+#[test]
+fn identical_snapshot_restore_leaves_history_unchanged_but_allows_installation() {
+    let (dir, mut state) = fixture();
+    state.store = cache_store(&dir.path().join("cache-fixture"), 2);
+    set_mods(&mut state, &[SOURCE]);
+    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    state.mod_data.save().unwrap();
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let path = state.dirs.data_dir.join(FILE_NAME);
+    let history = fs::read(&path).unwrap();
+    let configuration = serde_json::to_value(&**state.mod_data).unwrap();
+    for _ in 0..2 {
+        restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), history);
+        assert_eq!(
+            serde_json::to_value(&**state.mod_data).unwrap(),
+            configuration
+        );
+    }
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[1].has_recorded_files());
+}
+
+#[test]
+fn restore_backup_itself_can_be_restored() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![]);
+    set_mods(&mut state, &[NEW]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 1, &entries[1]).unwrap();
+    assert_eq!(profile_urls(&state), [NEW]);
+    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 5);
+}
+
+#[test]
+fn restoration_backup_is_retained_until_a_later_history_write() {
+    let (_dir, mut state) = fixture();
+    state
+        .config
+        .installation_history_retention
+        .records_per_scope = 1;
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    set_mods(&mut state, &[NEW]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].snapshot_note.as_deref(),
+        Some("Backup before restore")
+    );
+    set_mods(&mut state, &[NEW]);
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 1);
+}
+
+#[test]
+fn snapshot_cannot_restore_into_different_profile_even_with_same_mods() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    install_record(&state, vec![]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    state
+        .mod_data
+        .profiles
+        .insert("other".into(), Default::default());
+    state.mod_data.active_profile = "other".into();
+    set_mods(&mut state, &[SOURCE]);
+    let before = serde_json::to_value(&**state.mod_data).unwrap();
+    let history = fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap();
+    assert!(restore_snapshot(&mut state, 0, &entries[0]).is_err());
+    assert_eq!(serde_json::to_value(&**state.mod_data).unwrap(), before);
+    assert_eq!(
+        fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(),
+        history
+    );
+}
+
+#[test]
+fn renamed_profile_keeps_snapshot_identity() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let profile = state.mod_data.profiles.remove("default").unwrap();
+    state.mod_data.profiles.insert("renamed".into(), profile);
+    state.mod_data.active_profile = "renamed".into();
+    set_mods(&mut state, &[NEW]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    assert_eq!(state.mod_data.active_profile, "renamed");
+    assert_eq!(profile_urls(&state), [OLD]);
+}
+
+#[test]
+fn deleted_and_recreated_profile_does_not_inherit_snapshot() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    state
+        .mod_data
+        .profiles
+        .insert("default".into(), Default::default());
+    set_mods(&mut state, &[NEW]);
+    assert!(restore_snapshot(&mut state, 0, &entries[0]).is_err());
+    assert_eq!(profile_urls(&state), [NEW]);
+}
+
+#[test]
+fn stale_snapshot_index_cannot_restore_a_different_record() {
+    let (_dir, mut state) = fixture();
+    state
+        .config
+        .installation_history_retention
+        .records_per_scope = 1;
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![]);
+    let old = load(&state.dirs.data_dir).unwrap();
+    set_mods(&mut state, &[NEW]);
+    install_record(&state, vec![]);
+    assert!(restore_snapshot(&mut state, 0, &old[0]).is_err());
+    assert_eq!(profile_urls(&state), [NEW]);
+}
+
+#[test]
+fn history_restore_does_not_create_lock_file() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    set_mods(&mut state, &[NEW]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    assert_eq!(profile_urls(&state), [OLD]);
+    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 3);
+    assert!(
+        !state
+            .dirs
+            .data_dir
+            .join("installation_history.lock")
+            .exists()
+    );
+}
+
+#[test]
+fn concurrent_history_writers_preserve_both_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        let path = dir.path();
+        for profile in ["first", "second"] {
+            scope.spawn(move || {
+                record_with_context_policy(
+                    path,
+                    Some(("test", vec![])),
+                    Some(Context::new(Some(profile), vec![], false)),
+                    HistoryRetention::default(),
+                    None,
+                )
+                .unwrap();
+            });
+        }
+    });
+    let history = read_history(dir.path()).unwrap();
+    assert!(history.profiles.contains_key(&profile_key("first")));
+    assert!(history.profiles.contains_key(&profile_key("second")));
+    assert!(!dir.path().join("installation_history.lock").exists());
+}
+
+#[test]
+fn restored_configuration_does_not_claim_verified_files() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[OLD]);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    set_mods(&mut state, &[NEW]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert!(!entries[1].has_recorded_files());
+    assert!(!entries[2].has_recorded_files());
+    restore_snapshot(&mut state, 1, &entries[1]).unwrap();
+    assert_eq!(profile_urls(&state), [NEW]);
+}
+
+#[test]
+fn local_restore_notifies_changed_bytes_and_preserves_source() {
+    let (dir, mut state) = fixture();
+    let file = dir.path().join("mod.pak");
+    fs::write(&file, b"recorded bytes").unwrap();
+    let url = file.to_str().unwrap();
+    set_mods(&mut state, &[url]);
+    install_record(
+        &state,
+        vec![SelectedMod::new(
+            url,
+            None,
+            Some(Sha256::digest(b"recorded bytes").into()),
+        )],
+    );
+    let entries = load(&state.dirs.data_dir).unwrap();
+    set_mods(&mut state, &[NEW]);
+    fs::write(&file, b"changed bytes").unwrap();
+    let notice = entries[0]
+        .snapshot_version_notice(&state.store, &mut (**state.mod_data).clone())
+        .unwrap();
+    assert_eq!(notice.changed, ["mod.pak: local file changed"]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    drop(state);
+    let state = state_at(dir.path());
+    assert_eq!(profile_urls(&state), [url]);
+}
+
+#[test]
+fn cache_update_revert_install_and_reopen_uses_exact_old_version() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    state.store = cache_store(&dir.path().join("old-cache"), 1);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let capture = CacheVersionCapture::capture(&state);
+    state.store = cache_store(&dir.path().join("new-cache"), 2);
+    assert!(
+        record_cache_update(
+            &state.dirs.data_dir,
+            capture,
+            &state.store,
+            HistoryRetention::default(),
+            &state.mod_data,
+        )
+        .unwrap()
+    );
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let Change::Reversible(action) = &entries[1].changes[0] else {
+        panic!("expected verified version revert");
+    };
+    revert_change(&mut state, (1, 0, entries[1].unix_seconds), action).unwrap();
+    assert_eq!(profile_urls(&state), [OLD]);
+    let history = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(
+        history.last().unwrap().snapshot_note.as_deref(),
+        Some("Reverted configuration change")
+    );
+    let profile = &state.mod_data.get_active_profile().id;
+    let recent = recent_changes(&state.dirs.data_dir, profile).unwrap();
+    assert_eq!(recent.rank("", OLD), Some(history.len() - 1));
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    drop(state);
+    let state = state_at(dir.path());
+    assert_eq!(profile_urls(&state), [OLD]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let Change::Reversible(action) = &entries[1].changes[0] else {
+        panic!("expected persisted version revert");
+    };
+    assert!(action.reverted_at.is_some());
+}
+
+#[test]
+fn cache_update_retains_both_versions_during_archive() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    state.store = cache_store(&dir.path().join("old-cache"), 1);
+    let capture = CacheVersionCapture::capture(&state);
+    state.store = cache_store(&dir.path().join("new-cache"), 2);
+    record_cache_update(
+        &state.dirs.data_dir,
+        capture,
+        &state.store,
+        HistoryRetention::default(),
+        &state.mod_data,
+    )
+    .unwrap();
+    let pins = historical_specs(&state.dirs.data_dir).unwrap();
+    assert!(pins.contains(&spec(OLD)));
+    assert!(pins.contains(&spec(NEW)));
+    state.store.archive_unreferenced(&pins).unwrap();
+    assert!(
+        state
+            .store
+            .verify_cached_modio_blob(&spec(OLD), Some(&hash(b"old version")))
+    );
+    assert!(
+        state
+            .store
+            .verify_cached_modio_blob(&spec(NEW), Some(&hash(b"new version")))
+    );
+}
+
+#[test]
+fn corrupt_cached_version_cannot_mutate_profile_or_mark_reverted() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    state.store = cache_store(&dir.path().join("old-cache"), 1);
+    let capture = CacheVersionCapture::capture(&state);
+    let cache_dir = dir.path().join("new-cache");
+    state.store = cache_store(&cache_dir, 2);
+    record_cache_update(
+        &state.dirs.data_dir,
+        capture,
+        &state.store,
+        HistoryRetention::default(),
+        &state.mod_data,
+    )
+    .unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let Change::Reversible(action) = &entries[0].changes[0] else {
+        panic!("expected version revert");
+    };
+    fs::write(
+        cache_dir.join("blobs").join(hash(b"old version")),
+        b"corrupt",
+    )
+    .unwrap();
+    let history = fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap();
+    assert!(revert_change(&mut state, (0, 0, entries[0].unix_seconds), action).is_err());
+    assert_eq!(profile_urls(&state), [SOURCE]);
+    assert_eq!(
+        fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(),
+        history
+    );
+}
+
+#[test]
+fn cache_update_install_creates_snapshot_without_duplicate_version_change() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    state.store = cache_store(&dir.path().join("old-cache"), 1);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let capture = CacheVersionCapture::capture(&state);
+    state.store = cache_store(&dir.path().join("new-cache"), 2);
+    record_cache_update(
+        &state.dirs.data_dir,
+        capture,
+        &state.store,
+        HistoryRetention::default(),
+        &state.mod_data,
+    )
+    .unwrap();
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(entries[2].has_recorded_files());
+    assert!(entries[2].changes.is_empty());
+    assert_eq!(
+        entries[2].snapshot_note.as_deref(),
+        Some("Installed cached updates")
+    );
+}
+
+#[test]
+fn snapshot_restore_preserves_latest_and_reports_cached_version_change() {
+    let (dir, mut state) = fixture();
+    state.store = cache_store(&dir.path().join("cache-fixture"), 2);
+    set_mods(&mut state, &[SOURCE]);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    set_mods(&mut state, &[NEW]);
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let notice = entries[0]
+        .snapshot_version_notice(&state.store, &mut (**state.mod_data).clone())
+        .unwrap();
+    assert_eq!(notice.changed.len(), 1);
+    assert_eq!(notice.unknown, 0);
+    assert!(notice.changed[0].contains("file 1 to file 2"));
+    let profile = profile_key(&state.mod_data.get_active_profile().id);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    assert_eq!(profile_urls(&state), [SOURCE]);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    assert!(!history.entries.last().unwrap().has_recorded_files());
+    assert_eq!(history.profiles[&profile].mods[0].label, NEW);
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    assert_eq!(profile_urls(&state), [SOURCE]);
+}
+
+#[test]
+fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE, "https://mod.io/g/drg/m/other#23"]);
+    install_record(&state, vec![]);
+    let profile = state.mod_data.get_active_profile().id.clone();
+    if let ModOrGroup::Individual(mc) = &mut state.mod_data.get_active_profile_mut().mods[0] {
+        mc.enabled = false;
+    }
+    state.mod_data.save().unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
+    assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert!(entries[1].changed_keys.is_empty());
+    assert!(entries[2].changed_keys.contains(&config_key(SOURCE)));
+    assert_eq!(entries[2].changed_keys.len(), 2);
+    assert!(entries[2].changes.iter().any(|change| {
+        matches!(change, Change::Reversible(action) if action.summary.starts_with("Enabled:"))
+    }));
+    drop(state);
+    let state = state_at(dir.path());
+    let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
+    assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
+}
+
+#[test]
+fn restore_records_empty_group_attachment_even_without_mod_keys() {
+    let (_dir, mut state) = fixture();
+    state
+        .mod_data
+        .groups
+        .get_mut("default")
+        .unwrap()
+        .mods
+        .clear();
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    install_record(&state, vec![]);
+    state.mod_data.get_active_profile_mut().mods.clear();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert!(entries.last().unwrap().changes.iter().any(|change| {
+        matches!(change, Change::Reversible(action) if action.summary.starts_with("Added: Group:"))
+    }));
+}
+
+#[test]
+fn configuration_recency_ignores_inserted_row_index_shifts() {
+    let mut before = ModData_v0_1_0::default();
+    before.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(config("first.pak")),
+        ModOrGroup::Individual(config("second.pak")),
+    ];
+    let mut after = before.clone();
+    after
+        .get_active_profile_mut()
+        .mods
+        .insert(0, ModOrGroup::Individual(config("added.pak")));
+    assert_eq!(
+        recency::configuration_changed_keys(&before, &after),
+        [config_key("added.pak")]
+    );
+    assert!(recency::configuration_changed_keys(&before, &before).is_empty());
+}
+
+#[test]
+fn configuration_recency_tracks_changed_shared_group_members_only() {
+    let mut before = ModData_v0_1_0::default();
+    let group = before.groups.get_mut("default").unwrap();
+    group.mods = vec![config("first.pak"), config("second.pak")];
+    before.get_active_profile_mut().mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    let mut after = before.clone();
+    let mut copy = after.groups["default"].clone();
+    copy.id = crate::state::new_id();
+    for mc in &mut copy.mods {
+        mc.id = crate::state::new_id();
+    }
+    copy.mods[0].enabled = false;
+    after.groups.insert("restored".into(), copy);
+    if let ModOrGroup::Group { group_name, .. } = &mut after.get_active_profile_mut().mods[0] {
+        *group_name = "restored".into();
+    }
+    assert_eq!(
+        recency::configuration_changed_keys(&before, &after),
+        [config_key("first.pak")]
+    );
+}
+
+#[test]
+fn configuration_recency_detects_one_changed_duplicate_source() {
+    let mut before = ModData_v0_1_0::default();
+    before.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(config("duplicate.pak")),
+        ModOrGroup::Individual(config("duplicate.pak")),
+        ModOrGroup::Individual(config("other.pak")),
+    ];
+    let mut after = before.clone();
+    if let ModOrGroup::Individual(mc) = &mut after.get_active_profile_mut().mods[1] {
+        mc.priority = 5;
+    }
+    assert_eq!(
+        recency::configuration_changed_keys(&before, &after),
+        [config_key("duplicate.pak")]
+    );
+}
+
+#[test]
+fn obsolete_profile_baselines_are_pruned_on_unchanged_install() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    install_record(&state, vec![]);
+    let active = state.mod_data.active_profile.clone();
+    let original = state.mod_data.profiles[&active].id.clone();
+    state
+        .mod_data
+        .profiles
+        .insert("temporary".into(), Default::default());
+    state.mod_data.active_profile = "temporary".into();
+    let removed = state.mod_data.profiles["temporary"].id.clone();
+    set_mods(&mut state, &[NEW]);
+    install_record(&state, vec![]);
+    assert_eq!(
+        read_history(&state.dirs.data_dir).unwrap().profiles.len(),
+        2
+    );
+    state.mod_data.active_profile = active;
+    state.mod_data.profiles.remove("temporary");
+    install_record(&state, vec![]);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    assert!(history.profiles.contains_key(&profile_key(&original)));
+    assert!(!history.profiles.contains_key(&profile_key(&removed)));
+    assert_eq!(history.profiles.len(), 1);
+}
+
+#[test]
+fn precise_recency_does_not_promote_unchanged_duplicate_rows() {
+    let mut before = ModData_v0_1_0::default();
+    before.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(config("duplicate.pak")),
+        ModOrGroup::Individual(config("duplicate.pak")),
+    ];
+    let mut after = before.clone();
+    let ModOrGroup::Individual(first) = &after.get_active_profile().mods[0] else {
+        panic!("expected first mod");
+    };
+    let unchanged = first.id.clone();
+    let ModOrGroup::Individual(second) = &mut after.get_active_profile_mut().mods[1] else {
+        panic!("expected second mod");
+    };
+    let changed = second.id.clone();
+    second.priority = 5;
+    let (mut keys, markers) = recency::configuration_change_details(&before, &after);
+    let report = recency::configuration_report(&before, &after, &keys, "Restore");
+    keys.extend(markers);
+    let entry = Entry {
+        unix_seconds: 1,
+        mintfixed_version: "test".into(),
+        changes: vec![report],
+        profile_id: None,
+        global: false,
+        snapshot: None,
+        snapshot_note: None,
+        changed_keys: keys,
+    };
+    let recent = recency::recent_from_entries(&[entry]);
+    assert_eq!(recent.rank(&changed, "duplicate.pak"), Some(0));
+    assert_eq!(recent.rank(&unchanged, "duplicate.pak"), None);
+}
+
+#[test]
+fn precise_recency_distinguishes_shared_group_attachments() {
+    let mut before = ModData_v0_1_0::default();
+    before.groups.get_mut("default").unwrap().mods = vec![config("member.pak")];
+    let member = before.groups["default"].mods[0].id.clone();
+    before.get_active_profile_mut().mods = ["first", "second"]
+        .into_iter()
+        .map(|id| ModOrGroup::Group {
+            id: id.into(),
+            group_name: "default".into(),
+            enabled: true,
+            member_overrides: Default::default(),
+        })
+        .collect();
+    let mut after = before.clone();
+    let ModOrGroup::Group { enabled, .. } = &mut after.get_active_profile_mut().mods[1] else {
+        panic!("expected attachment");
+    };
+    *enabled = false;
+    let (mut keys, markers) = recency::configuration_change_details(&before, &after);
+    let report = recency::configuration_report(&before, &after, &keys, "Restore");
+    keys.extend(markers);
+    let entry = Entry {
+        unix_seconds: 1,
+        mintfixed_version: "test".into(),
+        changes: vec![report],
+        profile_id: None,
+        global: false,
+        snapshot: None,
+        snapshot_note: None,
+        changed_keys: keys,
+    };
+    let recent = recency::recent_from_entries(&[entry]);
+    assert_eq!(
+        recent.rank(&format!("group:second:{member}"), "member.pak"),
+        Some(0)
+    );
+    assert_eq!(
+        recent.rank(&format!("group:first:{member}"), "member.pak"),
+        None
+    );
+}
+
+fn shared_profile(state: &mut State, name: &str) -> String {
+    let mut profile = crate::state::ModProfile_v0_1_0::default();
+    crate::state::attach_group(&mut profile, "default");
+    let id = profile_key(&profile.id);
+    state.mod_data.profiles.insert(name.into(), profile);
+    id
+}
+
+#[test]
+fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
+    let (dir, mut state) = fixture();
+    state.store = cache_store(&dir.path().join("cache-fixture"), 2);
+    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
+    let group_id = state.mod_data.groups["default"].id.clone();
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    let other = shared_profile(&mut state, "other");
+    let unrelated = crate::state::ModProfile_v0_1_0::default();
+    let unrelated_id = profile_key(&unrelated.id);
+    state
+        .mod_data
+        .profiles
+        .insert("unrelated".into(), unrelated);
+    let active = state.mod_data.active_profile.clone();
+    state.mod_data.active_profile = "other".into();
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    state.mod_data.active_profile = active;
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let active_id = profile_key(&state.mod_data.get_active_profile().id);
+    let index = entries
+        .iter()
+        .position(|entry| entry.profile_id.as_deref() == Some(active_id.as_str()))
+        .unwrap();
+    // Change the shared definition after recording the snapshot.
+    state.mod_data.groups.get_mut("default").unwrap().mods[0].spec = spec(NEW);
+    restore_snapshot(&mut state, index, &entries[index]).unwrap();
+    assert_eq!(state.mod_data.groups.len(), 1);
+    assert_eq!(state.mod_data.groups["default"].id, group_id);
+    assert_eq!(state.mod_data.groups["default"].mods[0].spec.url, SOURCE);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    // Only the active profile was restored. The other profile's shared
+    // configuration changed, but its last verified installation did not.
+    assert_eq!(history.profiles[&other].mods[0].label, NEW);
+    let other_entries: Vec<_> = history
+        .entries
+        .iter()
+        .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
+        .collect();
+    assert_eq!(other_entries.len(), 4);
+    // The edit preceding restoration is recorded independently.
+    assert_eq!(
+        other_entries[1].snapshot_note.as_deref(),
+        Some("Shared groups changed")
+    );
+    assert!(!other_entries[1].has_snapshot());
+    assert_eq!(
+        other_entries[2].snapshot_note.as_deref(),
+        Some("Backup before restore")
+    );
+    assert_eq!(
+        other_entries[3].snapshot_note.as_deref(),
+        Some("Shared groups restored")
+    );
+    assert!(other_entries[2].has_snapshot());
+    assert!(other_entries[3].has_snapshot());
+    assert!(!other_entries[3].has_recorded_files());
+    assert!(
+        history
+            .entries
+            .iter()
+            .all(|entry| entry.profile_id.as_deref() != Some(unrelated_id.as_str()))
+    );
+}
+
+#[test]
+fn manual_shared_group_change_is_recorded_for_inactive_profiles_once() {
+    let (_dir, mut state) = fixture();
+    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    let other = shared_profile(&mut state, "other");
+    install_record(&state, vec![]);
+    state.mod_data.groups.get_mut("default").unwrap().mods[0].priority = 5;
+    install_record(&state, vec![]);
+    install_record(&state, vec![]);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    let entries: Vec<_> = history
+        .entries
+        .iter()
+        .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].snapshot_note.as_deref(),
+        Some("Shared groups changed")
+    );
+    assert!(!entries[0].has_snapshot());
+    assert!(!history.profiles.contains_key(&other));
+}

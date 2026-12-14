@@ -436,32 +436,39 @@ impl App {
         self.diagnostics_busy()
     }
 
+    pub(in crate::gui) fn crash_reporter_enable_control(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let config = &mut self.state.config;
+        let previous = config.bundled_crash_reporter;
+        if ui.add_enabled_ui(!busy, |ui| {
+            ui.add(toggle_switch(&mut config.bundled_crash_reporter))
+                .on_hover_text("Install and autolaunch the bundled reporter on the next Install Mods. Disable to use your own reporter.").changed()
+        }).inner {
+            match config.save() {
+                Ok(()) => self.status_state.last_action = Some(LastAction::success(if config.bundled_crash_reporter {
+    "Crash Reporter enabled - applies on next installation".into()
+} else {
+    "Crash Reporter disabled - applies on next installation".into()
+})),
+                Err(error) => {
+                    config.bundled_crash_reporter = previous;
+                    self.status_state.last_action = Some(LastAction::failure(format!("Could not save Crash Reporter setting: {error}")));
+                }
+            }
+        }
+    }
+
     fn crash_reporter_controls(&mut self, ui: &mut egui::Ui) {
         let busy = self.crash_reporter_busy();
         let height = ui
             .text_style_height(&egui::TextStyle::Heading)
             .max(ui.spacing().interact_size.y)
             .max(22.0);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let config = &mut self.state.config;
-                let previous = config.bundled_crash_reporter;
-                if ui.add_enabled_ui(!busy, |ui| {
-                    ui.add(toggle_switch(&mut config.bundled_crash_reporter))
-                        .on_hover_text("Install and autolaunch the bundled reporter on the next Install Mods. Disable to use your own reporter.").changed()
-                }).inner {
-                    match config.save() {
-                        Ok(()) => self.status_state.last_action = Some(LastAction::success(if config.bundled_crash_reporter {
-    "Crash Reporter enabled - applies on next installation".into()
-} else {
-    "Crash Reporter disabled - applies on next installation".into()
-})),
-                        Err(error) => {
-                            config.bundled_crash_reporter = previous;
-                            self.status_state.last_action = Some(LastAction::failure(format!("Could not save Crash Reporter setting: {error}")));
-                        }
-                    }
-                }
-                let enabled = config.bundled_crash_reporter;
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                self.crash_reporter_enable_control(ui, busy);
+                let enabled = self.state.config.bundled_crash_reporter;
                 let color = if !enabled {
                     ui.visuals().text_color()
                 } else if ui.visuals().dark_mode {
@@ -470,42 +477,65 @@ impl App {
                     egui::Color32::from_rgb(36, 100, 66)
                 };
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                let label_width = ["Enabled", "Disabled"].into_iter()
-                    .map(|label| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), color).size().x)
-                    .fold(0.0_f32, f32::max).ceil();
-                ui.add_sized(egui::vec2(label_width, ui.spacing().interact_size.y),
-                    egui::Label::new(egui::RichText::new(if enabled { "Enabled" } else { "Disabled" }).color(color))
-                        .halign(egui::Align::Max));
-                ui.add_space(8.0);
-                ui.separator();
-                self.crash_reporter_static_analysis_control(ui, busy);
+                let label_width = ["Enabled", "Disabled"]
+                    .into_iter()
+                    .map(|label| {
+                        ui.painter()
+                            .layout_no_wrap(label.to_owned(), font.clone(), color)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0_f32, f32::max)
+                    .ceil();
+                ui.add_sized(
+                    egui::vec2(label_width, ui.spacing().interact_size.y),
+                    egui::Label::new(
+                        egui::RichText::new(if enabled { "Enabled" } else { "Disabled" })
+                            .color(color),
+                    )
+                    .halign(egui::Align::Max),
+                );
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     // Paint the small crash glyph at the current DPI, as in Bitfix.
-                    let (icon_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(16.0, 16.0), egui::Sense::hover(),
-                    );
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                     if ui.is_rect_visible(icon_rect) {
                         let scale = ui.ctx().pixels_per_point();
                         let physical_width = (1.25 * scale).round().max(1.0);
                         let offset = (physical_width % 2.0) * 0.5;
                         let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-                        let point = |x: f32, y: f32| egui::pos2(
-                            snap(icon_rect.left() + x),
-                            snap(icon_rect.top() + y),
-                        );
-                        let stroke = egui::Stroke::new(physical_width / scale, ui.visuals().text_color());
+                        let point = |x: f32, y: f32| {
+                            egui::pos2(snap(icon_rect.left() + x), snap(icon_rect.top() + y))
+                        };
+                        let stroke =
+                            egui::Stroke::new(physical_width / scale, ui.visuals().text_color());
                         let painter = ui.painter();
                         // Monitor outline, fracture and stand, simplified for 16 px.
-                        painter.add(egui::Shape::line(vec![
-                            point(2.5, 2.0), point(13.5, 2.0), point(14.5, 3.0),
-                            point(14.5, 11.0), point(13.5, 12.0), point(2.5, 12.0),
-                            point(1.5, 11.0), point(1.5, 3.0), point(2.5, 2.0),
-                        ], stroke));
-                        painter.add(egui::Shape::line(vec![
-                            point(8.0, 2.0), point(6.5, 5.5), point(9.0, 6.5),
-                            point(7.0, 9.0), point(8.5, 12.0),
-                        ], stroke));
+                        painter.add(egui::Shape::line(
+                            vec![
+                                point(2.5, 2.0),
+                                point(13.5, 2.0),
+                                point(14.5, 3.0),
+                                point(14.5, 11.0),
+                                point(13.5, 12.0),
+                                point(2.5, 12.0),
+                                point(1.5, 11.0),
+                                point(1.5, 3.0),
+                                point(2.5, 2.0),
+                            ],
+                            stroke,
+                        ));
+                        painter.add(egui::Shape::line(
+                            vec![
+                                point(8.0, 2.0),
+                                point(6.5, 5.5),
+                                point(9.0, 6.5),
+                                point(7.0, 9.0),
+                                point(8.5, 12.0),
+                            ],
+                            stroke,
+                        ));
                         painter.line_segment([point(8.0, 12.0), point(8.0, 14.5)], stroke);
                         painter.line_segment([point(5.0, 14.5), point(11.0, 14.5)], stroke);
                     }
@@ -516,17 +546,30 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let title_color = crate::gui::widget_style::heading_color(ui.visuals());
                             ui.heading(egui::RichText::new("Crash Reporter").color(title_color));
-                            let version_color = crate::gui::widget_style::secondary_text_color(ui.visuals());
-                            ui.add(egui::Label::new(egui::RichText::new(
-                                format!("v{}", crate::crash_reporter::version()),
-                            ).color(version_color)).truncate());
+                            let version_color =
+                                crate::gui::widget_style::secondary_text_color(ui.visuals());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "v{}",
+                                        crate::crash_reporter::version()
+                                    ))
+                                    .color(version_color),
+                                )
+                                .truncate(),
+                            );
                         },
                     );
                 });
-        });
+            },
+        );
     }
 
-    fn crash_reporter_static_analysis_control(&mut self, ui: &mut egui::Ui, busy: bool) {
+    pub(in crate::gui) fn crash_reporter_static_analysis_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+    ) {
         let setting = if self.crash_history.scan_failed {
             None
         } else {
@@ -557,20 +600,6 @@ impl App {
                 Some(Err(error)) => { ui.weak("Config unavailable").on_hover_text(error); }
                 None => { ui.weak("Unavailable"); }
             }
-        let static_analysis_enabled = !self.crash_history.scan_failed
-            && self
-                .crash_history
-                .reporter_status
-                .as_ref()
-                .is_some_and(|status| matches!(&status.static_analysis, Ok(true)));
-        let static_analysis_label_color = if !static_analysis_enabled {
-            ui.visuals().text_color()
-        } else if ui.visuals().dark_mode {
-            egui::Color32::from_rgb(145, 200, 173)
-        } else {
-            egui::Color32::from_rgb(36, 100, 66)
-        };
-        ui.colored_label(static_analysis_label_color, "Static Blueprint analysis:");
     }
 
     pub(in crate::gui) fn frame_crash_reporter_page(&mut self, ctx: &egui::Context) {
@@ -670,18 +699,7 @@ impl App {
                     ).on_hover_text("Uninstall the active mod integration and remove its game hook; keep saved profiles and crash reports.").clicked();
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
-                    let settings_icon = egui::Image::new(egui::include_image!(
-                        "../../../../assets/icons/settings.svg"
-                    ))
-                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                    .tint(ui.visuals().text_color());
-                    if ui
-                        .add(egui::Button::image(settings_icon))
-                        .on_hover_text("Open settings")
-                        .clicked()
-                    {
-                        self.settings_window = Some(crate::gui::WindowSettings::new(&self.state));
-                    }
+                    self.page_settings_button(ui);
                     self.frame_toolbar_status(ui, false);
                 });
             });

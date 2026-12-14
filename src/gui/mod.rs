@@ -293,7 +293,9 @@ pub struct App {
     last_ui_frame_start: Option<Instant>,
     request_counter: RequestCounter,
     window_provider_parameters: Option<WindowProviderParameters>,
+    modio_token_rejected: bool,
     settings_window: Option<WindowSettings>,
+    settings_page: Option<WindowSettings>,
     folder_import: folder_import::FolderImport,
     consolidation: Option<settings::consolidation::Consolidation>,
     modio_texture_handle: Option<egui::TextureHandle>,
@@ -477,7 +479,9 @@ impl App {
             has_run_init: false,
             last_ui_frame_start: None,
             window_provider_parameters: None,
+            modio_token_rejected: false,
             settings_window: None,
+            settings_page: None,
             folder_import: Default::default(),
             consolidation,
             modio_texture_handle: None,
@@ -529,6 +533,7 @@ fn sorted_mod_indices<'a>(
 #[derive(Clone)]
 struct RecentSortCache {
     directory: PathBuf,
+    profile: String,
     checked: Instant,
     stamp: Option<(SystemTime, u64)>,
     recent: std::sync::Arc<crate::state::installation_history::RecentChanges>,
@@ -537,12 +542,14 @@ struct RecentSortCache {
 fn recent_mod_changes(
     ctx: &egui::Context,
     directory: &std::path::Path,
+    profile: &str,
 ) -> std::sync::Arc<crate::state::installation_history::RecentChanges> {
     let id = egui::Id::new("mintfixed-recent-mod-sort");
     let previous = ctx.data(|data| data.get_temp::<RecentSortCache>(id));
     let now = Instant::now();
     if let Some(previous) = &previous
         && previous.directory == directory
+        && previous.profile == profile
         && now.duration_since(previous.checked) < Duration::from_secs(1)
     {
         return previous.recent.clone();
@@ -552,11 +559,12 @@ fn recent_mod_changes(
         .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
     let recent = if let Some(previous) = &previous
         && previous.directory == directory
+        && previous.profile == profile
         && previous.stamp == stamp
     {
         previous.recent.clone()
     } else {
-        match crate::state::installation_history::recent_changes(directory) {
+        match crate::state::installation_history::recent_changes(directory, profile) {
             Ok(recent) => std::sync::Arc::new(recent),
             Err(error) => {
                 tracing::debug!(%error, "Could not read recent mod changes for sorting");
@@ -569,6 +577,7 @@ fn recent_mod_changes(
             id,
             RecentSortCache {
                 directory: directory.to_owned(),
+                profile: profile.to_owned(),
                 checked: now,
                 stamp,
                 recent: recent.clone(),
@@ -687,6 +696,8 @@ impl WindowProviderParameters {
 }
 
 struct WindowSettings {
+    scope: MainTab,
+    history_storage_notice: Option<String>,
     drg_pak_path: String,
     drg_pak_path_err: Option<String>,
     local_mod_folder: String,
@@ -694,7 +705,7 @@ struct WindowSettings {
 }
 
 impl WindowSettings {
-    fn new(state: &State) -> Self {
+    fn new(state: &State, scope: MainTab) -> Self {
         let path = state
             .config
             .drg_pak_path
@@ -702,6 +713,8 @@ impl WindowSettings {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         Self {
+            scope,
+            history_storage_notice: None,
             drg_pak_path: path,
             drg_pak_path_err: None,
             local_mod_folder: state

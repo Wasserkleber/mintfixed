@@ -234,7 +234,7 @@ pub(in crate::gui) fn color_menu_option(
 
     if ui.is_rect_visible(rect) {
         let background = if selected {
-            ui.visuals().selection.bg_fill
+            crate::gui::widget_style::selection_button_fill(ui.visuals())
         } else if response.hovered() {
             ui.visuals().widgets.hovered.weak_bg_fill
         } else {

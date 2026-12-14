@@ -9,7 +9,7 @@ fn update_popup_blocked(recovery: bool, crash: bool, reporter: bool, install_bus
 impl App {
     /// Update Cache hands off to integration in frame_begin before the UI is drawn.
     pub(in crate::gui) fn install_operation_busy(&self) -> bool {
-        self.install_state.operation_busy()
+        self.install_state.operation_busy() || self.installation_history.recovery_busy()
     }
 
     /// Credential validation replaces a provider in the shared ModStore on success.
@@ -46,7 +46,6 @@ impl App {
             self.edit_history
                 .reset(&self.state.mod_data, self.state.mod_data.revision());
         }
-        self.show_settings(ctx);
         // Pause local import jobs and previews until the path migration is done.
         if self.consolidation.is_none() {
             folder_import::tick(self, ctx);

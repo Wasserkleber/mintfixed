@@ -219,8 +219,11 @@ pub(in crate::state::installation_history) fn build_delta(
     old: Option<&Context>,
     new: Option<&Context>,
 ) -> (Vec<Change>, Vec<String>) {
+    if old.zip(new).is_some_and(|(a, b)| a.profile != b.profile) {
+        return (Vec::new(), Vec::new());
+    }
     let mut changes = sourced_differences(before, after, old, new);
-    let keys = sourced_keys(&changes);
+    let mut keys = sourced_keys(&changes);
     let Some((old, new)) = old.zip(new) else {
         return (
             changes.into_iter().map(|(change, _)| change).collect(),
@@ -278,15 +281,6 @@ pub(in crate::state::installation_history) fn build_delta(
                 ));
             }
         }
-    } else {
-        candidates.push(candidate(
-            Kind::Profile,
-            "Active profile changed".into(),
-            Edit::Profile {
-                before: a.profile.clone(),
-                after: b.profile.clone(),
-            },
-        ));
     }
     list_changes(Scope::Lua, &a.lua, &b.lua, before, after, &mut candidates);
     candidates.retain(|candidate| {
@@ -310,6 +304,41 @@ pub(in crate::state::installation_history) fn build_delta(
     });
     if a.profile == b.profile {
         coalesce_group_toggles(&mut changes, before, after, a, b, &mut candidates);
+        // Group toggles have an exact attachment identity. Mark only members
+        // of that attachment, not matching sources elsewhere in the profile.
+        for candidate in &candidates {
+            if let Edit::Field {
+                target,
+                field,
+                after,
+                ..
+            } = &candidate.action.edit
+                && field == "enabled"
+                && let Some(group) = target.group_id.as_deref()
+                && let Some(enabled) = after.as_bool()
+            {
+                let snapshot = if enabled { b } else { a };
+                keys.extend(
+                    snapshot
+                        .members
+                        .iter()
+                        .filter(|member| {
+                            member.attachment == target.id
+                                && member.group == group
+                                && member.enabled
+                                && member.group_enabled
+                        })
+                        .map(|member| {
+                            recency::row_marker(
+                                &member.spec_key,
+                                &format!("group:{}:{}", member.attachment, member.id),
+                            )
+                        }),
+                );
+            }
+        }
+        keys.sort();
+        keys.dedup();
     }
     // Count exact source/kind keys once. A duplicate occurrence with the same
     // source remains ambiguous; a different source with the same label does not.

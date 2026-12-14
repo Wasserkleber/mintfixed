@@ -103,7 +103,8 @@ pub(super) fn appdata_location_settings(
 
     // Match the other path inputs without allowing edits or keyboard focus.
     ui.horizontal(|ui| {
-        appdata_readonly_path(ui, &current_path, 200.0);
+        let path_width = ui.spacing().text_edit_width;
+        appdata_readonly_path(ui, &current_path, path_width);
 
         let change = ui.add(crate::gui::mint_text_button("Change"));
         let change = if location.pending_destination().is_some() {

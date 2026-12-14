@@ -167,6 +167,8 @@ pub struct Config {
     /// Keep a bounded, local history of changes between verified installations.
     #[serde(default = "default_true")]
     pub installation_history_enabled: bool,
+    #[serde(default)]
+    pub installation_history_retention: HistoryRetention,
     /// Native (DLL) mods the user explicitly trusted: profile path -> SHA-256 of the file they
     /// reviewed. A changed file is untrusted again.
     #[serde(default)]
@@ -174,6 +176,40 @@ pub struct Config {
     /// Last explicitly confirmed ordered DLL snapshot; not a trust or authorization grant.
     #[serde(default)]
     pub native_mods_last_confirmation: Option<String>,
+}
+
+/// User-selected bounds for history records. The physical mod
+/// cache is shared, so this is not a cache-download storage limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryRetention {
+    pub records_per_scope: u32,
+    pub days: u32,
+    pub history_mib: u32,
+}
+
+impl Default for HistoryRetention {
+    fn default() -> Self {
+        Self {
+            records_per_scope: 50,
+            days: 0,
+            history_mib: 32,
+        }
+    }
+}
+
+impl HistoryRetention {
+    pub(crate) fn normalized(self) -> Self {
+        Self {
+            records_per_scope: self.records_per_scope.clamp(1, 1000),
+            days: self.days.min(3650),
+            history_mib: self.history_mib.clamp(4, 128),
+        }
+    }
+
+    pub(crate) fn byte_limit(self) -> usize {
+        self.normalized().history_mib as usize * 1024 * 1024
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -259,6 +295,7 @@ impl Default for Config!["0.0.0"] {
             strict_cache_update: false,
             archive_unused_on_update: false,
             installation_history_enabled: true,
+            installation_history_retention: Default::default(),
             native_mods_trusted: Default::default(),
             native_mods_last_confirmation: None,
         }

@@ -52,6 +52,26 @@ impl HistoryWindow {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                egui::ComboBox::from_id_salt("history-scope")
+                    .selected_text(match self.scope {
+                        HistoryScope::Profile => "Active profile",
+                        HistoryScope::Global => "Global (Bitfix)",
+                        HistoryScope::Dlls => "DLLs",
+                    })
+                    .show_ui(ui, |ui| {
+                        crate::gui::widget_style::apply_menu_selection(ui);
+                        ui.selectable_value(
+                            &mut self.scope,
+                            HistoryScope::Profile,
+                            "Active profile",
+                        );
+                        ui.selectable_value(
+                            &mut self.scope,
+                            HistoryScope::Global,
+                            "Global (Bitfix)",
+                        );
+                        ui.selectable_value(&mut self.scope, HistoryScope::Dlls, "DLLs");
+                    });
                 let width = (ui.available_width() - 280.0).clamp(100.0, 360.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
@@ -61,6 +81,7 @@ impl HistoryWindow {
                 egui::ComboBox::from_id_salt("history-change-category")
                     .selected_text(self.category.label())
                     .show_ui(ui, |ui| {
+                        crate::gui::widget_style::apply_menu_selection(ui);
                         for category in Category::ALL {
                             ui.selectable_value(&mut self.category, category, category.label());
                         }
@@ -114,6 +135,5 @@ mod tests {
         assert!(Category::Order.matches(&change));
         assert!(!Category::Updated.matches(&change));
         assert!(Category::Enabled.matches(&Change::BitfixChanged(false)));
-        assert!(Category::Other.matches(&Change::ProfileSwitched));
     }
 }

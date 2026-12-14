@@ -34,7 +34,6 @@ pub(super) fn change_display(change: &Change) -> (&str, String) {
         Change::Disabled(name) => ("Disabled", name.clone()),
         Change::AddedToList(name) => ("Added", name.clone()),
         Change::RemovedFromList(name) => ("Removed", name.clone()),
-        Change::ProfileSwitched => ("Profile switched", String::new()),
         Change::BitfixChanged(enabled) => (
             if *enabled {
                 "Bitfix enabled"
@@ -60,12 +59,19 @@ pub(super) fn change_display(change: &Change) -> (&str, String) {
 // Draw a real chevron rather than using a font-dependent arrow character.
 // A single click/focus target covers both the chevron and its label.
 pub(super) fn group_disclosure(ui: &mut egui::Ui, count: String, expanded: bool) -> egui::Response {
+    group_disclosure_with_style(ui, count, expanded, egui::TextStyle::Small)
+}
+
+pub(super) fn group_disclosure_with_style(
+    ui: &mut egui::Ui,
+    count: String,
+    expanded: bool,
+    text_style: egui::TextStyle,
+) -> egui::Response {
     let color = ui.visuals().weak_text_color();
-    let galley = ui.painter().layout_no_wrap(
-        count.clone(),
-        egui::TextStyle::Small.resolve(ui.style()),
-        color,
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(count.clone(), text_style.resolve(ui.style()), color);
     let size = egui::vec2(galley.size().x + 16.0, galley.size().y.max(14.0));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
@@ -119,6 +125,27 @@ pub(super) fn group_affected_mods(change: &Change) -> Option<&[String]> {
 pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
     let dark = ui.visuals().dark_mode;
     match kind {
+        "Current configuration" => {
+            if dark {
+                egui::Color32::from_rgb(89, 213, 206)
+            } else {
+                egui::Color32::from_rgb(0, 112, 110)
+            }
+        }
+        "Initial configuration" => {
+            if dark {
+                egui::Color32::from_rgb(219, 205, 132)
+            } else {
+                egui::Color32::from_rgb(124, 101, 24)
+            }
+        }
+        "Pre-restore snapshot" => {
+            if dark {
+                egui::Color32::from_rgb(197, 171, 219)
+            } else {
+                egui::Color32::from_rgb(112, 73, 151)
+            }
+        }
         "Enabled" | "Added" | "Selected" | "Bitfix enabled" => {
             if dark {
                 egui::Color32::from_rgb(125, 196, 146)
@@ -129,7 +156,7 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
         "Removed" | "Deleted" | "Unselected" | "Disabled" | "Bitfix disabled" => {
             ui.visuals().warn_fg_color
         }
-        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Profile switched" => {
+        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Snapshot restored" => {
             if dark {
                 egui::Color32::from_rgb(130, 178, 232)
             } else {

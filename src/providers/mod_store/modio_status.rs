@@ -56,6 +56,23 @@ impl ModStore {
 
 impl ModStore {
     /// On-demand disk metadata check; do not call this from idle UI rendering.
+    pub(crate) fn cached_modio_blob_hash(&self, spec: &ModSpecification) -> Option<String> {
+        crate::providers::modio::cached_blob_hash(&spec.url, &self.cache, &self.blob_cache)
+    }
+
+    pub(crate) fn verify_cached_modio_blob(
+        &self,
+        spec: &ModSpecification,
+        expected: Option<&str>,
+    ) -> bool {
+        crate::providers::modio::verify_cached_blob(
+            &spec.url,
+            &self.cache,
+            &self.blob_cache,
+            expected,
+        )
+    }
+
     pub(crate) fn has_cached_modio_download(&self, spec: &ModSpecification) -> bool {
         crate::providers::modio::has_cached_download(&spec.url, &self.cache, &self.blob_cache)
     }

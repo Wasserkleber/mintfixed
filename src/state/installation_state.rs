@@ -625,7 +625,12 @@ fn persist_with_history(
                         &entry.specification,
                         entry.resolved.as_deref(),
                         entry.local_digest,
-                    );
+                    )
+                    .with_blob_hash(entry.resolved.as_ref().and_then(|resolved| {
+                        state
+                            .store
+                            .cached_modio_blob_hash(&ModSpecification::new(resolved.clone()))
+                    }));
                     if crate::bitfix::is_patch_spec(&spec) {
                         // The verifier already hashes installed Lua files. Compare that digest,
                         // even if a remote script's URL is unchanged. Do not read files again.
@@ -675,13 +680,20 @@ fn persist_with_history(
         } else {
             (None, None)
         };
-        if let Err(error) = super::installation_history::record_with_context(
+        if let Err(error) = super::installation_history::record_with_context_policy(
             &state.dirs.data_dir,
             selection,
             context,
+            state.config.installation_history_retention,
+            Some(&state.mod_data),
         ) {
             tracing::warn!(%error, "Could not save installation history");
         }
+        super::installation_history::record_dll_history(
+            state,
+            &desired.game_pak,
+            desired.native_mods_enabled,
+        );
     }
     true
 }

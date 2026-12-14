@@ -848,3 +848,88 @@ fn a_move_does_not_start_while_native_mod_authorization_remains() {
             .is_some_and(|e| e.contains("native mod"))
     );
 }
+
+fn settled_custom_location(dirs: &mut Dirs, anchor: &Path, target: &Path) -> Active {
+    activate_at(dirs, anchor).unwrap();
+    populate(dirs);
+    schedule_at(anchor, dirs, Destination::Custom(target.to_owned())).unwrap();
+    activate_at(dirs, anchor).unwrap();
+    load_at(anchor).unwrap().active.unwrap()
+}
+
+#[test]
+fn settled_custom_location_recovers_one_missing_marker() {
+    for index in 0..3 {
+        let (_root, mut dirs, anchor, target) = setup();
+        let active = settled_custom_location(&mut dirs, &anchor, &target);
+        let paths = raw_paths(&dirs);
+        let marker = paths[index].join(IDENTITY_NAME);
+        fs::remove_file(&marker).unwrap();
+
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(fs::read_to_string(marker).unwrap(), active.ids[index]);
+        assert_eq!(
+            read_identities(&paths, Some(&active.ids)).unwrap(),
+            active.ids
+        );
+        assert_contents(&paths);
+    }
+}
+
+#[test]
+fn marker_recovery_refuses_multiple_missing_markers() {
+    let (_root, mut dirs, anchor, target) = setup();
+    settled_custom_location(&mut dirs, &anchor, &target);
+    let paths = raw_paths(&dirs);
+    let first = paths[1].join(IDENTITY_NAME);
+    let second = paths[2].join(IDENTITY_NAME);
+    fs::remove_file(&first).unwrap();
+    fs::remove_file(&second).unwrap();
+    assert!(activate_at(&mut dirs, &anchor).is_err());
+    assert!(!first.exists());
+    assert!(!second.exists());
+    assert_contents(&paths);
+}
+
+#[test]
+fn marker_recovery_refuses_mismatched_sibling_identity() {
+    let (_root, mut dirs, anchor, target) = setup();
+    settled_custom_location(&mut dirs, &anchor, &target);
+    let paths = raw_paths(&dirs);
+    let marker = paths[0].join(IDENTITY_NAME);
+    let wrong = "00000000000000000000000000000000";
+    fs::write(&marker, wrong).unwrap();
+    let missing = paths[2].join(IDENTITY_NAME);
+    fs::remove_file(&missing).unwrap();
+    assert!(activate_at(&mut dirs, &anchor).is_err());
+    assert_eq!(fs::read_to_string(marker).unwrap(), wrong);
+    assert!(!missing.exists());
+    assert_contents(&paths);
+}
+
+#[test]
+fn marker_recovery_refuses_empty_replacement_directory() {
+    let (_root, mut dirs, anchor, target) = setup();
+    settled_custom_location(&mut dirs, &anchor, &target);
+    let data = dirs.data_dir.clone();
+    let saved = target.join("saved-data");
+    fs::rename(&data, &saved).unwrap();
+    fs::create_dir(&data).unwrap();
+    assert!(activate_at(&mut dirs, &anchor).is_err());
+    assert!(!data.join(IDENTITY_NAME).exists());
+    assert_eq!(fs::read(saved.join("mint.log")).unwrap(), b"log");
+}
+
+#[test]
+fn marker_recovery_does_not_run_during_pending_relocation() {
+    let (_root, mut dirs, anchor, target) = setup();
+    settled_custom_location(&mut dirs, &anchor, &target);
+    let paths = raw_paths(&dirs);
+    schedule_at(&anchor, &dirs, Destination::Default).unwrap();
+    let missing = paths[2].join(IDENTITY_NAME);
+    fs::remove_file(&missing).unwrap();
+    assert!(activate_at(&mut dirs, &anchor).is_err());
+    assert!(!missing.exists());
+    assert!(load_at(&anchor).unwrap().pending.is_some());
+    assert_contents(&paths);
+}

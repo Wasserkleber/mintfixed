@@ -120,23 +120,25 @@
                             });
                         } else {
                             let previous_spec = mc.spec.clone();
+                            let pinned = crate::providers::modio::pinned_file(&mc.spec.url).is_some();
                             ui.scope(|ui| {
                                 mod_list_style::tint_group_member_controls(ui, issue_control_tint);
                                 egui::ComboBox::from_id_salt(row_index)
                                     .selected_text(
-                                        self.state
-                                            .store
-                                            .get_version_name(&mc.spec)
-                                            .unwrap_or_default(),
+                                        if pinned {
+                                            format!("Pinned: {}", self.state.store.get_version_name(&mc.spec).unwrap_or_else(|| mc.spec.url.rsplit('/').next().unwrap_or_default().to_owned()))
+                                        } else {
+                                            self.state.store.get_version_name(&mc.spec).unwrap_or_default()
+                                        },
                                     )
                                     .show_ui(ui, |ui| {
+                                        crate::gui::widget_style::apply_menu_selection(ui);
                                         ui.selectable_value(
                                             &mut mc.spec.url,
                                             info.spec.url.to_string(),
-                                            self.state
-                                                .store
-                                                .get_version_name(&info.spec)
-                                                .unwrap_or_default(),
+                                            if pinned { "Return to latest".to_owned() } else {
+                                                self.state.store.get_version_name(&info.spec).unwrap_or_default()
+                                            },
                                         );
                                         for version in info.versions.iter().rev() {
                                             ui.selectable_value(

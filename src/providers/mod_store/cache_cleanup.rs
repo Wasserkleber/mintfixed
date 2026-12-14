@@ -4,6 +4,10 @@ use std::io::Write;
 use tracing::{error, info};
 
 impl ModStore {
+    pub(crate) fn cache_disk_usage(&self) -> std::io::Result<(u64, u64)> {
+        self.blob_cache.disk_usage()
+    }
+
     /// Archive from the authoritative native cache before Update Cache. All profile and group references, including disabled mods,
     /// must be passed in. Does not touch blob files or the actual mod downloads.
     pub fn archive_unreferenced(

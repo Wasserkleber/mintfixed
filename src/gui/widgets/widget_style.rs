@@ -22,6 +22,15 @@ pub(in crate::gui) fn selection_button_fill(visuals: &egui::Visuals) -> Color32 
     blend(visuals.widgets.inactive.weak_bg_fill, accent, 32)
 }
 
+/// Apply the same accent to native selectable widgets in a popup or local row.
+/// Call only inside a menu or scoped UI, leaving text selection elsewhere alone.
+pub(in crate::gui) fn apply_menu_selection(ui: &mut Ui) {
+    let fill = selection_button_fill(ui.visuals());
+    let foreground = ui.visuals().text_color();
+    ui.visuals_mut().selection.bg_fill = fill;
+    ui.visuals_mut().selection.stroke.color = foreground;
+}
+
 /// Compact mutually exclusive choices with the Mintfixed green selection accent.
 pub(in crate::gui) fn selection_button(
     ui: &Ui,
@@ -47,10 +56,7 @@ pub(in crate::gui) fn history_list_row(
     // Use precisely the standalone Mods/Bitfix row palette, including light mode.
     let stripe =
         crate::gui::mod_list_style::row_frame(ui, visual_index, false, None, false, false).fill;
-    let fill = selection_button_fill(ui.visuals());
-    let foreground = ui.visuals().text_color();
-    ui.visuals_mut().selection.bg_fill = fill;
-    ui.visuals_mut().selection.stroke.color = foreground;
+    apply_menu_selection(ui);
 
     // Reserve a paint slot behind the native selectable label. Use its actual
     // response rectangle so striping never adds padding or changes row height.
@@ -308,6 +314,29 @@ mod tests {
         assert_eq!(section_heading_color(&dark), Color32::from_gray(177));
         assert_eq!(subheading_color(&dark), Color32::from_gray(165));
         assert_eq!(body_text_color(&dark), Color32::from_gray(153));
+    }
+
+    #[test]
+    fn menu_selection_matches_mintfixed_accent_and_stays_local() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let ctx = egui::Context::default();
+            let original = visuals.selection;
+            let expected = selection_button_fill(&visuals);
+            ctx.set_visuals(visuals);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let foreground = ui.visuals().text_color();
+                    ui.scope(|ui| {
+                        apply_menu_selection(ui);
+                        assert_eq!(ui.visuals().selection.bg_fill, expected);
+                        assert_eq!(ui.visuals().selection.stroke.color, foreground);
+                        assert_ne!(ui.visuals().selection.bg_fill, original.bg_fill);
+                    });
+                    assert_eq!(ui.visuals().selection.bg_fill, original.bg_fill);
+                    assert_eq!(ui.visuals().selection.stroke, original.stroke);
+                });
+            });
+        }
     }
 
     #[test]

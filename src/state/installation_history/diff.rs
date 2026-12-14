@@ -53,6 +53,7 @@ pub(super) fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMo
     keys.into_iter().collect()
 }
 
+#[cfg(test)]
 pub(super) fn differences(before: &[SelectedMod], after: &[SelectedMod]) -> Vec<Change> {
     contextual_differences(before, after, None, None)
 }
@@ -60,6 +61,7 @@ pub(super) fn differences(before: &[SelectedMod], after: &[SelectedMod]) -> Vec<
 // Membership counts preserve duplicate occurrences without claiming that a
 // profile switch removed a mod from its original profile. Consume membership
 // deltas once, then record changes involving inactive entries as list changes.
+#[cfg(test)]
 pub(super) fn contextual_differences(
     before: &[SelectedMod],
     after: &[SelectedMod],
@@ -84,6 +86,9 @@ pub(super) fn sourced_differences(
     new_context: Option<&Context>,
 ) -> Vec<SourcedChange> {
     let contexts = old_context.zip(new_context);
+    if contexts.is_some_and(|(a, b)| a.profile != b.profile) {
+        return Vec::new();
+    }
     let same_profile = contexts.is_some_and(|(a, b)| a.profile.is_some() && a.profile == b.profile);
     let known_membership = |lua: bool| {
         contexts.is_some_and(|(a, b)| {
@@ -133,13 +138,10 @@ pub(super) fn sourced_differences(
         .map(|(i, (key, _))| (key, i + 1))
         .collect();
     let mut changes = Vec::new();
-    if let Some((a, b)) = contexts {
-        if a.profile.is_some() && b.profile.is_some() && a.profile != b.profile {
-            changes.push((Change::ProfileSwitched, None));
-        }
-        if a.bitfix_enabled != b.bitfix_enabled {
-            changes.push((Change::BitfixChanged(b.bitfix_enabled), None));
-        }
+    if let Some((a, b)) = contexts
+        && a.bitfix_enabled != b.bitfix_enabled
+    {
+        changes.push((Change::BitfixChanged(b.bitfix_enabled), None));
     }
     for (key, m) in &old {
         if !new_map.contains_key(key) {

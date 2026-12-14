@@ -76,6 +76,14 @@ impl App {
                 self.frame_native_mods_toolbar(ctx, pending_installation);
             } else if self.main_tab == MainTab::Help {
                 self.frame_help_toolbar(ctx);
+            } else if self.main_tab == MainTab::Settings {
+                show_bottom_toolbar(ctx, "mintfixed_settings_toolbar", |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        self.show_pak_fix_download_progress(ui);
+                        self.frame_install_cancel_controls(ui);
+                        self.frame_toolbar_status(ui, false);
+                    });
+                });
             }
             return;
         }
@@ -191,18 +199,7 @@ impl App {
                     );
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
-                    let settings_icon = egui::Image::new(egui::include_image!(
-                        "../../../assets/icons/settings.svg"
-                    ))
-                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                    .tint(ui.visuals().text_color());
-                    if ui
-                        .add(egui::Button::image(settings_icon))
-                        .on_hover_text("Open settings")
-                        .clicked()
-                    {
-                        self.settings_window = Some(WindowSettings::new(&self.state));
-                    }
+                    self.page_settings_button(ui);
                     self.frame_toolbar_status(ui, false);
                 });
             });
@@ -276,8 +273,18 @@ impl App {
             // (ModProvider::update_cache). Archiving them first is the opt-in setting.
             let mut archived = Ok(0);
             if self.state.config.archive_unused_on_update {
-                let referenced = crate::mod_identity::all_specs(&self.state.mod_data);
-                archived = self.state.store.archive_unreferenced(&referenced);
+                let mut referenced = crate::mod_identity::all_specs(&self.state.mod_data);
+                match crate::state::installation_history::historical_specs(
+                    &self.state.dirs.data_dir,
+                ) {
+                    Ok(pins) => {
+                        referenced.extend(pins);
+                        archived = self.state.store.archive_unreferenced(&referenced);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Skipping cache archive: historical references could not be read");
+                    }
+                }
             }
             match archived {
                 Ok(archived) => {
@@ -507,11 +514,20 @@ impl App {
             debug!("uninstalling mods: pak_path = {}", pak_path.display());
             self.status_state.last_action =
                 Some(match uninstall(pak_path, mods, &self.state.dirs.data_dir) {
-                    Ok(()) => LastAction::success(if had_dll_authorization {
-                        "Uninstalled mods and disabled DLL loading".into()
-                    } else {
-                        "Successfully uninstalled mods".into()
-                    }),
+                    Ok(()) => {
+                        crate::state::installation_history::record_dll_history(
+                            &self.state,
+                            pak_path,
+                            self.state.config.native_mods_enabled,
+                        );
+                        self.installation_history
+                            .refresh_if_open(&self.state.dirs.data_dir);
+                        LastAction::success(if had_dll_authorization {
+                            "Uninstalled mods and disabled DLL loading".into()
+                        } else {
+                            "Successfully uninstalled mods".into()
+                        })
+                    }
                     Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
                 });
         }

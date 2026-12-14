@@ -48,10 +48,20 @@ pub(super) enum Edit {
         before: Box<Member>,
         after: Box<Member>,
     },
-    Profile {
+    GroupVersion {
+        profile: String,
+        attachment: String,
+        group: String,
+        member: String,
         before: String,
         after: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CacheGuard {
+    pub(super) current: (u32, u32),
+    pub(super) old_hash: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +69,7 @@ pub(crate) struct RevertAction {
     pub(crate) summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reverted_at: Option<u64>,
-    // None for old records and non-group changes; Some for a recorded group toggle.
+    // Present for a recorded group toggle or other grouped change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) affected_mods: Option<Vec<String>>,
     // Group member identities for Last changed, even when a selection delta
@@ -68,6 +78,8 @@ pub(crate) struct RevertAction {
     pub(in crate::state::installation_history) affected_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) group_digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cache_guard: Option<CacheGuard>,
     pub(super) edit: Edit,
 }
 
@@ -170,16 +182,6 @@ pub(super) fn set_rows(
 
 pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), String> {
     let target = match edit {
-        Edit::Profile { before, after } => {
-            if data.active_profile != profile_name(data, after)? {
-                return Err("Active profile changed again".into());
-            }
-            let name = profile_name(data, before)?;
-            data.validate_profile_references(&name)
-                .map_err(|e| e.to_string())?;
-            data.active_profile = name;
-            return Ok(());
-        }
         Edit::Member {
             profile,
             before,
@@ -232,6 +234,55 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             // This sets the profile's member override; it never changes the
             // shared member's enabled flag in other profiles.
             member_overrides.set(member, before.enabled);
+            return Ok(());
+        }
+        Edit::GroupVersion {
+            profile,
+            attachment,
+            group,
+            member,
+            before,
+            after,
+        } => {
+            let name = profile_name(data, profile)?;
+            if data.active_profile != name {
+                return Err("Switch to the original profile first".into());
+            }
+            let rows = &data.profiles[&name].mods;
+            let mut matching = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| matches!(row, ModOrGroup::Group { id, .. } if id == attachment));
+            let (_, row) = matching
+                .next()
+                .ok_or("Original group attachment is missing")?;
+            if matching.next().is_some() {
+                return Err("Duplicate group attachment identity".into());
+            }
+            let ModOrGroup::Group { group_name, .. } = row else {
+                return Err("Group attachment changed".into());
+            };
+            let mut copy = data
+                .groups
+                .get(group_name)
+                .ok_or("Original group is missing")?
+                .clone();
+            if &copy.id != group {
+                return Err("Original group was replaced".into());
+            }
+            let mut members = copy.mods.iter_mut().filter(|mc| &mc.id == member);
+            let mc = members.next().ok_or("Original member is missing")?;
+            if members.next().is_some()
+                || &mc.spec.url != after
+                || !modio_pin(before)
+                || !crate::providers::modio::is_valid_modio_url(after)
+                || config_key(before) != config_key(after)
+                || modio_identity(after).is_some_and(|id| Some(id) != modio_identity(before))
+            {
+                return Err("Group member changed again".into());
+            }
+            mc.spec = crate::providers::ModSpecification::new(before.clone());
+            data.groups.insert(group_name.clone(), copy);
             return Ok(());
         }
         Edit::Field { target, .. }
@@ -379,8 +430,117 @@ impl RevertAction {
             | Edit::Delete { target, .. }
             | Edit::Move { target, .. } => Some(&target.id),
             Edit::Member { after, .. } => Some(&after.id),
-            Edit::Profile { .. } => None,
+            Edit::GroupVersion { member, .. } => Some(member),
         }
+    }
+
+    /// A concrete occurrence, not all entries sharing its source. Group
+    /// attachments use their own identity even when they share member rows.
+    pub(in crate::state::installation_history) fn recency_row(
+        &self,
+    ) -> Option<(String, Vec<String>)> {
+        match &self.edit {
+            Edit::Field {
+                target,
+                field,
+                before,
+                spec_key,
+                ..
+            } if target.group_id.is_none() => {
+                let mut keys: Vec<_> = spec_key.iter().cloned().collect();
+                if field == "spec"
+                    && let Some(url) = before.get("url").and_then(Value::as_str)
+                {
+                    keys.push(config_key(url));
+                }
+                Some((target.id.clone(), keys))
+            }
+            Edit::Restore { target, value, .. }
+            | Edit::Delete {
+                target,
+                expected: value,
+            } if target.group_id.is_none() => Some((
+                target.id.clone(),
+                row_spec(value).map(config_key).into_iter().collect(),
+            )),
+            Edit::Move { target, .. } if target.group_id.is_none() => {
+                Some((target.id.clone(), Vec::new()))
+            }
+            Edit::Member { after, .. } => Some((
+                format!("group:{}:{}", after.attachment, after.id),
+                vec![after.spec_key.clone()],
+            )),
+            Edit::GroupVersion {
+                attachment,
+                member,
+                before,
+                after,
+                ..
+            } => Some((
+                format!("group:{attachment}:{member}"),
+                vec![config_key(before), config_key(after)],
+            )),
+            _ => None,
+        }
+    }
+
+    pub(in crate::state::installation_history) fn historical_spec(&self) -> Option<&str> {
+        match &self.edit {
+            Edit::Field { field, before, .. } if field == "spec" => {
+                before.get("url")?.as_str().filter(|url| modio_pin(url))
+            }
+            Edit::Restore { value, .. } => row_spec(value).filter(|url| modio_pin(url)),
+            Edit::GroupVersion { before, .. } => Some(before.as_str()).filter(|url| modio_pin(url)),
+            _ => None,
+        }
+    }
+
+    /// Identify an automatic installed-file transition without interpreting
+    /// the human-readable summary or conflating an explicit source edit.
+    pub(in crate::state::installation_history) fn installed_update_pair(
+        &self,
+        installed: &[SelectedMod],
+    ) -> Option<(&str, &str, String)> {
+        let Edit::Field {
+            target,
+            field,
+            spec_key: Some(key),
+            expected_version: Some(version),
+            ..
+        } = &self.edit
+        else {
+            return None;
+        };
+        if field != "spec" || target.group_id.is_some() {
+            return None;
+        }
+        let mut files = installed
+            .iter()
+            .filter(|file| &file.config_key == key && &file.version == version && !file.lua);
+        let file = files.next()?;
+        if files.next().is_some() || !modio_pin(&file.label) {
+            return None;
+        }
+        Some((&target.id, self.historical_spec()?, file.label.clone()))
+    }
+
+    pub(in crate::state::installation_history) fn cached_after_spec(&self) -> Option<String> {
+        let guard = self.cache_guard.as_ref()?;
+        let source = self.historical_spec()?.split('#').next()?;
+        Some(format!("{source}#{}/{}", guard.current.0, guard.current.1))
+    }
+
+    pub(crate) fn recovery_request(&self) -> Option<(crate::providers::ModSpecification, String)> {
+        let guard = self.cache_guard.as_ref()?;
+        let url = self.historical_spec()?;
+        Some((
+            crate::providers::ModSpecification::new(url.to_owned()),
+            guard.old_hash.clone(),
+        ))
+    }
+
+    pub(crate) fn edits_shared_group(&self) -> bool {
+        matches!(&self.edit, Edit::GroupVersion { .. })
     }
 
     pub(crate) fn apply(&self, state: &mut State) -> Result<(), String> {
@@ -390,19 +550,43 @@ impl RevertAction {
         if let Edit::Field {
             expected_version: Some(version),
             spec_key: Some(key),
+            target,
             ..
         } = &self.edit
         {
             let history = read_history(&state.dirs.data_dir)?;
-            let matching: Vec<_> = history
-                .baseline
-                .as_deref()
+            let selected = match &target.scope {
+                Scope::Profile(id) => history.profiles.get(&model::profile_key(id)),
+                Scope::Lua => history.global_baseline.as_ref(),
+            };
+            let matching: Vec<_> = selected
+                .map(|baseline| baseline.mods.as_slice())
                 .unwrap_or_default()
                 .iter()
                 .filter(|m| &m.config_key == key)
                 .collect();
             if matching.len() != 1 || &matching[0].version != version {
                 return Err("Installed version changed again or is ambiguous".into());
+            }
+        }
+        if let Some(guard) = &self.cache_guard {
+            let current = match &self.edit {
+                Edit::Field { after, .. } => after.get("url").and_then(Value::as_str),
+                Edit::GroupVersion { after, .. } => Some(after.as_str()),
+                _ => None,
+            }
+            .ok_or("Missing current mod source")?;
+            let current = crate::providers::ModSpecification::new(current.to_owned());
+            if state.store.cached_modio_file(&current) != Some(guard.current) {
+                return Err("Cached version changed again; select a newer history entry".into());
+            }
+            let old = self.historical_spec().ok_or("Missing original file ID")?;
+            let old = crate::providers::ModSpecification::new(old.to_owned());
+            if !state
+                .store
+                .verify_cached_modio_blob(&old, Some(&guard.old_hash))
+            {
+                return Err("Original cached file is missing or corrupted".into());
             }
         }
         if let Some(expected) = &self.group_digest {
@@ -419,6 +603,21 @@ impl RevertAction {
             }
             _ => None,
         };
+        if let Some(spec) = restore_spec
+            && matches!(
+                &self.edit,
+                Edit::Field {
+                    expected_version: Some(_),
+                    ..
+                }
+            )
+            && !state.store.verify_cached_modio_blob(
+                &crate::providers::ModSpecification::new(spec.to_owned()),
+                None,
+            )
+        {
+            return Err("Original cached file is missing or corrupted".into());
+        }
         if let Some(spec) = restore_spec
             && !spec.contains("://")
             && !Path::new(spec).is_file()

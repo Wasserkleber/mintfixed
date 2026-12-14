@@ -1,7 +1,14 @@
 use super::*;
 
 impl HistoryWindow {
-    pub(super) fn details_ui(&mut self, ui: &mut egui::Ui, height: f32, busy: bool, query: &str) {
+    pub(super) fn details_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        busy: bool,
+        query: &str,
+        current_snapshot: Option<usize>,
+    ) {
         let top = ui.cursor().top();
         let entry = self
             .selected
@@ -17,26 +24,52 @@ impl HistoryWindow {
                     .max(ui.text_style_height(&egui::TextStyle::Body))
                     + 2.0;
                 ui.spacing_mut().interact_size.y = row_height;
-                ui.horizontal(|ui| {
-                    ui.set_min_height(row_height);
-                    ui.colored_label(
-                        crate::gui::widget_style::section_heading_color(ui.visuals()),
-                        "Changes",
-                    );
-                    if let Some((_, entry)) = entry {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{} · {}",
-                                    age_label(entry.unix_seconds),
-                                    change_count(entry.changes.len())
-                                ))
-                                .weak(),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), row_height),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if let Some((index, entry)) = entry
+                            && entry.has_snapshot()
+                            && ui
+                                .add_enabled(
+                                    !busy
+                                        && self.pending.is_none()
+                                        && self.pending_snapshot.is_none()
+                                        && self.loading.is_none(),
+                                    crate::gui::mint_text_button("Restore snapshot"),
+                                )
+                                .on_hover_text("Restore the snapshot and install mods")
+                                .clicked()
+                        {
+                            self.pending_snapshot = Some((index, entry.clone()));
+                            self.snapshot_preview = None;
+                            self.snapshot_changes_expanded = false;
+                            self.snapshot_versions_expanded = false;
+                            self.snapshot_opened_at = Some(ui.input(|input| input.time));
+                            self.snapshot_version_check = None;
+                            self.snapshot_restore_error = None;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.colored_label(
+                                crate::gui::widget_style::section_heading_color(ui.visuals()),
+                                "Changes",
+                            );
+                            if let Some((_, entry)) = entry {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "{} · {}",
+                                            age_label(entry.unix_seconds),
+                                            change_count(entry.changes.len())
+                                        ))
+                                        .weak(),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    },
+                );
             });
         let Some((index, entry)) = entry else {
             ui.weak(if self.entries.is_empty() {
@@ -49,6 +82,8 @@ impl HistoryWindow {
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())
             .max(0.0);
+        let change_query =
+            super::list::snapshot_query(entry, query, current_snapshot == Some(index));
         let mut requested = None;
         // Keep the scrollbar outside the History row action hit targets.
         let previous_scroll_style = ui.spacing().scroll;
@@ -72,7 +107,7 @@ impl HistoryWindow {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut visible = 0;
                 for (change_index, change) in entry.changes.iter().enumerate() {
-                    if !self.matching(change, query) {
+                    if !self.matching(change, change_query) {
                         continue;
                     }
                     let frame = crate::gui::mod_list_style::row_frame(
@@ -113,6 +148,11 @@ impl HistoryWindow {
                                         egui::vec2(action_width.min(ui.available_width().max(0.0)), row_height),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            // The action sits centered inside the row, but must
+                                            // not inherit its full height as a button minimum.
+                                            let button_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0;
+                                            ui.spacing_mut().interact_size = egui::vec2(0.0, button_height);
+                                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                                             match change {
                                                 Change::Reversible(action) if action.reverted_at.is_some() => {
                                                     ui.label(egui::RichText::new("Reverted").small().strong())
@@ -120,7 +160,7 @@ impl HistoryWindow {
                                                 }
                                                 Change::Reversible(action) => {
                                                     if ui.add_enabled(
-                                                        !busy && self.pending.is_none() && self.loading.is_none(),
+                                                        !busy && self.pending.is_none() && self.pending_snapshot.is_none() && self.loading.is_none(),
                                                         crate::gui::mint_text_button("Revert"),
                                                     ).on_hover_text("Reverse this configuration change only").clicked() {
                                                         requested = Some(((index, change_index, entry.unix_seconds), (**action).clone()));
@@ -217,7 +257,11 @@ impl HistoryWindow {
                     });
                 }
                 if visible == 0 {
-                    ui.weak("No changes match your filters.");
+                    ui.weak(if entry.changes.is_empty() {
+                        "No changes recorded."
+                    } else {
+                        "No changes match your filters."
+                    });
                 }
             });
         ui.spacing_mut().scroll = previous_scroll_style;

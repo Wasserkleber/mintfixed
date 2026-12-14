@@ -82,3 +82,31 @@ pub(crate) fn has_cached_download(
         .and_then(|blob| blobs.get_path(blob))
         .is_some_and(|path| path.is_file())
 }
+
+fn exact_cached_blob(url: &str, cache: &ProviderCache) -> Option<super::super::BlobRef> {
+    let (_, file) = pinned_file(url)?;
+    cache
+        .read()
+        .unwrap()
+        .get::<ModioCache>(MODIO_PROVIDER_ID)?
+        .modfile_blobs
+        .get(&file)
+        .cloned()
+}
+
+pub(crate) fn cached_blob_hash(
+    url: &str,
+    cache: &ProviderCache,
+    blobs: &super::BlobCache,
+) -> Option<String> {
+    blobs.hash_of(&exact_cached_blob(url, cache)?)
+}
+
+pub(crate) fn verify_cached_blob(
+    url: &str,
+    cache: &ProviderCache,
+    blobs: &super::BlobCache,
+    expected: Option<&str>,
+) -> bool {
+    exact_cached_blob(url, cache).is_some_and(|blob| blobs.verify(&blob, expected))
+}

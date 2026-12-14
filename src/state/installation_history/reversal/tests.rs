@@ -224,6 +224,7 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
         affected_mods: None,
         affected_keys: Vec::new(),
         group_digest: None,
+        cache_guard: None,
     };
     let mut history = History::default();
     for unix_seconds in [10, 20] {
@@ -231,7 +232,10 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
             unix_seconds,
             mintfixed_version: "test".into(),
             changes: vec![Change::Reversible(Box::new(action.clone()))],
-            profile_transition: None,
+            profile_id: Some(profile_key(&data.profiles["default"].id)),
+            global: false,
+            snapshot: None,
+            snapshot_note: None,
             changed_keys: Vec::new(),
         });
     }
@@ -269,6 +273,7 @@ fn group_toggle_coalesces_only_its_own_selection_changes() {
             rows: vec![attachment],
             lua: vec![],
             group_catalog: None,
+            files: None,
             members: ["a.pak", "b.pak"]
                 .iter()
                 .map(|spec| Member {
@@ -330,10 +335,6 @@ fn group_toggle_coalesces_only_its_own_selection_changes() {
         let encoded = serde_json::to_value(action).unwrap();
         let restored: RevertAction = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(&restored, action.as_ref());
-        let mut legacy = encoded;
-        legacy.as_object_mut().unwrap().remove("affected_mods");
-        let legacy: RevertAction = serde_json::from_value(legacy).unwrap();
-        assert!(legacy.affected_mods.is_none());
         assert_eq!(changed_selection_keys(before, after).len(), 2);
     }
     // A simultaneous independent member change must not be hidden.
@@ -391,6 +392,7 @@ fn group_details_exclude_members_that_were_already_disabled() {
             rows: vec![attachment],
             lua: vec![],
             group_catalog: None,
+            files: None,
             members: [("a.pak", true), ("b.pak", false)]
                 .into_iter()
                 .map(|(spec, member_enabled)| Member {
@@ -435,7 +437,10 @@ fn group_details_exclude_members_that_were_already_disabled() {
         unix_seconds: 1,
         mintfixed_version: "test".into(),
         changes,
-        profile_transition: None,
+        profile_id: None,
+        global: false,
+        snapshot: None,
+        snapshot_note: None,
         changed_keys: changed_selection_keys(&before, &[]),
     }]);
     assert_eq!(recent.rank("a", "a.pak"), Some(0));
@@ -484,6 +489,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
         id: "group-id".into(),
         name: "Test".into(),
         mods_digest: [1; 32],
+        definition: None,
         members: names
             .iter()
             .map(|name| SharedMember {
@@ -534,6 +540,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             lua: vec![],
             members,
             group_catalog: Some(group.into_iter().collect()),
+            files: None,
         });
         context
     };
@@ -611,6 +618,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
                 id: "existing-group".into(),
                 name: "Existing".into(),
                 mods_digest: [2; 32],
+                definition: None,
                 members: ["a.pak", duplicate_spec]
                     .iter()
                     .map(|spec| SharedMember {
@@ -658,8 +666,9 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             )
             .unwrap();
             let entries = load(directory.path()).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].changes, changes);
+            assert_eq!(entries.len(), 2);
+            assert!(entries[0].has_snapshot());
+            assert_eq!(entries[1].changes, changes);
             let [Change::Reversible(action)] = changes.as_slice() else {
                 panic!("expected one group action with {duplicate_spec}: {changes:?}");
             };
@@ -725,7 +734,10 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
         unix_seconds: 1,
         mintfixed_version: "test".into(),
         changes,
-        profile_transition: None,
+        profile_id: None,
+        global: false,
+        snapshot: None,
+        snapshot_note: None,
         changed_keys: vec![],
     };
     let recent = recent_from_entries(&[entry]);
@@ -737,10 +749,10 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
     assert!(
         matches!(changes.as_slice(), [Change::GroupReport { summary, .. }] if summary == "Updated: Group: Test")
     );
-    // Old baselines lack the catalog: no invented deletion of an unattached group.
-    let mut legacy = detached.clone();
-    legacy.reversal.as_mut().unwrap().group_catalog = None;
-    assert!(diff(&legacy, &deleted, &[], &[]).is_empty());
+    // Without a catalog, an unattached group's deletion cannot be verified.
+    let mut incomplete = detached.clone();
+    incomplete.reversal.as_mut().unwrap().group_catalog = None;
+    assert!(diff(&incomplete, &deleted, &[], &[]).is_empty());
     // An independently added standalone copy must not be hidden by the group.
     let mut simultaneous = attached.clone();
     simultaneous
@@ -806,7 +818,10 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             unix_seconds: 1,
             mintfixed_version: "test".into(),
             changes,
-            profile_transition: None,
+            profile_id: None,
+            global: false,
+            snapshot: None,
+            snapshot_note: None,
             changed_keys: vec![],
         };
         let recent = recent_from_entries(&[entry]);
@@ -856,14 +871,20 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             unix_seconds: 10,
             mintfixed_version: "test".into(),
             changes: vec![],
-            profile_transition: None,
+            profile_id: None,
+            global: false,
+            snapshot: None,
+            snapshot_note: None,
             changed_keys: keys,
         },
         Entry {
             unix_seconds: 10,
             mintfixed_version: "test".into(),
             changes: vec![],
-            profile_transition: None,
+            profile_id: None,
+            global: false,
+            snapshot: None,
+            snapshot_note: None,
             changed_keys: vec![c.config_key],
         },
     ];
@@ -915,6 +936,7 @@ fn individual_candidate_never_consumes_same_basename_from_another_source() {
         lua: vec![],
         members: vec![],
         group_catalog: None,
+        files: None,
     };
     let mut old = old;
     old.reversal = Some(empty.clone());
@@ -983,6 +1005,7 @@ fn shared_source_context(individual: &str, group: &str, enabled: bool) -> Contex
             group_enabled: true,
         }],
         group_catalog: None,
+        files: None,
     });
     context
 }
@@ -1021,4 +1044,108 @@ fn shared_modio_update_is_not_pinned_to_arbitrary_standalone_occurrence() {
             "{changes:?}"
         );
     }
+}
+
+#[test]
+fn deleted_or_changed_group_restores_original_identity() {
+    let (mut data, _) = fixture();
+    let spec = "https://mod.io/g/drg/m/example#12";
+    data.groups.get_mut("default").unwrap().mods = vec![mod_config("member", spec, true)];
+    let attachment = ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    };
+    data.profiles.get_mut("default").unwrap().mods = vec![attachment];
+    let snapshot = Snapshot::capture_data(&data)
+        .unwrap()
+        .configuration_backup()
+        .unwrap();
+    let mut changed = data.clone();
+    changed.groups.get_mut("default").unwrap().mods.clear();
+    snapshot.restore_configuration(&mut changed).unwrap();
+    let ModOrGroup::Group { group_name, .. } = &changed.profiles["default"].mods[0] else {
+        panic!("expected restored group");
+    };
+    assert_eq!(group_name, "default");
+    assert_eq!(changed.groups[group_name].mods[0].spec.url, spec);
+    assert_eq!(changed.groups[group_name].id, data.groups["default"].id);
+    assert_eq!(changed.groups.len(), 1);
+
+    data.groups.remove("default");
+    snapshot.restore_configuration(&mut data).unwrap();
+    let ModOrGroup::Group { group_name, .. } = &data.profiles["default"].mods[0] else {
+        panic!("expected restored group");
+    };
+    assert_eq!(group_name, "default");
+    assert_eq!(data.groups[group_name].mods[0].spec.url, spec);
+    assert_eq!(data.groups[group_name].id, changed.groups["default"].id);
+}
+
+#[test]
+fn group_version_revert_pins_slug_in_original_group() {
+    let (mut data, _) = fixture();
+    let spec = "https://mod.io/g/drg/m/example";
+    let pin = "https://mod.io/g/drg/m/example#12/1";
+    let group = data.groups.get_mut("default").unwrap();
+    group.mods = vec![mod_config("member", spec, true)];
+    let group_id = group.id.clone();
+    let profile = data.profiles.get_mut("default").unwrap();
+    profile.mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    let edit = Edit::GroupVersion {
+        profile: profile.id.clone(),
+        attachment: "attachment".into(),
+        group: group_id,
+        member: "member".into(),
+        before: pin.into(),
+        after: spec.into(),
+    };
+    apply_edit(&mut data, &edit).unwrap();
+    let ModOrGroup::Group { group_name, .. } = &data.profiles["default"].mods[0] else {
+        panic!("expected shared group");
+    };
+    assert_eq!(group_name, "default");
+    assert_eq!(data.groups[group_name].mods[0].spec.url, pin);
+    assert_eq!(data.groups.len(), 1);
+    assert!(apply_edit(&mut data, &edit).is_err());
+}
+
+#[test]
+fn restoration_preview_distinguishes_membership_edits_and_reordering() {
+    let (mut data, _) = fixture();
+    // Preview now simulates the validated restore. Use remote sources so
+    // this configuration-only test does not require actual local PAKs.
+    data.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(mod_config("a", "https://example.com/a.pak", true)),
+        ModOrGroup::Individual(mod_config("b", "https://example.com/b.pak", true)),
+    ];
+    let snapshot = Snapshot::capture_data(&data).unwrap();
+    let profile = data.profiles.get_mut("default").unwrap();
+    profile.mods.remove(0);
+    if let ModOrGroup::Individual(mc) = &mut profile.mods[0] {
+        mc.enabled = false;
+    }
+    profile
+        .mods
+        .push(ModOrGroup::Individual(mod_config("c", "c.pak", true)));
+    let preview = snapshot.preview(&data).unwrap();
+    let changes: Vec<_> = preview
+        .changes
+        .iter()
+        .map(|change| (change.kind, change.detail.as_str()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("Removed", "c.pak"),
+            ("Added", "https://example.com/a.pak"),
+            ("Enabled", "https://example.com/b.pak"),
+        ]
+    );
 }

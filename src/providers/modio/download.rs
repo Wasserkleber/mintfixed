@@ -15,6 +15,18 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
         blob_cache: &BlobCache,
         tx: Option<Sender<FetchProgress>>,
     ) -> Result<PathBuf, ProviderError> {
+        self.fetch_mod_verified_impl(res, cache, blob_cache, tx, None)
+            .await
+    }
+
+    pub(super) async fn fetch_mod_verified_impl(
+        &self,
+        res: &ModResolution,
+        cache: ProviderCache,
+        blob_cache: &BlobCache,
+        tx: Option<Sender<FetchProgress>>,
+        expected_hash: Option<&str>,
+    ) -> Result<PathBuf, ProviderError> {
         let url = &res.url;
         let parsed = parse_url(&res.url.0)?;
 
@@ -31,6 +43,9 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
                         .unwrap()
                         .get::<ModioCache>(MODIO_PROVIDER_ID)
                         .and_then(|c| c.modfile_blobs.get(&modfile_id))
+                        .filter(|blob| {
+                            expected_hash.is_none_or(|hash| blob_cache.verify(blob, Some(hash)))
+                        })
                         .and_then(|r| blob_cache.get_path(r))
                 } {
                     if let Some(tx) = tx {
@@ -150,6 +165,15 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
                             .await?;
                     };
 
+                    if expected_hash.is_some_and(|hash| !matches_recorded_hash(&downloaded, hash)) {
+                        return Err(ProviderError::ModCtxtIoError {
+                            mod_id,
+                            source: std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Downloaded historical file differs from its recorded SHA-256",
+                            ),
+                        });
+                    }
                     let blob = blob_cache.write(&downloaded)?;
                     let path = blob_cache.get_path(&blob).unwrap();
 
@@ -177,5 +201,25 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
             }
             .fail()?
         }
+    }
+}
+
+// Check before replacing the active mapping or writing any downloaded bytes.
+fn matches_recorded_hash(downloaded: &[u8], expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(downloaded)) == expected
+}
+
+#[cfg(test)]
+mod historical_download_tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_recorded_contents_are_accepted() {
+        use sha2::{Digest, Sha256};
+        let expected = hex::encode(Sha256::digest(b"original"));
+        assert!(matches_recorded_hash(b"original", &expected));
+        assert!(!matches_recorded_hash(b"replacement", &expected));
+        assert!(!matches_recorded_hash(b"original", "invalid"));
     }
 }

@@ -2,6 +2,7 @@
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod launcher;
+mod log_retention;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -155,7 +156,12 @@ fn run(args: Args) -> Result<()> {
     } else {
         None
     };
-    let _guard = mint_lib::setup_logging(dirs.data_dir.join("mint.log"), "mint")?;
+    let log_path = dirs.data_dir.join("mint.log");
+    let cleanup = log_retention::prune(&log_path);
+    let _guard = mint_lib::setup_logging(&log_path, "mint")?;
+    if let Err(error) = cleanup {
+        tracing::warn!(%error, "could not prune old log entries");
+    }
     #[cfg(windows)]
     if let Some(error) = console_error {
         tracing::warn!(%error, "could not open startup console");

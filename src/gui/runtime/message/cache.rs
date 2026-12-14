@@ -10,6 +10,7 @@ use tracing::{error, info, warn};
 pub struct UpdateCache {
     rid: RequestID,
     recovered_metadata: Vec<u32>,
+    history_capture: Vec<crate::state::installation_history::CacheVersionCapture>,
     // (references still missing metadata, cached mods, unavailable mod.io slugs)
     result: Result<(usize, usize, usize), ProviderError>,
 }
@@ -20,6 +21,8 @@ impl UpdateCache {
         let tx = app.tx.clone();
         let ctx = ctx.clone();
         let store = app.state.store.clone();
+        let history_capture =
+            crate::state::installation_history::CacheVersionCapture::capture(&app.state);
         let referenced = crate::mod_identity::all_specs(&app.state.mod_data);
         let strict = app.state.config.strict_cache_update;
         let mut retry_metadata = Vec::new();
@@ -132,6 +135,7 @@ impl UpdateCache {
                 rid,
                 result: res,
                 recovered_metadata,
+                history_capture,
             }))
             .await
             .unwrap();
@@ -149,6 +153,21 @@ impl UpdateCache {
 
     pub(super) fn receive(self, app: &mut App) {
         if Some(self.rid) == app.install_state.update_rid.as_ref().map(|r| r.rid) {
+            if self.result.is_ok() && app.state.config.installation_history_enabled {
+                match crate::state::installation_history::record_cache_update(
+                    &app.state.dirs.data_dir,
+                    self.history_capture,
+                    &app.state.store,
+                    app.state.config.installation_history_retention,
+                    &app.state.mod_data,
+                ) {
+                    Ok(true) => app
+                        .installation_history
+                        .refresh_if_open(&app.state.dirs.data_dir),
+                    Ok(false) => {}
+                    Err(error) => warn!(%error, "Could not record cache update history"),
+                }
+            }
             app.status_state
                 .clear_recovered_metadata(&self.recovered_metadata);
             let unavailable_details = match &self.result {

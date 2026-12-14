@@ -134,6 +134,7 @@ impl App {
                         .selected_text(selected_label)
                         .width(ui.available_width().min(460.0))
                         .show_ui(ui, |ui| {
+                            crate::gui::widget_style::apply_menu_selection(ui);
                             for spec in available_mods {
                                 let label = self
                                     .state
@@ -172,6 +173,7 @@ impl App {
                         .id_salt("lint_focus_live_results")
                         .max_height(165.0)
                         .show(ui, |ui| {
+                            crate::gui::widget_style::apply_menu_selection(ui);
                             if matches.is_empty() {
                                 ui.label("No matching enabled mods");
                             }

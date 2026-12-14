@@ -44,7 +44,7 @@ use metadata::process_modio_tags;
 pub use metadata::{ModioFile, ModioMod, ModioModResponse};
 use rate_limit::{MAX_DOWNLOAD_RESTARTS, RetryPolicy, global_rate_gate};
 use url::{ModIoModUrl, format_spec, parse_url};
-pub(super) use url::{cached_file, has_cached_download};
+pub(super) use url::{cached_blob_hash, cached_file, has_cached_download, verify_cached_blob};
 pub(crate) use url::{is_valid_modio_url, pinned_file};
 
 const MODIO_DRG_ID: u32 = 2475;
@@ -102,6 +102,20 @@ impl<M: DrgModio + Send + Sync> ModProvider for ModioProvider<M> {
         self.fetch_mod_impl(res, _update, cache, blob_cache, tx)
             .await
     }
+    async fn recover_historical_mod(
+        &self,
+        spec: &ModSpecification,
+        expected_hash: &str,
+        cache: ProviderCache,
+        blob_cache: &BlobCache,
+    ) -> Result<(), String> {
+        let resolution = ModResolution::resolvable(spec.url.clone().into());
+        self.fetch_mod_verified_impl(&resolution, cache, blob_cache, None, Some(expected_hash))
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     async fn update_cache(
         &self,
         cache: ProviderCache,
