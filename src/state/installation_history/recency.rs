@@ -5,30 +5,74 @@ use super::*;
 pub(crate) struct RecentChanges {
     by_key: HashMap<String, usize>,
     by_id: HashMap<String, usize>,
+    any_by_key: HashMap<String, usize>,
 }
 
 impl RecentChanges {
     pub(crate) fn rank(&self, id: &str, spec: &str) -> Option<usize> {
+        let key = config_key(spec);
+        if id.is_empty() {
+            return self.any_by_key.get(&key).copied();
+        }
         self.by_id
             .get(id)
             .copied()
-            .max(self.by_key.get(&config_key(spec)).copied())
+            .max(self.by_key.get(&key).copied())
+    }
+
+    fn remember_source(&mut self, key: &str, index: usize, source_wide: bool) {
+        self.any_by_key.insert(key.to_owned(), index);
+        if source_wide {
+            self.by_key.insert(key.to_owned(), index);
+        }
     }
 }
 
+pub(super) fn row_marker(key: &str, id: &str) -> String {
+    format!("row:{key}:{id}")
+}
+
+fn parse_row_marker(marker: &str) -> Option<(&str, &str)> {
+    marker.strip_prefix("row:")?.split_once(':')
+}
+
 pub(super) fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
+    use std::collections::HashSet;
     let mut recent = RecentChanges::default();
     for (index, entry) in entries.iter().enumerate() {
-        // Index rather than timestamp also orders installations in the same second.
-        for key in &entry.changed_keys {
-            recent.by_key.insert(key.clone(), index);
+        // Row-specific attribution takes precedence over source-wide fallbacks.
+        // Old records and genuinely unattributed changes still use source keys.
+        let mut tagged_keys = HashSet::new();
+        let mut precise_keys = HashSet::new();
+        for marker in &entry.changed_keys {
+            if let Some((key, id)) = parse_row_marker(marker) {
+                tagged_keys.insert(key.to_owned());
+                precise_keys.insert(key.to_owned());
+                recent.by_id.insert(id.to_owned(), index);
+                recent.remember_source(key, index, false);
+            }
         }
         for change in &entry.changes {
-            // Old entries have no hashed identities. Exact stable action IDs and
-            // mod.io URLs are recoverable; never guess local files by basename.
+            if let Change::Reversible(action) = change
+                && let Some((id, keys)) = action.recency_row()
+            {
+                recent.by_id.insert(id, index);
+                for key in keys {
+                    recent.remember_source(&key, index, false);
+                    precise_keys.insert(key);
+                }
+            }
+        }
+        for key in &entry.changed_keys {
+            if parse_row_marker(key).is_none() {
+                recent.remember_source(key, index, !precise_keys.contains(key));
+            }
+        }
+        for change in &entry.changes {
             let mut remember = |label: &str| {
                 if entry.changed_keys.is_empty() && modio_identity(label).is_some() {
-                    recent.by_key.insert(config_key(label), index);
+                    let key = config_key(label);
+                    recent.remember_source(&key, index, !precise_keys.contains(&key));
                 }
             };
             match change {
@@ -45,15 +89,17 @@ pub(super) fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
                 }
                 Change::GroupReport { affected_keys, .. } => {
                     for key in affected_keys {
-                        recent.by_key.insert(key.clone(), index);
+                        recent.remember_source(key, index, !tagged_keys.contains(key));
                     }
                 }
                 Change::Reversible(action) => {
+                    let source_wide = action.recency_row().is_none();
                     for key in &action.affected_keys {
-                        recent.by_key.insert(key.clone(), index);
-                    }
-                    if let Some(id) = action.changed_id() {
-                        recent.by_id.insert(id.to_owned(), index);
+                        recent.remember_source(
+                            key,
+                            index,
+                            source_wide && !tagged_keys.contains(key),
+                        );
                     }
                 }
                 _ => {}
@@ -75,10 +121,19 @@ pub(crate) fn recent_changes(dir: &Path, profile: &str) -> Result<RecentChanges,
 /// Compare the real profile configuration before and after a successful history
 /// operation. Shared groups can be copied with new row IDs during restoration;
 /// pair their members by attachment, source identity and occurrence instead.
+#[cfg(test)]
 pub(super) fn configuration_changed_keys(
     before: &crate::state::ModData_v0_1_0,
     after: &crate::state::ModData_v0_1_0,
 ) -> Vec<String> {
+    configuration_change_details(before, after).0
+}
+
+/// Return source keys for the report and precise row markers for sorting.
+pub(super) fn configuration_change_details(
+    before: &crate::state::ModData_v0_1_0,
+    after: &crate::state::ModData_v0_1_0,
+) -> (Vec<String>, Vec<String>) {
     use crate::state::{ModConfig, ModData_v0_1_0, ModOrGroup};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,7 +158,7 @@ pub(super) fn configuration_changed_keys(
         }
     }
 
-    fn rows(data: &ModData_v0_1_0) -> Vec<(String, Row<'_>)> {
+    fn rows(data: &ModData_v0_1_0) -> Vec<(String, String, Row<'_>)> {
         let Some(profile) = data.try_get_active_profile() else {
             return Vec::new();
         };
@@ -111,7 +166,11 @@ pub(super) fn configuration_changed_keys(
         for item in &profile.mods {
             match item {
                 ModOrGroup::Individual(mc) => {
-                    rows.push((format!("row:{}", mc.id), row(mc, mc.enabled, mc.enabled)));
+                    rows.push((
+                        format!("row:{}", mc.id),
+                        mc.id.clone(),
+                        row(mc, mc.enabled, mc.enabled),
+                    ));
                 }
                 ModOrGroup::Group {
                     id,
@@ -131,6 +190,7 @@ pub(super) fn configuration_changed_keys(
                         let member_enabled = member_overrides.enabled(mc);
                         rows.push((
                             identity,
+                            format!("group:{id}:{}", mc.id),
                             row(mc, *enabled && member_enabled, member_enabled),
                         ));
                     }
@@ -143,41 +203,54 @@ pub(super) fn configuration_changed_keys(
     if before.try_get_active_profile().map(|p| &p.id)
         != after.try_get_active_profile().map(|p| &p.id)
     {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let old = rows(before);
     let new = rows(after);
-    let old_map: BTreeMap<_, _> = old.iter().map(|(id, row)| (id, row)).collect();
-    let new_map: BTreeMap<_, _> = new.iter().map(|(id, row)| (id, row)).collect();
+    let old_map: BTreeMap<_, _> = old.iter().map(|(id, _, row)| (id, row)).collect();
+    let new_map: BTreeMap<_, _> = new
+        .iter()
+        .map(|(id, row_id, row)| (id, (row_id, row)))
+        .collect();
     let old_ranks: BTreeMap<_, _> = old
         .iter()
-        .filter(|(id, _)| new_map.contains_key(id))
+        .filter(|(id, _, _)| new_map.contains_key(id))
         .enumerate()
-        .map(|(rank, (id, _))| (id, rank))
+        .map(|(rank, (id, _, _))| (id, rank))
         .collect();
     let new_ranks: BTreeMap<_, _> = new
         .iter()
-        .filter(|(id, _)| old_map.contains_key(id))
+        .filter(|(id, _, _)| old_map.contains_key(id))
         .enumerate()
-        .map(|(rank, (id, _))| (id, rank))
+        .map(|(rank, (id, _, _))| (id, rank))
         .collect();
     let mut keys = BTreeSet::new();
-    for (id, row) in &old {
-        if new_map.get(id).copied() != Some(row) || old_ranks.get(id) != new_ranks.get(id) {
-            keys.insert(config_key(row.spec));
-            if let Some(next) = new_map.get(id) {
-                keys.insert(config_key(next.spec));
+    let mut markers = BTreeSet::new();
+    let mut remember = |spec: &str, id: &str| {
+        let key = config_key(spec);
+        markers.insert(row_marker(&key, id));
+        keys.insert(key);
+    };
+    for (id, row_id, row) in &old {
+        let next = new_map.get(id);
+        if next.map(|(_, row)| *row) != Some(row) || old_ranks.get(id) != new_ranks.get(id) {
+            if let Some((next_id, next)) = next {
+                // Shared group copies have fresh member IDs. Rank the new
+                // occurrence, not an unchanged member in another attachment.
+                remember(row.spec, next_id);
+                remember(next.spec, next_id);
+            } else {
+                remember(row.spec, row_id);
             }
         }
     }
-    for (id, row) in &new {
+    for (id, row_id, row) in &new {
         if !old_map.contains_key(id) {
-            keys.insert(config_key(row.spec));
+            remember(row.spec, row_id);
         }
     }
-    keys.into_iter().collect()
+    (keys.into_iter().collect(), markers.into_iter().collect())
 }
-
 
 /// Record an inspectable, non-reversible summary of the affected sources.
 pub(super) fn configuration_report(

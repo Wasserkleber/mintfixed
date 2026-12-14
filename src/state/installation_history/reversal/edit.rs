@@ -441,6 +441,60 @@ impl RevertAction {
         }
     }
 
+    /// A concrete occurrence, not all entries sharing its source. Group
+    /// attachments use their own identity even when they share member rows.
+    pub(in crate::state::installation_history) fn recency_row(
+        &self,
+    ) -> Option<(String, Vec<String>)> {
+        match &self.edit {
+            Edit::Field {
+                target,
+                field,
+                before,
+                spec_key,
+                ..
+            } if target.group_id.is_none() => {
+                let mut keys: Vec<_> = spec_key.iter().cloned().collect();
+                if field == "spec"
+                    && let Some(url) = before.get("url").and_then(Value::as_str)
+                {
+                    keys.push(config_key(url));
+                }
+                Some((target.id.clone(), keys))
+            }
+            Edit::Restore { target, value, .. }
+            | Edit::Delete {
+                target,
+                expected: value,
+            }
+                if target.group_id.is_none() =>
+            {
+                Some((
+                    target.id.clone(),
+                    row_spec(value).map(config_key).into_iter().collect(),
+                ))
+            }
+            Edit::Move { target, .. } if target.group_id.is_none() => {
+                Some((target.id.clone(), Vec::new()))
+            }
+            Edit::Member { after, .. } => Some((
+                format!("group:{}:{}", after.attachment, after.id),
+                vec![after.spec_key.clone()],
+            )),
+            Edit::GroupVersion {
+                attachment,
+                member,
+                before,
+                after,
+                ..
+            } => Some((
+                format!("group:{attachment}:{member}"),
+                vec![config_key(before), config_key(after)],
+            )),
+            _ => None,
+        }
+    }
+
     pub(in crate::state::installation_history) fn historical_spec(&self) -> Option<&str> {
         match &self.edit {
             Edit::Field { field, before, .. } if field == "spec" => {

@@ -202,7 +202,7 @@ pub(crate) struct Entry {
     pub(super) snapshot: Option<reversal::Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) snapshot_note: Option<String>,
-    // Hashed source identities for recency sorting, including read-only changes.
+    // Hashed source identities and tagged occurrence IDs for recency sorting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) changed_keys: Vec<String>,
 }
@@ -249,7 +249,12 @@ impl Entry {
     pub(crate) fn historical_file_counts(
         &self,
         store: &crate::providers::ModStore,
+        data: &mut crate::state::ModData_v0_1_0,
     ) -> Result<(usize, usize), String> {
+        self.snapshot
+            .as_ref()
+            .ok_or("No restorable snapshot")?
+            .validate_recorded_selection(data)?;
         let requests = self.recovery_requests()?;
         let missing = requests
             .iter()

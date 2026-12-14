@@ -29,6 +29,7 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 ### Installation history
 
 - Profile-specific snapshots, recorded mod version changes, and configuration restoration.
+- Restoring recorded versions starts the normal installation workflow; configuration restoration and verified installations are recorded separately.
 - Configurable retention and read-only DLL authorization history, which cannot grant DLL trust.
 - **Upgrade note:** older unscoped installation history (schema 4 and earlier) is not migrated. Back up `installation_history.json` before upgrading to keep those records. Existing mod configurations are not removed.
 

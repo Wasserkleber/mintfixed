@@ -221,12 +221,6 @@ impl Snapshot {
                         if !safe_spec(&mc.spec.url) {
                             return Err("Historical group contains an unsafe source".into());
                         }
-                        if !mc.spec.url.contains("://") && !Path::new(&mc.spec.url).is_file() {
-                            return Err(format!(
-                                "Local source is missing: {}",
-                                mod_label(&mc.spec.url)
-                            ));
-                        }
                     }
                     let (name, group) = independent_group(&expected.name, group, |name| {
                         data.groups.contains_key(name) || copies.contains_key(name)
@@ -244,15 +238,26 @@ impl Snapshot {
                 if !safe_spec(spec) {
                     return Err("Snapshot contains an unsafe source".into());
                 }
-                if !spec.contains("://") && !Path::new(spec).is_file() {
-                    return Err(format!("Local source is missing: {}", mod_label(spec)));
-                }
             }
             values.push(value);
         }
         let mut restored = data.clone();
         restored.groups.extend(copies);
         set_rows(&mut restored, &Scope::Profile(self.profile.clone()), values)?;
+        // A disabled entry (including a disabled group or member override)
+        // does not need its source on disk for configuration restoration.
+        let mut missing = None;
+        restored.for_each_enabled_mod(&restored.active_profile, |mc| {
+            if missing.is_none()
+                && !mc.spec.url.contains("://")
+                && !Path::new(&mc.spec.url).is_file()
+            {
+                missing = Some(mod_label(&mc.spec.url));
+            }
+        });
+        if let Some(source) = missing {
+            return Err(format!("Local source is missing: {source}"));
+        }
         *data = restored;
         Ok(())
     }
@@ -392,6 +397,16 @@ impl Snapshot {
         self.restore_recorded_files_with(data, |spec, hash| {
             store.verify_cached_modio_blob(spec, Some(hash))
         })
+    }
+
+    /// Validate the selection, including local file digests, on a disposable
+    /// configuration. The caller separately counts missing mod.io downloads.
+    pub(in crate::state::installation_history) fn validate_recorded_selection(
+        &self,
+        data: &mut ModData_v0_1_0,
+    ) -> Result<(), String> {
+        self.restore_configuration(data)?;
+        self.restore_recorded_files_with(data, |_, _| true)
     }
 
     pub(super) fn restore_recorded_files_with(

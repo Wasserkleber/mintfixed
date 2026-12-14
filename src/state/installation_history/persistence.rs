@@ -182,7 +182,27 @@ pub(in crate::state) fn record_with_context(
     selection: Option<(&str, Vec<SelectedMod>)>,
     context: Option<Context>,
 ) -> Result<(), String> {
-    record_with_context_policy(dir, selection, context, HistoryRetention::default())
+    record_with_context_policy(
+        dir,
+        selection,
+        context,
+        HistoryRetention::default(),
+        None,
+    )
+}
+
+fn prune_deleted_profiles(
+    history: &mut History,
+    data: &crate::state::ModData_v0_1_0,
+) -> bool {
+    let live: std::collections::HashSet<_> = data
+        .profiles
+        .values()
+        .map(|profile| profile_key(&profile.id))
+        .collect();
+    let before = history.profiles.len();
+    history.profiles.retain(|id, _| live.contains(id));
+    before != history.profiles.len()
 }
 
 pub(in crate::state) fn record_with_context_policy(
@@ -190,6 +210,7 @@ pub(in crate::state) fn record_with_context_policy(
     selection: Option<(&str, Vec<SelectedMod>)>,
     context: Option<Context>,
     policy: HistoryRetention,
+    data: Option<&crate::state::ModData_v0_1_0>,
 ) -> Result<(), String> {
     if selection.is_none() && !dir.join(FILE_NAME).exists() {
         return Ok(());
@@ -205,6 +226,7 @@ pub(in crate::state) fn record_with_context_policy(
     // Independent lock file survives atomic JSON replacement.
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
+    let pruned = data.is_some_and(|data| prune_deleted_profiles(&mut history, data));
     match selection {
         Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
             let context = context.as_ref().expect("verified context");
@@ -217,7 +239,11 @@ pub(in crate::state) fn record_with_context_policy(
                 && previous_global
                     .is_some_and(|p| p.mods == global.mods && p.context == global.context)
             {
-                return Ok(());
+                return if pruned {
+                    save_bounded(dir, &mut history, policy)
+                } else {
+                    Ok(())
+                };
             }
             if let Some(mut entry) =
                 scoped_entry(previous, &profile, version, Some(id.clone()), false)
@@ -235,7 +261,11 @@ pub(in crate::state) fn record_with_context_policy(
             // Disabled or unverified installations break the comparison chain.
             // Never compare selections without a verified profile identity.
             if history.profiles.is_empty() && history.global_baseline.is_none() {
-                return Ok(());
+                return if pruned {
+                    save_bounded(dir, &mut history, policy)
+                } else {
+                    Ok(())
+                };
             }
             history.profiles.clear();
             history.global_baseline = None;
@@ -270,8 +300,9 @@ fn record_dll_history_inner(
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
     let policy = state.config.installation_history_retention;
+    let pruned = prune_deleted_profiles(&mut history, &state.mod_data);
     if !state.config.installation_history_enabled {
-        if !history.dll_baselines.is_empty() {
+        if pruned || !history.dll_baselines.is_empty() {
             history.dll_baselines.clear();
             save_bounded(dir, &mut history, policy)?;
         }
@@ -291,7 +322,11 @@ fn record_dll_history_inner(
         .collect();
     let next = super::model::DllBaseline { enabled, files };
     if history.dll_baselines.get(&id) == Some(&next) {
-        return Ok(());
+        return if pruned {
+            save_bounded(dir, &mut history, policy)
+        } else {
+            Ok(())
+        };
     }
     append_dll_history(&mut history, id, next);
     save_bounded(dir, &mut history, policy)
@@ -449,6 +484,7 @@ pub(crate) fn record_cache_update(
     captures: Vec<CacheVersionCapture>,
     store: &crate::providers::ModStore,
     policy: HistoryRetention,
+    data: &crate::state::ModData_v0_1_0,
 ) -> Result<bool, String> {
     let changes = CacheVersionCapture::changes(captures, store);
     if changes.is_empty() {
@@ -464,6 +500,7 @@ pub(crate) fn record_cache_update(
         .map_err(|error| error.to_string())?;
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
+    prune_deleted_profiles(&mut history, data);
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -533,13 +570,15 @@ pub(crate) fn restore_snapshot(
     if exact_files {
         restored_snapshot = restored_snapshot.with_files(snapshot.recorded_files()?);
     }
-    let changed_keys = recency::configuration_changed_keys(&state.mod_data, &restored);
+    let (mut changed_keys, row_markers) =
+        recency::configuration_change_details(&state.mod_data, &restored);
     // Saving a backup precedes changing the actual configuration.
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let profile_id = entry.profile_id.clone();
+    prune_deleted_profiles(&mut history, &state.mod_data);
     let version = mint_lib::built_info::version().to_owned();
     let make_entry = |snapshot, note: &str| Entry {
         unix_seconds: now,
@@ -558,7 +597,7 @@ pub(crate) fn restore_snapshot(
     let mut restored_entry = make_entry(
         restored_snapshot,
         if exact_files {
-            "Restored recorded files"
+            "Restored configuration (recorded versions)"
         } else {
             "Restored configuration"
         },
@@ -571,6 +610,7 @@ pub(crate) fn restore_snapshot(
             "Restored configuration",
         ));
     }
+    changed_keys.extend(row_markers);
     restored_entry.changed_keys = changed_keys;
     history.entries.push(restored_entry);
     let policy = state.config.installation_history_retention;
@@ -686,19 +726,22 @@ pub(crate) fn revert_change(
     action.apply(state)?;
     // Append a chronological recency event rather than moving the original
     // installation record (which would incorrectly promote unrelated mods).
-    let changed_keys = recency::configuration_changed_keys(&previous, &state.mod_data);
+    let (mut changed_keys, row_markers) =
+        recency::configuration_change_details(&previous, &state.mod_data);
     if !changed_keys.is_empty()
         && let Some(profile) = state.mod_data.try_get_active_profile()
     {
+        let report = recency::configuration_report(
+            &previous,
+            &state.mod_data,
+            &changed_keys,
+            "Reverted configuration change",
+        );
+        changed_keys.extend(row_markers);
         history.entries.push(Entry {
             unix_seconds: now,
             mintfixed_version: mint_lib::built_info::version().to_owned(),
-            changes: vec![recency::configuration_report(
-                &previous,
-                &state.mod_data,
-                &changed_keys,
-                "Reverted configuration change",
-            )],
+            changes: vec![report],
             profile_id: Some(profile_key(&profile.id)),
             global: false,
             snapshot: None,
@@ -707,6 +750,7 @@ pub(crate) fn revert_change(
         });
     }
     // The marker is retained if its original entry is still within the limit.
+    prune_deleted_profiles(&mut history, &state.mod_data);
     let bytes = bounded_bytes(&mut history, state.config.installation_history_retention, 1);
     if let Err(error) = bytes.and_then(|bytes| write_history_bytes(&dir, &bytes)) {
         // If the marker fails, restore the original configuration when possible.

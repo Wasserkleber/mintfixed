@@ -229,3 +229,58 @@ fn independent_group_chooses_unused_name_and_fresh_row_ids() {
     assert_ne!(copy.id, original_id);
     assert_ne!(copy.mods[0].id, group.mods[0].id);
 }
+
+#[test]
+fn disabled_missing_local_sources_do_not_block_configuration_restore() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing.pak");
+    let missing = missing.to_str().unwrap();
+    let mut data = fixture();
+    data.get_active_profile_mut()
+        .mods
+        .push(ModOrGroup::Individual(config("disabled", missing, false)));
+    let target = snapshot(&data);
+    data.get_active_profile_mut().mods.pop();
+    target.restore_configuration(&mut data).unwrap();
+    assert_eq!(data.get_active_profile().mods.len(), 2);
+
+    let mut member = config("member", missing, true);
+    let mut overrides = crate::state::MemberOverrides::default();
+    overrides.set(&mut member, false);
+    data.groups.get_mut("default").unwrap().mods = vec![member];
+    data.get_active_profile_mut().mods.push(ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: overrides,
+    });
+    let target = snapshot(&data);
+    data.groups.get_mut("default").unwrap().mods.clear();
+    target.restore_configuration(&mut data).unwrap();
+}
+
+#[test]
+fn recorded_selection_preview_checks_local_file_digest() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("local.pak");
+    std::fs::write(&path, b"original").unwrap();
+    let source = path.to_str().unwrap();
+    let mut data = fixture();
+    data.get_active_profile_mut().mods = vec![ModOrGroup::Individual(config("local", source, true))];
+    let target = snapshot(&data).with_files(vec![SelectedMod::new(
+        source,
+        None,
+        Some(Sha256::digest(b"original").into()),
+    )]);
+    target
+        .validate_recorded_selection(&mut data.clone())
+        .unwrap();
+    std::fs::write(&path, b"changed").unwrap();
+    assert!(
+        target
+            .validate_recorded_selection(&mut data.clone())
+            .is_err()
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(target.validate_recorded_selection(&mut data).is_err());
+}

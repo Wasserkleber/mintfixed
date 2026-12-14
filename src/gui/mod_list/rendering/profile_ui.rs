@@ -472,7 +472,16 @@ impl App {
             let row_tint = std::cell::Cell::new(ModRowTint::None);
             let mut ui_mod = include!("mod_row.rs");
             if sorting_config.is_some() {
-                let rows = flat_sort_rows(profile, groups);
+                let mut rows = flat_sort_rows(profile, groups);
+                if recent_changes.is_some() {
+                    for (profile_index, member_index, key) in &mut rows {
+                        if member_index.is_some()
+                            && let ModOrGroup::Group { id, .. } = &profile.mods[*profile_index]
+                        {
+                            key.id = format!("group:{id}:{}", key.id);
+                        }
+                    }
+                }
                 let items = rows.iter().map(|(_, _, key)| Some(key));
                 let order = if let Some(recent) = &recent_changes {
                     sorted_recent_indices(items, newest_first, |mc| {

@@ -7,6 +7,20 @@ pub(super) enum SnapshotCacheCheck {
     Finished(CacheCounts),
 }
 
+// No installation request is emitted unless an exact restore actually
+// committed the configuration. Cancel never invokes the restore operation.
+fn apply_snapshot_choice(
+    confirm: bool,
+    exact: bool,
+    restore: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Option<bool>, String> {
+    if !confirm && !exact {
+        return Ok(None);
+    }
+    restore(exact)?;
+    Ok(Some(exact))
+}
+
 fn configuration_summary(counts: [usize; 4], reordered: bool) -> String {
     let mut parts = Vec::new();
     for (count, label) in counts
@@ -43,6 +57,7 @@ impl HistoryWindow {
         }
         if self.snapshot_cache_check.is_none() {
             let store = state.store.clone();
+            let mut data = (**state.mod_data).clone();
             let entry = entry.clone();
             let repaint = ctx.clone();
             let (sender, receiver) = std::sync::mpsc::channel();
@@ -50,7 +65,7 @@ impl HistoryWindow {
                 match std::thread::Builder::new()
                     .name("mintfixed-history-cache-check".into())
                     .spawn(move || {
-                        let _ = sender.send(entry.historical_file_counts(&store));
+                        let _ = sender.send(entry.historical_file_counts(&store, &mut data));
                         repaint.request_repaint();
                     }) {
                     Ok(_) => SnapshotCacheCheck::Checking(receiver),
@@ -65,7 +80,7 @@ impl HistoryWindow {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.snapshot_cache_check = Some(SnapshotCacheCheck::Finished(Err(
-                        "Cache verification stopped unexpectedly".into(),
+                        "Recorded file verification stopped unexpectedly".into(),
                     )));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -219,7 +234,7 @@ impl HistoryWindow {
                     );
                 }
                 ui.separator();
-                ui.weak("Configuration applies on the next Install; recorded files install immediately.");
+                ui.weak("Configuration applies on the next Install; recorded versions start Install immediately.");
                 let buttons = ui.horizontal_wrapped(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
                     let actions = |ui: &mut egui::Ui| {
@@ -236,8 +251,8 @@ impl HistoryWindow {
                                     "Restore & install recorded files",
                                 ),
                             )
-                            .on_hover_text("Restore the exact historical file selection and install the active profile immediately. Older versions may be incompatible.")
-                            .on_disabled_hover_text("Requires a configured DRG installation and a recorded file selection with all historical mod.io downloads verified.")
+                            .on_hover_text("Restore the exact historical file selection and start Install mods. Installation is recorded separately after verification.")
+                            .on_disabled_hover_text("Requires a configured DRG installation and verification of all recorded files.")
                             .clicked();
                         (confirm, exact)
                     };
@@ -259,14 +274,21 @@ impl HistoryWindow {
                 Err(error) => self.feedback = Some(error),
             }
             self.pending_snapshot = None;
-        } else if confirm || exact {
-            match installation_history::restore_snapshot(state, index, &entry, exact) {
-                Ok(()) => {
+        } else {
+            match apply_snapshot_choice(confirm, exact, |exact| {
+                installation_history::restore_snapshot(state, index, &entry, exact)
+            }) {
+                Ok(Some(install)) => {
                     self.feedback = None;
                     self.pending_snapshot = None;
                     self.refresh(&state.dirs.data_dir);
                     ctx.request_repaint();
-                    return exact;
+                    return install;
+                }
+                Ok(None) => {
+                    if cancel || modal.should_close() {
+                        self.pending_snapshot = None;
+                    }
                 }
                 Err(error) => {
                     self.snapshot_restore_error = Some(error);
@@ -277,8 +299,6 @@ impl HistoryWindow {
                     ctx.request_repaint();
                 }
             }
-        } else if cancel || modal.should_close() {
-            self.pending_snapshot = None;
         }
         false
     }
@@ -350,6 +370,32 @@ impl HistoryWindow {
 #[cfg(test)]
 mod snapshot_dialog_tests {
     use super::*;
+
+    #[test]
+    fn exact_restore_requests_install_only_after_success() {
+        assert_eq!(
+            apply_snapshot_choice(false, true, |exact| {
+                assert!(exact);
+                Ok(())
+            }),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            apply_snapshot_choice(true, false, |exact| {
+                assert!(!exact);
+                Ok(())
+            }),
+            Ok(Some(false))
+        );
+        assert_eq!(
+            apply_snapshot_choice(false, true, |_| Err("restore failed".into())),
+            Err("restore failed".into())
+        );
+        assert_eq!(
+            apply_snapshot_choice(false, false, |_| panic!("cancel must not restore")),
+            Ok(None)
+        );
+    }
 
     #[test]
     fn configuration_summary_hides_zero_counts() {

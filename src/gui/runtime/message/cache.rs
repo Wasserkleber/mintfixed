@@ -159,6 +159,7 @@ impl UpdateCache {
                     self.history_capture,
                     &app.state.store,
                     app.state.config.installation_history_retention,
+                    &app.state.mod_data,
                 ) {
                     Ok(true) => app
                         .installation_history

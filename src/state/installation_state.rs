@@ -685,6 +685,7 @@ fn persist_with_history(
             selection,
             context,
             state.config.installation_history_retention,
+            Some(&state.mod_data),
         ) {
             tracing::warn!(%error, "Could not save installation history");
         }

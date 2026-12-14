@@ -71,6 +71,7 @@ fn install_record(state: &State, files: Vec<SelectedMod>) {
         Some(("test", files)),
         Some(context),
         state.config.installation_history_retention,
+        Some(&state.mod_data),
     )
     .unwrap();
 }
@@ -326,6 +327,7 @@ fn cache_update_revert_install_and_reopen_uses_exact_old_version() {
             capture,
             &state.store,
             HistoryRetention::default(),
+            &state.mod_data,
         )
         .unwrap()
     );
@@ -366,6 +368,7 @@ fn cache_update_retains_both_versions_during_archive() {
         capture,
         &state.store,
         HistoryRetention::default(),
+        &state.mod_data,
     )
     .unwrap();
     let pins = historical_specs(&state.dirs.data_dir).unwrap();
@@ -397,6 +400,7 @@ fn corrupt_cached_version_cannot_mutate_profile_or_mark_reverted() {
         capture,
         &state.store,
         HistoryRetention::default(),
+        &state.mod_data,
     )
     .unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
@@ -430,6 +434,7 @@ fn cache_update_install_creates_snapshot_without_duplicate_version_change() {
         capture,
         &state.store,
         HistoryRetention::default(),
+        &state.mod_data,
     )
     .unwrap();
     install_record(&state, vec![cached_selection(NEW, b"new version")]);
@@ -450,12 +455,27 @@ fn exact_restore_pins_cached_file_without_installing() {
     set_mods(&mut state, &[SOURCE]);
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     set_mods(&mut state, &[NEW]);
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
+    let before_count = entries.len();
+    let profile = profile_key(&state.mod_data.get_active_profile().id);
     restore_snapshot(&mut state, 0, &entries[0], true).unwrap();
     assert_eq!(profile_urls(&state), [OLD]);
-    let entries = load(&state.dirs.data_dir).unwrap();
-    assert_eq!(entries.len(), 3);
-    assert!(entries[2].has_recorded_files());
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    assert_eq!(history.entries.len(), before_count + 2);
+    let restored = history.entries.last().unwrap();
+    assert!(restored.has_recorded_files());
+    assert_eq!(
+        restored.snapshot_note.as_deref(),
+        Some("Restored configuration (recorded versions)")
+    );
+    // Failed or cancelled installations must leave the verified baseline
+    // unchanged. Only a later successful install changes it.
+    assert_eq!(history.profiles[&profile].mods[0].label, NEW);
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    assert_eq!(history.profiles[&profile].mods[0].label, OLD);
+    assert!(history.entries.len() > before_count + 2);
 }
 
 #[test]
@@ -474,7 +494,8 @@ fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
     assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
     let entries = load(&state.dirs.data_dir).unwrap();
     assert!(entries[1].changed_keys.is_empty());
-    assert_eq!(entries[2].changed_keys, [config_key(SOURCE)]);
+    assert!(entries[2].changed_keys.contains(&config_key(SOURCE)));
+    assert_eq!(entries[2].changed_keys.len(), 2);
     drop(state);
     let state = state_at(dir.path());
     let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
@@ -543,5 +564,111 @@ fn configuration_recency_detects_one_changed_duplicate_source() {
     assert_eq!(
         recency::configuration_changed_keys(&before, &after),
         [config_key("duplicate.pak")]
+    );
+}
+
+#[test]
+fn obsolete_profile_baselines_are_pruned_on_unchanged_install() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE]);
+    install_record(&state, vec![]);
+    let active = state.mod_data.active_profile.clone();
+    let original = state.mod_data.profiles[&active].id.clone();
+    state
+        .mod_data
+        .profiles
+        .insert("temporary".into(), Default::default());
+    state.mod_data.active_profile = "temporary".into();
+    let removed = state.mod_data.profiles["temporary"].id.clone();
+    set_mods(&mut state, &[NEW]);
+    install_record(&state, vec![]);
+    assert_eq!(
+        read_history(&state.dirs.data_dir).unwrap().profiles.len(),
+        2
+    );
+    state.mod_data.active_profile = active;
+    state.mod_data.profiles.remove("temporary");
+    install_record(&state, vec![]);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    assert!(history.profiles.contains_key(&profile_key(&original)));
+    assert!(!history.profiles.contains_key(&profile_key(&removed)));
+    assert_eq!(history.profiles.len(), 1);
+}
+
+#[test]
+fn precise_recency_does_not_promote_unchanged_duplicate_rows() {
+    let mut before = ModData_v0_1_0::default();
+    before.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(config("duplicate.pak")),
+        ModOrGroup::Individual(config("duplicate.pak")),
+    ];
+    let mut after = before.clone();
+    let ModOrGroup::Individual(first) = &after.get_active_profile().mods[0] else {
+        panic!("expected first mod");
+    };
+    let unchanged = first.id.clone();
+    let ModOrGroup::Individual(second) = &mut after.get_active_profile_mut().mods[1] else {
+        panic!("expected second mod");
+    };
+    let changed = second.id.clone();
+    second.priority = 5;
+    let (mut keys, markers) = recency::configuration_change_details(&before, &after);
+    let report = recency::configuration_report(&before, &after, &keys, "Restore");
+    keys.extend(markers);
+    let entry = Entry {
+        unix_seconds: 1,
+        mintfixed_version: "test".into(),
+        changes: vec![report],
+        profile_id: None,
+        global: false,
+        snapshot: None,
+        snapshot_note: None,
+        changed_keys: keys,
+    };
+    let recent = recency::recent_from_entries(&[entry]);
+    assert_eq!(recent.rank(&changed, "duplicate.pak"), Some(0));
+    assert_eq!(recent.rank(&unchanged, "duplicate.pak"), None);
+}
+
+#[test]
+fn precise_recency_distinguishes_shared_group_attachments() {
+    let mut before = ModData_v0_1_0::default();
+    before.groups.get_mut("default").unwrap().mods = vec![config("member.pak")];
+    let member = before.groups["default"].mods[0].id.clone();
+    before.get_active_profile_mut().mods = ["first", "second"]
+        .into_iter()
+        .map(|id| ModOrGroup::Group {
+            id: id.into(),
+            group_name: "default".into(),
+            enabled: true,
+            member_overrides: Default::default(),
+        })
+        .collect();
+    let mut after = before.clone();
+    let ModOrGroup::Group { enabled, .. } = &mut after.get_active_profile_mut().mods[1] else {
+        panic!("expected attachment");
+    };
+    *enabled = false;
+    let (mut keys, markers) = recency::configuration_change_details(&before, &after);
+    let report = recency::configuration_report(&before, &after, &keys, "Restore");
+    keys.extend(markers);
+    let entry = Entry {
+        unix_seconds: 1,
+        mintfixed_version: "test".into(),
+        changes: vec![report],
+        profile_id: None,
+        global: false,
+        snapshot: None,
+        snapshot_note: None,
+        changed_keys: keys,
+    };
+    let recent = recency::recent_from_entries(&[entry]);
+    assert_eq!(
+        recent.rank(&format!("group:second:{member}"), "member.pak"),
+        Some(0)
+    );
+    assert_eq!(
+        recent.rank(&format!("group:first:{member}"), "member.pak"),
+        None
     );
 }
