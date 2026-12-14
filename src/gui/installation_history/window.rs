@@ -206,7 +206,8 @@ impl HistoryWindow {
                 .any(|change| self.matching(change, query))
                 || (entry.changes.is_empty()
                     && (entry.has_snapshot()
-                        || entry.snapshot_note.as_deref() == Some("Reverted configuration change"))
+                        || entry.snapshot_note.as_deref()
+                            == Some("Reverted configuration change"))
                     && self.category == Category::All
                     && !self.reversible_only
                     && (query.is_empty()
@@ -418,7 +419,8 @@ mod scope_tests {
             "changes": [],
             "global": true,
             "profile_id": "dll:game"
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(!window.entry_visible(&entry));
         window.scope = HistoryScope::Global;
         assert!(!window.entry_visible(&entry));

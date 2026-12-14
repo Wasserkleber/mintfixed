@@ -461,7 +461,7 @@ fn exact_restore_pins_cached_file_without_installing() {
 #[test]
 fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
     let (dir, mut state) = fixture();
-    set_mods(&mut state, &["first.pak", "second.pak"]);
+    set_mods(&mut state, &[SOURCE, "https://mod.io/g/drg/m/other#23"]);
     install_record(&state, vec![]);
     let profile = state.mod_data.get_active_profile().id.clone();
     if let ModOrGroup::Individual(mc) = &mut state.mod_data.get_active_profile_mut().mods[0] {
@@ -471,14 +471,14 @@ fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
     let entries = load(&state.dirs.data_dir).unwrap();
     restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
     let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
-    assert!(recent.rank("", "first.pak") > recent.rank("", "second.pak"));
+    assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
     let entries = load(&state.dirs.data_dir).unwrap();
     assert!(entries[1].changed_keys.is_empty());
-    assert_eq!(entries[2].changed_keys, [config_key("first.pak")]);
+    assert_eq!(entries[2].changed_keys, [config_key(SOURCE)]);
     drop(state);
     let state = state_at(dir.path());
     let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
-    assert!(recent.rank("", "first.pak") > recent.rank("", "second.pak"));
+    assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
 }
 
 #[test]
@@ -489,10 +489,59 @@ fn configuration_recency_ignores_inserted_row_index_shifts() {
         ModOrGroup::Individual(config("second.pak")),
     ];
     let mut after = before.clone();
-    after.get_active_profile_mut().mods.insert(0, ModOrGroup::Individual(config("added.pak")));
+    after
+        .get_active_profile_mut()
+        .mods
+        .insert(0, ModOrGroup::Individual(config("added.pak")));
     assert_eq!(
         recency::configuration_changed_keys(&before, &after),
         [config_key("added.pak")]
     );
     assert!(recency::configuration_changed_keys(&before, &before).is_empty());
+}
+
+#[test]
+fn configuration_recency_tracks_changed_shared_group_members_only() {
+    let mut before = ModData_v0_1_0::default();
+    let group = before.groups.get_mut("default").unwrap();
+    group.mods = vec![config("first.pak"), config("second.pak")];
+    before.get_active_profile_mut().mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    let mut after = before.clone();
+    let mut copy = after.groups["default"].clone();
+    copy.id = crate::state::new_id();
+    for mc in &mut copy.mods {
+        mc.id = crate::state::new_id();
+    }
+    copy.mods[0].enabled = false;
+    after.groups.insert("restored".into(), copy);
+    if let ModOrGroup::Group { group_name, .. } = &mut after.get_active_profile_mut().mods[0] {
+        *group_name = "restored".into();
+    }
+    assert_eq!(
+        recency::configuration_changed_keys(&before, &after),
+        [config_key("first.pak")]
+    );
+}
+
+#[test]
+fn configuration_recency_detects_one_changed_duplicate_source() {
+    let mut before = ModData_v0_1_0::default();
+    before.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(config("duplicate.pak")),
+        ModOrGroup::Individual(config("duplicate.pak")),
+        ModOrGroup::Individual(config("other.pak")),
+    ];
+    let mut after = before.clone();
+    if let ModOrGroup::Individual(mc) = &mut after.get_active_profile_mut().mods[1] {
+        mc.priority = 5;
+    }
+    assert_eq!(
+        recency::configuration_changed_keys(&before, &after),
+        [config_key("duplicate.pak")]
+    );
 }

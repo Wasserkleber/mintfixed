@@ -232,7 +232,7 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
             unix_seconds,
             mintfixed_version: "test".into(),
             changes: vec![Change::Reversible(Box::new(action.clone()))],
-            profile_id: None,
+            profile_id: Some(profile_key(&data.profiles["default"].id)),
             global: false,
             snapshot: None,
             snapshot_note: None,

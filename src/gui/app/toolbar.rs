@@ -520,7 +520,8 @@ impl App {
                             pak_path,
                             self.state.config.native_mods_enabled,
                         );
-                        self.installation_history.refresh_if_open(&self.state.dirs.data_dir);
+                        self.installation_history
+                            .refresh_if_open(&self.state.dirs.data_dir);
                         LastAction::success(if had_dll_authorization {
                             "Uninstalled mods and disabled DLL loading".into()
                         } else {

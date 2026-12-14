@@ -396,7 +396,11 @@ mod http_tests {
                 expected,
                 "error ref {error_ref}"
             );
-            assert_eq!(error.is_rejected_modio_token(), status == 401);
+            assert_eq!(
+                error.is_rejected_modio_token(),
+                status == 401,
+                "status {status}, error ref {error_ref}"
+            );
             assert!(!crate::providers::modio::is_unavailable_error(&error));
             let ProviderError::DrgModioError {
                 source: DrgModioError::CheckFailed { source },

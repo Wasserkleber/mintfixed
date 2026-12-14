@@ -129,7 +129,10 @@ pub(super) fn configuration_changed_keys(
                         let identity = format!("group:{id}:{key}:{occurrence}");
                         *occurrence += 1;
                         let member_enabled = member_overrides.enabled(mc);
-                        rows.push((identity, row(mc, *enabled && member_enabled, member_enabled)));
+                        rows.push((
+                            identity,
+                            row(mc, *enabled && member_enabled, member_enabled),
+                        ));
                     }
                 }
             }
@@ -173,4 +176,28 @@ pub(super) fn configuration_changed_keys(
         }
     }
     keys.into_iter().collect()
+}
+
+
+/// Record an inspectable, non-reversible summary of the affected sources.
+pub(super) fn configuration_report(
+    before: &crate::state::ModData_v0_1_0,
+    after: &crate::state::ModData_v0_1_0,
+    keys: &[String],
+    summary: &str,
+) -> Change {
+    let mut labels = std::collections::BTreeMap::new();
+    for data in [before, after] {
+        data.for_each_mod(&data.active_profile, |mc| {
+            let key = config_key(&mc.spec.url);
+            if keys.contains(&key) {
+                labels.insert(key, mod_label(&mc.spec.url));
+            }
+        });
+    }
+    Change::GroupReport {
+        summary: summary.to_owned(),
+        affected_mods: labels.into_values().collect(),
+        affected_keys: keys.to_vec(),
+    }
 }

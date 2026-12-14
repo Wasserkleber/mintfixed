@@ -173,6 +173,7 @@ impl ProviderError {
             Self::DrgModioError { source } => source.is_rejected_token(),
             Self::ModCtxtModioError { source, .. } => {
                 source.error_ref() == Some(11005)
+                    || (source.is_auth() && source.error_ref().is_some())
                     || source.status().is_some_and(|status| status.as_u16() == 401)
             }
             _ => false,

@@ -563,6 +563,14 @@ pub(crate) fn restore_snapshot(
             "Restored configuration"
         },
     );
+    if !changed_keys.is_empty() {
+        restored_entry.changes.push(recency::configuration_report(
+            &state.mod_data,
+            &restored,
+            &changed_keys,
+            "Restored configuration",
+        ));
+    }
     restored_entry.changed_keys = changed_keys;
     history.entries.push(restored_entry);
     let policy = state.config.installation_history_retention;
@@ -685,7 +693,12 @@ pub(crate) fn revert_change(
         history.entries.push(Entry {
             unix_seconds: now,
             mintfixed_version: mint_lib::built_info::version().to_owned(),
-            changes: Vec::new(),
+            changes: vec![recency::configuration_report(
+                &previous,
+                &state.mod_data,
+                &changed_keys,
+                "Reverted configuration change",
+            )],
             profile_id: Some(profile_key(&profile.id)),
             global: false,
             snapshot: None,
@@ -693,16 +706,8 @@ pub(crate) fn revert_change(
             changed_keys,
         });
     }
-    // Include the new event and the original revert marker in one atomic write.
-    let bytes = serde_json::to_vec(&history)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            if bytes.len() > MAX_BYTES {
-                Err("Installation history is full; cannot save the reverted status".into())
-            } else {
-                Ok(bytes)
-            }
-        });
+    // The marker is retained if its original entry is still within the limit.
+    let bytes = bounded_bytes(&mut history, state.config.installation_history_retention, 1);
     if let Err(error) = bytes.and_then(|bytes| write_history_bytes(&dir, &bytes)) {
         // If the marker fails, restore the original configuration when possible.
         // A failed rollback is a partial success; keep the reverted in-memory data.
@@ -900,8 +905,8 @@ mod restore_transaction_tests {
 
 #[cfg(test)]
 mod dll_history_tests {
-    use super::*;
     use super::super::model::DllBaseline;
+    use super::*;
 
     fn baseline(enabled: bool, files: &[(&str, &str, &str)]) -> DllBaseline {
         DllBaseline {
@@ -951,7 +956,10 @@ mod dll_history_tests {
         assert!(history.entries.iter().all(|entry| {
             entry.is_dll_history()
                 && !entry.has_snapshot()
-                && entry.changes.iter().all(|change| !matches!(change, Change::Reversible(_)))
+                && entry
+                    .changes
+                    .iter()
+                    .all(|change| !matches!(change, Change::Reversible(_)))
         }));
     }
 

@@ -123,6 +123,7 @@ impl DrgModioError {
             | Self::FetchModFailed { source, .. }
             | Self::FetchDependenciesFailed { source, .. } => {
                 source.error_ref() == Some(11005)
+                    || (source.is_auth() && source.error_ref().is_some())
                     || source.status().is_some_and(|status| status.as_u16() == 401)
             }
             _ => false,

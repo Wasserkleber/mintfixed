@@ -228,13 +228,15 @@ impl App {
                         if includes_settings(scope, MainTab::Mods) {
                             ui.label("DRG pak:").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                             ui.horizontal(|ui| {
-                                let res = ui.add_enabled(
-                                    !operation_busy,
-                                    egui::TextEdit::singleline(
-                                        &mut window.drg_pak_path
+                                let res = ui
+                                    .add_enabled(
+                                        !operation_busy,
+                                        egui::TextEdit::singleline(&mut window.drg_pak_path)
+                                            .desired_width(path_width),
                                     )
-                                    .desired_width(path_width),
-                                ).on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .on_disabled_hover_text(
+                                        "Wait for the current operation to finish.",
+                                    )
                                     .on_hover_text(&window.drg_pak_path);
                                 if res.changed() {
                                     window.drg_pak_path_err = None;
@@ -242,61 +244,94 @@ impl App {
                                 if !operation_busy && res.lost_focus() {
                                     try_save = true;
                                 }
-                                if ui.add_enabled(!operation_busy, crate::gui::mint_text_button("Browse"))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.").clicked()
+                                if ui
+                                    .add_enabled(
+                                        !operation_busy,
+                                        crate::gui::mint_text_button("Browse"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Wait for the current operation to finish.",
+                                    )
+                                    .clicked()
                                     && let Some(fsd_pak) = rfd::FileDialog::new()
                                         .add_filter("DRG Pak", &["pak"])
                                         .pick_file()
-                                    {
-                                        window.drg_pak_path = fsd_pak.to_string_lossy().to_string();
-                                        window.drg_pak_path_err = None;
+                                {
+                                    window.drg_pak_path = fsd_pak.to_string_lossy().to_string();
+                                    window.drg_pak_path_err = None;
                                     try_save = true;
-                                    }
+                                }
                             });
                             rows.end_row(ui);
 
                             ui.label("Local mods folder:")
                                 .on_hover_text("Choose a local mods folder. Use Import .pak/.zip beside Add mod to scan it; only explicit exclusions stay hidden.");
                             ui.horizontal(|ui| {
-                                let res = ui.add_enabled(!operation_busy, egui::TextEdit::singleline(&mut window.local_mod_folder)
-                                    .desired_width(path_width)
-                                    .hint_text("Choose a mods folder..."))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.")
+                                let res = ui
+                                    .add_enabled(
+                                        !operation_busy,
+                                        egui::TextEdit::singleline(&mut window.local_mod_folder)
+                                            .desired_width(path_width)
+                                            .hint_text("Choose a mods folder..."),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Wait for the current operation to finish.",
+                                    )
                                     .on_hover_text(&window.local_mod_folder);
                                 if res.changed() {
                                     window.local_mod_folder_err = None;
-                                    auto_save_local_folder = Some((window.local_mod_folder.clone(), false));
+                                    auto_save_local_folder =
+                                        Some((window.local_mod_folder.clone(), false));
                                 }
                                 if !operation_busy && is_committed(&res) {
-                                    auto_save_local_folder = Some((window.local_mod_folder.clone(), true));
+                                    auto_save_local_folder =
+                                        Some((window.local_mod_folder.clone(), true));
                                 }
-                                if ui.add_enabled(!operation_busy, crate::gui::mint_text_button("Browse"))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.").clicked()
+                                if ui
+                                    .add_enabled(
+                                        !operation_busy,
+                                        crate::gui::mint_text_button("Browse"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Wait for the current operation to finish.",
+                                    )
+                                    .clicked()
                                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                                 {
                                     window.local_mod_folder = folder.display().to_string();
                                     window.local_mod_folder_err = None;
-                                    auto_save_local_folder = Some((window.local_mod_folder.clone(), true));
+                                    auto_save_local_folder =
+                                        Some((window.local_mod_folder.clone(), true));
                                 }
                             });
                             rows.end_row(ui);
-                            for error in [&window.drg_pak_path_err, &window.local_mod_folder_err].into_iter().flatten() {
+                            for error in [&window.drg_pak_path_err, &window.local_mod_folder_err]
+                                .into_iter()
+                                .flatten()
+                            {
                                 ui.label("");
                                 ui.add_sized(
                                     egui::vec2(path_width, 0.0),
-                                    egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap(),
+                                    egui::Label::new(
+                                        RichText::new(error).color(ui.visuals().error_fg_color),
+                                    )
+                                    .wrap(),
                                 );
                                 rows.end_row(ui);
                             }
                         }
                         if page {
                             ui.label("App data folder:");
-                            let restart_available = !moving && self.install_state.integrate_rid.is_none()
+                            let restart_available = !moving
+                                && self.install_state.integrate_rid.is_none()
                                 && self.install_state.update_rid.is_none()
                                 && self.lint_state.lint_rid.is_none()
                                 && self.resolve_state.resolve_mod_rid.is_none()
                                 && self.pending_group_files == 0
-                                && self.window_provider_parameters.as_ref().is_none_or(|window| window.check_rid.is_none());
+                                && self
+                                    .window_provider_parameters
+                                    .as_ref()
+                                    .is_none_or(|window| window.check_rid.is_none());
                             ui.add_enabled_ui(!operation_busy, |ui| {
                                 appdata_location_settings(
                                     ui,
@@ -304,7 +339,9 @@ impl App {
                                     restart_available,
                                     None,
                                 );
-                            }).response.on_disabled_hover_text("Wait for the current operation to finish.");
+                            })
+                            .response
+                            .on_disabled_hover_text("Wait for the current operation to finish.");
                             rows.end_row(ui);
                         }
                     }
@@ -338,16 +375,16 @@ impl App {
                             let cache_dir = &self.state.dirs.cache_dir;
                             let data_dir = &self.state.dirs.data_dir;
                             // Determine Steam/WinGDK paths from the configured game pak.
-                            let installation = self
-                                .state
-                                .config
-                                .drg_pak_path
-                                .as_deref()
-                                .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
+                            let installation =
+                                self.state.config.drg_pak_path.as_deref().and_then(|pak| {
+                                    mint_lib::DRGInstallation::from_pak_path(pak).ok()
+                                });
 
                             ui.label("Directories:");
-                            let directories_button = ui.add(crate::gui::mint_text_button("Open directories"));
-                            let directories_popup_id = ui.make_persistent_id("settings_directories_popup");
+                            let directories_button =
+                                ui.add(crate::gui::mint_text_button("Open directories"));
+                            let directories_popup_id =
+                                ui.make_persistent_id("settings_directories_popup");
                             if directories_button.clicked() {
                                 ui.memory_mut(|memory| memory.toggle_popup(directories_popup_id));
                             }
@@ -363,21 +400,38 @@ impl App {
                                             path_menu_entry(ui, "Config", config_dir, true);
                                             path_menu_entry(ui, "Cache", cache_dir, true);
                                             path_menu_entry(ui, "Data", data_dir, true);
-                                            path_menu_entry(ui, "Lint reports", &data_dir.join("lint-reports"), true);
+                                            path_menu_entry(
+                                                ui,
+                                                "Lint reports",
+                                                &data_dir.join("lint-reports"),
+                                                true,
+                                            );
                                             // Group/profile exports are saved next to the running executable.
                                             if let Some(exports_dir) = std::env::current_exe()
                                                 .ok()
-                                                .and_then(|exe| exe.parent().map(|parent| parent.join("mintfixed exports")))
+                                                .and_then(|exe| {
+                                                    exe.parent().map(|parent| {
+                                                        parent.join("mintfixed exports")
+                                                    })
+                                                })
                                                 .filter(|directory| directory.is_dir())
                                             {
                                                 path_menu_entry(ui, "Exports", &exports_dir, true);
                                             }
 
                                             if let Some(installation) = &installation {
-                                                let reporter = installation.binaries_directory().join("mintfixed-bpcrash");
-                                                let logs = installation.root.join("Saved").join("Logs");
+                                                let reporter = installation
+                                                    .binaries_directory()
+                                                    .join("mintfixed-bpcrash");
+                                                let logs =
+                                                    installation.root.join("Saved").join("Logs");
                                                 path_menu_entry(ui, "DRG logs", &logs, true);
-                                                path_menu_entry(ui, "Crash reports", &reporter, true);
+                                                path_menu_entry(
+                                                    ui,
+                                                    "Crash reports",
+                                                    &reporter,
+                                                    true,
+                                                );
                                             }
                                         });
                                 },
@@ -392,12 +446,13 @@ impl App {
                         );
                         let color = ui.visuals().error_fg_color;
                         if let Some(message) = issue {
-                            ui.colored_label(color, "Access token:").on_hover_text(message);
+                            ui.colored_label(color, "Access token:")
+                                .on_hover_text(message);
                         } else {
                             ui.label("Access token:");
                         }
-                        if let Some(provider_factory) = ModStore::get_provider_factories()
-                            .find(|factory| factory.id == "modio")
+                        if let Some(provider_factory) =
+                            ModStore::get_provider_factories().find(|factory| factory.id == "modio")
                         {
                             let button = if issue.is_some() {
                                 mint_text_button(RichText::new("Configure").color(color))
@@ -407,7 +462,9 @@ impl App {
                             };
                             if ui
                                 .add_enabled(
-                                    !operation_busy && !provider_busy && !provider_factory.parameters.is_empty(),
+                                    !operation_busy
+                                        && !provider_busy
+                                        && !provider_factory.parameters.is_empty(),
                                     button,
                                 )
                                 .on_hover_text(issue.unwrap_or("Configure mod.io access token"))
@@ -435,7 +492,8 @@ impl App {
                                     (egui::ThemePreference::Dark, "Dark"),
                                     (egui::ThemePreference::System, "System"),
                                 ] {
-                                    let button = widget_style::selection_button(ui, theme == choice, label);
+                                    let button =
+                                        widget_style::selection_button(ui, theme == choice, label);
                                     if ui.add(button).clicked() {
                                         theme = choice;
                                     }
@@ -575,7 +633,9 @@ impl App {
                             config.installation_history_retention = retention;
                             if let Err(error) = config.save() {
                                 config.installation_history_retention = previous;
-                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save history retention: {error}")));
+                                self.status_state.last_action = Some(LastAction::failure(format!(
+                                    "Could not save history retention: {error}"
+                                )));
                             }
                         }
                         rows.end_row(ui);
@@ -693,27 +753,22 @@ impl App {
                                 .fit_to_exact_size(rect.size())
                                 .tint(ui.visuals().text_color())
                                 .paint_at(ui, rect);
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(Align::Max),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.heading(
-                                            RichText::new("Settings").color(
-                                                widget_style::heading_color(ui.visuals()),
-                                            ),
-                                        );
-                                        let description = "Configure Mintfixed and manage application preferences.";
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(description).color(
-                                                    widget_style::secondary_text_color(ui.visuals()),
-                                                ),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(description);
-                                    },
-                                );
+                                ui.with_layout(egui::Layout::left_to_right(Align::Max), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.heading(
+                                        RichText::new("Settings")
+                                            .color(widget_style::heading_color(ui.visuals())),
+                                    );
+                                    let description =
+                                        "Configure Mintfixed and manage application preferences.";
+                                    ui.add(
+                                        egui::Label::new(RichText::new(description).color(
+                                            widget_style::secondary_text_color(ui.visuals()),
+                                        ))
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(description);
+                                });
                             },
                         );
                     });
@@ -731,7 +786,9 @@ impl App {
                 })
                 .show(ctx, |ui| {
                     let max_height = (ctx.screen_rect().height() - 96.0).max(100.0);
-                    egui::ScrollArea::vertical().max_height(max_height).show(ui, draw);
+                    egui::ScrollArea::vertical()
+                        .max_height(max_height)
+                        .show(ui, draw);
                 });
         }
         if try_save && !moving && !operation_busy {
@@ -1020,8 +1077,19 @@ mod settings_scope_tests {
             contextual_sections(MainTab::History),
             &[SettingsSection::Storage, SettingsSection::History]
         );
-        assert_eq!(contextual_sections(MainTab::Bitfix), &[SettingsSection::Bitfix]);
-        assert_eq!(contextual_sections(MainTab::Mods), &[SettingsSection::Paths, SettingsSection::Files, SettingsSection::Cache, SettingsSection::Account]);
+        assert_eq!(
+            contextual_sections(MainTab::Bitfix),
+            &[SettingsSection::Bitfix]
+        );
+        assert_eq!(
+            contextual_sections(MainTab::Mods),
+            &[
+                SettingsSection::Paths,
+                SettingsSection::Files,
+                SettingsSection::Cache,
+                SettingsSection::Account
+            ]
+        );
         assert!(contextual_sections(MainTab::Settings).is_empty());
     }
 
@@ -1064,7 +1132,6 @@ fn logs_diagnostics_id() -> egui::Id {
 
 pub(in crate::gui) fn request_logs_diagnostics(ctx: &egui::Context) {
     ctx.data_mut(|data| data.insert_temp(logs_diagnostics_id(), true));
-    ctx.request_repaint();
     ctx.request_repaint();
 }
 

@@ -1056,7 +1056,11 @@ mod tests {
     #[test]
     fn history_authorization_does_not_confuse_foreign_or_invalid_pointers_with_empty() {
         let g = game();
-        assert!(authorized_for_history(&g.installation, &g.data).unwrap().is_empty());
+        assert!(
+            authorized_for_history(&g.installation, &g.data)
+                .unwrap()
+                .is_empty()
+        );
         let file = g.file("a.dll", b"MZ a");
         g.publish(std::slice::from_ref(&file)).unwrap();
         let entries = authorized_for_history(&g.installation, &g.data).unwrap();
@@ -1066,7 +1070,11 @@ mod tests {
         fs::write(bootstrap_path(&g.installation), b"invalid pointer").unwrap();
         assert!(authorized_for_history(&g.installation, &g.data).is_err());
         disable(&g.installation).unwrap();
-        assert!(authorized_for_history(&g.installation, &g.data).unwrap().is_empty());
+        assert!(
+            authorized_for_history(&g.installation, &g.data)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1200,6 +1208,9 @@ mod tests {
         assert_eq!(prune(&g.installation, &g.data, &trusted).unwrap(), one);
         assert!(!g.dir.join("mintmod_a.dll").exists());
         assert_eq!(g.allowed(), ["mintmod_b.dll"]);
+        let entries = authorized_for_history(&g.installation, &g.data).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].source, b.0);
         // A hash that no longer matches is dropped too.
         trusted.insert(b.0.clone(), "changed".into());
         assert_eq!(prune(&g.installation, &g.data, &trusted).unwrap(), one);
