@@ -53,15 +53,20 @@ fn history_heading(ui: &mut Ui) {
 
 impl App {
     pub(in crate::gui) fn frame_history_page(&mut self, ctx: &egui::Context) {
-        let busy = self.diagnostics_busy();
-        Self::navigation_page_panel(ctx).show(ctx, |ui| {
-            if self.consolidation.is_some() {
-                ui.disable();
-            }
-            history_heading(ui);
-            ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
-            self.installation_history
-                .show_page(ui, &mut self.state, busy);
-        });
+        let busy = self.diagnostics_busy() || self.consolidation.is_some();
+        let install = Self::navigation_page_panel(ctx)
+            .show(ctx, |ui| {
+                if self.consolidation.is_some() {
+                    ui.disable();
+                }
+                history_heading(ui);
+                ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
+                self.installation_history
+                    .show_page(ui, &mut self.state, busy)
+            })
+            .inner;
+        if install {
+            self.start_install_for_active(ctx);
+        }
     }
 }

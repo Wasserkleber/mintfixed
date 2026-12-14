@@ -75,11 +75,16 @@ impl HistoryWindow {
         }
     }
 
-    pub(super) fn confirm_snapshot(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {
+    pub(super) fn confirm_snapshot(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut State,
+        busy: bool,
+    ) -> bool {
         let Some((index, entry)) = self.pending_snapshot.clone() else {
             self.snapshot_cache_check = None;
             self.snapshot_restore_error = None;
-            return;
+            return false;
         };
         self.check_snapshot_cache(ctx, state, &entry);
         let preview = entry.restore_preview(state);
@@ -89,7 +94,9 @@ impl HistoryWindow {
         };
         let missing = matches!(cache, Some(Ok((_, missing))) if *missing > 0);
         let can_restore = !busy && self.loading.is_none() && preview.is_ok();
-        let can_exact = can_restore && matches!(cache, Some(Ok((_, 0))));
+        let can_exact = can_restore
+            && state.config.drg_pak_path.is_some()
+            && matches!(cache, Some(Ok((_, 0))));
         let modal = egui::Modal::new(egui::Id::new("mintfixed-history-snapshot-confirm"))
             .show(ctx, |ui| {
                 let width = (ctx.screen_rect().width() - 48.0).clamp(120.0, 440.0);
@@ -212,7 +219,7 @@ impl HistoryWindow {
                     );
                 }
                 ui.separator();
-                ui.weak("Changes apply on the next Install.");
+                ui.weak("Configuration applies on the next Install; recorded files install immediately.");
                 let buttons = ui.horizontal_wrapped(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
                     let actions = |ui: &mut egui::Ui| {
@@ -226,11 +233,11 @@ impl HistoryWindow {
                                 crate::gui::widget_style::selection_button(
                                     ui,
                                     can_exact,
-                                    "Restore recorded files",
+                                    "Restore & install recorded files",
                                 ),
                             )
-                            .on_hover_text("Restore the exact historical file selection, pin mod.io versions and verify local files. Older versions may be incompatible.")
-                            .on_disabled_hover_text("Requires a recorded file selection with all historical mod.io downloads verified.")
+                            .on_hover_text("Restore the exact historical file selection and install the active profile immediately. Older versions may be incompatible.")
+                            .on_disabled_hover_text("Requires a configured DRG installation and a recorded file selection with all historical mod.io downloads verified.")
                             .clicked();
                         (confirm, exact)
                     };
@@ -259,6 +266,7 @@ impl HistoryWindow {
                     self.pending_snapshot = None;
                     self.refresh(&state.dirs.data_dir);
                     ctx.request_repaint();
+                    return exact;
                 }
                 Err(error) => {
                     self.snapshot_restore_error = Some(error);
@@ -272,6 +280,7 @@ impl HistoryWindow {
         } else if cancel || modal.should_close() {
             self.pending_snapshot = None;
         }
+        false
     }
 
     pub(super) fn confirm_pending(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {

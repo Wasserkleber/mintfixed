@@ -251,7 +251,12 @@ impl HistoryWindow {
         }
     }
 
-    pub(in crate::gui) fn show_page(&mut self, ui: &mut egui::Ui, state: &mut State, busy: bool) {
+    pub(in crate::gui) fn show_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut State,
+        busy: bool,
+    ) -> bool {
         if !self.open {
             self.open(&state.dirs.data_dir);
         }
@@ -356,7 +361,7 @@ impl HistoryWindow {
             ctx.request_repaint();
         }
         self.confirm_pending(&ctx, state, busy);
-        self.confirm_snapshot(&ctx, state, busy);
+        self.confirm_snapshot(&ctx, state, busy)
     }
 }
 
