@@ -207,16 +207,20 @@ impl App {
             if moving || self.pak_fix_downloading() {
                 ui.disable();
             }
-            egui::Grid::new("grid").num_columns(2).striped(true).show(ui, |ui| {
+            let wide = page && ui.available_width() >= 820.0;
+            let mut draw_section = |ui: &mut Ui, section: SettingsSection| {
+                settings_section(ui, section, |ui| match section {
+                    SettingsSection::Paths => {
+                        let path_width = ui.spacing().text_edit_width;
                         if includes_settings(scope, MainTab::Mods) {
-                            ui.label("DRG pak").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
+                            ui.label("DRG pak:").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                             ui.horizontal(|ui| {
                                 let res = ui.add_enabled(
                                     !operation_busy,
                                     egui::TextEdit::singleline(
                                         &mut window.drg_pak_path
                                     )
-                                    .desired_width(200.0),
+                                    .desired_width(path_width),
                                 ).on_disabled_hover_text("Wait for the current operation to finish.");
                                 if res.changed() {
                                     window.drg_pak_path_err = None;
@@ -241,7 +245,7 @@ impl App {
                                 .on_hover_text("Choose a local mods folder. Use Import .pak/.zip beside Add mod to scan it; only explicit exclusions stay hidden.");
                             ui.horizontal(|ui| {
                                 let res = ui.add_enabled(!operation_busy, egui::TextEdit::singleline(&mut window.local_mod_folder)
-                                    .desired_width(200.0)
+                                    .desired_width(path_width)
                                     .hint_text("Choose a mods folder..."))
                                     .on_disabled_hover_text("Wait for the current operation to finish.");
                                 if res.changed() {
@@ -265,9 +269,8 @@ impl App {
                             });
                             ui.end_row();
                         }
-
                         if page {
-                            ui.label("Application data location:");
+                            ui.label("App data folder:");
                             let restart_available = !moving && self.install_state.integrate_rid.is_none()
                                 && self.install_state.update_rid.is_none()
                                 && self.lint_state.lint_rid.is_none()
@@ -283,16 +286,18 @@ impl App {
                                 );
                             }).response.on_disabled_hover_text("Wait for the current operation to finish.");
                             ui.end_row();
-                            ui.label("Shared MINT configuration:");
+                        }
+                    }
+                    SettingsSection::Files => {
+                        if page {
+                            ui.label("Shared MINT config:");
                             if ui.add(crate::gui::mint_text_button("Manage…"))
                                 .on_hover_text("Native Mintfixed files automatically overwrite the shared files with exact copies. View synchronization status and backups.")
                                 .clicked()
                             {
                                 super::compatibility::request(ui.ctx());
                             }
-                            ui.end_row();
                         }
-
                         if includes_settings(scope, MainTab::Mods) {
                             ui.label("Move local mods:");
                             if ui.add_enabled(
@@ -306,36 +311,7 @@ impl App {
                                 consolidate = true;
                             }
                             ui.end_row();
-
-
-                            // settings_modio_config_row_v7: keep the existing token dialog,
-                            // but expose only the provider users need to configure.
-                            ui.label("mod.io Personal Access token");
-                            if let Some(provider_factory) = ModStore::get_provider_factories()
-                                .find(|factory| factory.id == "modio")
-                            {
-                                let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))
-                                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                                    .tint(ui.visuals().text_color());
-                                if ui
-                                    .add_enabled(
-                                        !operation_busy && !provider_busy && !provider_factory.parameters.is_empty(),
-                                        egui::Button::image(settings_icon),
-                                    )
-                                    .on_hover_text("Configure mod.io access token")
-                                    .on_disabled_hover_text("Wait for the current operation to finish.")
-                                    .clicked()
-                                {
-                                    self.window_provider_parameters = Some(
-                                        WindowProviderParameters::new(provider_factory, &self.state),
-                                    );
-                                }
-                            } else {
-                                ui.label("mod.io provider unavailable");
-                            }
-                            ui.end_row();
                         }
-
                         if page {
                             let config_dir = &self.state.dirs.config_dir;
                             let cache_dir = &self.state.dirs.cache_dir;
@@ -386,15 +362,49 @@ impl App {
                                 },
                             );
                             ui.end_row();
-
-                            ui.label("GUI theme:");
+                        }
+                    }
+                    SettingsSection::Account => {
+                        ui.label("Access token:");
+                        if let Some(provider_factory) = ModStore::get_provider_factories()
+                            .find(|factory| factory.id == "modio")
+                        {
+                            if ui
+                                .add_enabled(
+                                    !operation_busy && !provider_busy && !provider_factory.parameters.is_empty(),
+                                    mint_text_button("Configure"),
+                                )
+                                .on_hover_text("Configure mod.io access token")
+                                .on_disabled_hover_text("Wait for the current operation to finish.")
+                                .clicked()
+                            {
+                                self.window_provider_parameters = Some(
+                                    WindowProviderParameters::new(provider_factory, &self.state),
+                                );
+                            }
+                        } else {
+                            ui.label("mod.io provider unavailable");
+                        }
+                        ui.end_row();
+                    }
+                    SettingsSection::Interface => {
+                        if page {
+                            ui.label("Theme:");
                             ui.horizontal(|ui| {
                                 ui.horizontal(|ui| {
                                     let config = &mut self.state.config;
 
                                     let old_theme = GuiTheme::into_egui_theme(config.gui_theme);
                                     let mut theme = old_theme;
-                                    theme.radio_buttons(ui);
+                                    for (choice, label) in [
+                                    (egui::ThemePreference::Light, "Light"),
+                                    (egui::ThemePreference::Dark, "Dark"),
+                                    (egui::ThemePreference::System, "System"),
+                                ] {
+                                    if ui.add(widget_style::selection_button(ui, theme == choice, label)).clicked() {
+                                        theme = choice;
+                                    }
+                                }
                                     if theme != old_theme {
                                         ui.memory_mut(|m| m.options.theme_preference = theme);
                                         config.gui_theme = GuiTheme::from_egui_theme(theme);
@@ -415,67 +425,64 @@ impl App {
                             }
                             ui.end_row();
                         }
-
-                        if includes_settings(scope, MainTab::Mods) || scope == MainTab::Diagnostics {
-                            #[cfg(windows)]
-                            if includes_settings(scope, MainTab::Diagnostics) {
-                                ui.label("Show startup console:");
-                                let config = &mut self.state.config;
-                                if ui
-                                    .add(toggle_switch(&mut config.show_startup_console))
-                                    .on_hover_text("Show a separate console window with live diagnostic output when Mintfixed starts. Applies after restarting Mintfixed. Logs are saved even when this is disabled.")
-                                    .changed()
-                                    && let Err(error) = config.save() {
-                                        config.show_startup_console = !config.show_startup_console;
-                                        self.status_state.last_action = Some(LastAction::failure(format!("Could not save startup console setting: {error}")));
-                                    }
-                                ui.end_row();
-                            }
-
-                            ui.label("Integration metadata cache:");
-                            let cache_root = &self.state.dirs.cache_dir;
-                            let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
-                            ui.add_enabled_ui(!operation_busy, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui.add(toggle_switch(&mut enabled))
-                                        .on_disabled_hover_text("Wait for the current operation to finish.")
-                                        .on_hover_text("Reuse parsed Blueprint and package metadata when rebuilding an installation with unchanged mod archives. On by default. Uses up to 32 MiB of disposable cache; no downloaded mods are duplicated. Cache misses use normal parsing. Clear removes only this metadata.")
-                                        .changed()
-                                    {
-                                        self.status_state.last_action = Some(match crate::integrate::metadata_cache::set_enabled(cache_root, enabled) {
-                                            Ok(()) => LastAction::success(if enabled { "Integration metadata cache enabled".into() } else { "Integration metadata cache disabled".into() }),
-                                            Err(error) => LastAction::failure(format!("Could not change integration metadata cache: {error}")),
-                                        });
-                                    }
-                                    if ui.add(crate::gui::mint_text_button("Clear"))
-                                        .on_disabled_hover_text("Wait for the current operation to finish.")
-                                        .on_hover_text("Delete only disposable integration metadata, not downloaded mods or settings.")
-                                        .clicked()
-                                    {
-                                        self.status_state.last_action = Some(match crate::integrate::metadata_cache::clear(cache_root) {
-                                            Ok(()) => LastAction::success("Integration metadata cache cleared".into()),
-                                            Err(error) => LastAction::failure(format!("Could not clear integration metadata cache: {error}")),
-                                        });
-                                    }
-                                });
-                            });
-                            ui.end_row();
-
-                            ui.label("Stop Update cache on mod errors:");
+                        #[cfg(windows)]
+                        if includes_settings(scope, MainTab::Diagnostics) {
+                            ui.label("Startup console:");
                             let config = &mut self.state.config;
                             if ui
-                                .add_enabled(!operation_busy, toggle_switch(&mut config.strict_cache_update))
-                                .on_disabled_hover_text("Wait for the current operation to finish.")
-                                .on_hover_text("When a mod can't be refreshed (network, rate limit, auth), stop Update cache with an error. Off: warn and keep using the cached version. Mods removed from mod.io never stop it.")
+                                .add(toggle_switch(&mut config.show_startup_console))
+                                .on_hover_text("Show a separate console window with live diagnostic output when Mintfixed starts. Applies after restarting Mintfixed. Logs are saved even when this is disabled.")
                                 .changed()
-                            {
-                                config.save().unwrap();
-                            }
+                                && let Err(error) = config.save() {
+                                    config.show_startup_console = !config.show_startup_console;
+                                    self.status_state.last_action = Some(LastAction::failure(format!("Could not save startup console setting: {error}")));
+                                }
                             ui.end_row();
                         }
+                    }
+                    SettingsSection::Cache => {
+                        ui.label("Metadata cache:");
+                        let cache_root = &self.state.dirs.cache_dir;
+                        let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
+                        ui.add_enabled_ui(!operation_busy, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui.add(toggle_switch(&mut enabled))
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .on_hover_text("Reuse parsed Blueprint and package metadata when rebuilding an installation with unchanged mod archives. On by default. Uses up to 32 MiB of disposable cache; no downloaded mods are duplicated. Cache misses use normal parsing. Clear removes only this metadata.")
+                                    .changed()
+                                {
+                                    self.status_state.last_action = Some(match crate::integrate::metadata_cache::set_enabled(cache_root, enabled) {
+                                        Ok(()) => LastAction::success(if enabled { "Integration metadata cache enabled".into() } else { "Integration metadata cache disabled".into() }),
+                                        Err(error) => LastAction::failure(format!("Could not change integration metadata cache: {error}")),
+                                    });
+                                }
+                                if ui.add(crate::gui::mint_text_button("Clear"))
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .on_hover_text("Delete only disposable integration metadata, not downloaded mods or settings.")
+                                    .clicked()
+                                {
+                                    self.status_state.last_action = Some(match crate::integrate::metadata_cache::clear(cache_root) {
+                                        Ok(()) => LastAction::success("Integration metadata cache cleared".into()),
+                                        Err(error) => LastAction::failure(format!("Could not clear integration metadata cache: {error}")),
+                                    });
+                                }
+                            });
+                        });
+                        ui.end_row();
 
+                        ui.label("Stop on update errors:");
+                        let config = &mut self.state.config;
+                        if ui
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.strict_cache_update))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
+                            .on_hover_text("When a mod can't be refreshed (network, rate limit, auth), stop Update cache with an error. Off: warn and keep using the cached version. Mods removed from mod.io never stop it.")
+                            .changed()
+                        {
+                            config.save().unwrap();
+                        }
+                        ui.end_row();
                         if includes_settings(scope, MainTab::Mods) {
-                            ui.label("Archive unused mods on Update cache:");
+                            ui.label("Archive unused mods:");
                             let config = &mut self.state.config;
                             if ui
                                 .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
@@ -487,107 +494,126 @@ impl App {
                             }
                             ui.end_row();
                         }
-
-                        if includes_settings(scope, MainTab::Help) {
-                            ui.label("Mintfixed updates:");
-                            if ui.button("Update settings and release status").clicked() {
-                                crate::gui::dialogs::update::request(ui.ctx());
-                            }
-                            ui.end_row();
+                    }
+                    SettingsSection::Updates => {
+                        ui.label("Release settings:");
+                        if ui.add(mint_text_button("Manage updates")).clicked() {
+                            crate::gui::dialogs::update::request(ui.ctx());
                         }
-
-                        if includes_settings(scope, MainTab::History) {
-                            ui.label("Installation history:");
-                            let config = &mut self.state.config;
-                            let previous = config.installation_history_enabled;
+                        ui.end_row();
+                    }
+                    SettingsSection::History => {
+                        ui.label("Record history:");
+                        let config = &mut self.state.config;
+                        let previous = config.installation_history_enabled;
+                        if ui
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.installation_history_enabled))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
+                            .on_hover_text("Record profile-specific installation snapshots and cache version changes, plus global Bitfix history. Retention settings below control saved snapshots. Historical data can include local paths; review before sharing. Off stops recording; existing history remains available.")
+                            .changed()
+                            && let Err(error) = config.save()
+                        {
+                            config.installation_history_enabled = previous;
+                            self.status_state.last_action = Some(LastAction::failure(format!("Could not save installation history setting: {error}")));
+                        }
+                        ui.end_row();
+                        let config = &mut self.state.config;
+                        let previous = config.installation_history_retention;
+                        let mut retention = previous.normalized();
+                        ui.label("Records per scope:");
+                        let mut changed = ui.add_enabled(
+                            !operation_busy,
+                            egui::DragValue::new(&mut retention.records_per_scope).range(1..=1000),
+                        ).on_hover_text("Maximum records per profile or global scope. Applied on the next recorded change.").changed();
+                        ui.end_row();
+                        ui.label("Retention (days):");
+                        changed |= ui.add_enabled(
+                            !operation_busy,
+                            egui::DragValue::new(&mut retention.days).range(0..=3650),
+                        ).on_hover_text("0 disables age-based expiration. Applied on the next recorded change.").changed();
+                        ui.end_row();
+                        ui.label("Storage limit (MiB):");
+                        changed |= ui.add_enabled(
+                            !operation_busy,
+                            egui::DragValue::new(&mut retention.history_mib).range(4..=128),
+                        ).on_hover_text("History metadata only, not cached mod downloads. Old records are removed first; the current write must fit.").changed();
+                        if changed {
+                            config.installation_history_retention = retention;
+                            if let Err(error) = config.save() {
+                                config.installation_history_retention = previous;
+                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save history retention: {error}")));
+                            }
+                        }
+                        ui.end_row();
+                        ui.label("Storage usage:");
+                        ui.vertical(|ui| {
                             if ui
-                                .add_enabled(!operation_busy, toggle_switch(&mut config.installation_history_enabled))
-                                .on_disabled_hover_text("Wait for the current operation to finish.")
-                                .on_hover_text("Record profile-specific installation snapshots and cache version changes, plus global Bitfix history. Retention settings below control saved snapshots. Historical data can include local paths; review before sharing. Off stops recording; existing history remains available.")
-                                .changed()
-                                && let Err(error) = config.save()
+                                .add_enabled(!operation_busy, mint_text_button("Measure"))
+                                .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
+                                .clicked()
                             {
-                                config.installation_history_enabled = previous;
-                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save installation history setting: {error}")));
+                                window.history_storage_notice = Some(match self.state.store.cache_disk_usage() {
+                                    Ok((count, bytes)) => {
+                                        let history_bytes = std::fs::metadata(
+                                            self.state.dirs.data_dir.join("installation_history.json"),
+                                        )
+                                        .map_or(0, |metadata| metadata.len());
+                                        format!(
+                                            "Cache: {:.2} GiB ({count} files)\nHistory: {:.2} MiB",
+                                            bytes as f64 / 1073741824.0,
+                                            history_bytes as f64 / 1048576.0
+                                        )
+                                    }
+                                    Err(error) => format!("Could not measure cache storage: {error}"),
+                                });
                             }
-                            ui.end_row();
-                            let config = &mut self.state.config;
-                            let previous = config.installation_history_retention;
-                            let mut retention = previous.normalized();
-                            ui.label("History records per scope:");
-                            let mut changed = ui.add_enabled(
-                                !operation_busy,
-                                egui::DragValue::new(&mut retention.records_per_scope).range(1..=1000),
-                            ).on_hover_text("Maximum records per profile or global scope. Applied on the next recorded change.").changed();
-                            ui.end_row();
-                            ui.label("History retention (days):");
-                            changed |= ui.add_enabled(
-                                !operation_busy,
-                                egui::DragValue::new(&mut retention.days).range(0..=3650),
-                            ).on_hover_text("0 disables age-based expiration. Applied on the next recorded change.").changed();
-                            ui.end_row();
-                            ui.label("History storage (MiB):");
-                            changed |= ui.add_enabled(
-                                !operation_busy,
-                                egui::DragValue::new(&mut retention.history_mib).range(4..=128),
-                            ).on_hover_text("History metadata only, not cached mod downloads. Old records are removed first; the current write must fit.").changed();
-                            if changed {
-                                config.installation_history_retention = retention;
-                                if let Err(error) = config.save() {
-                                    config.installation_history_retention = previous;
-                                    self.status_state.last_action = Some(LastAction::failure(format!("Could not save history retention: {error}")));
-                                }
+                            if let Some(notice) = &window.history_storage_notice {
+                                ui.label(notice);
                             }
-                            ui.end_row();
-                            ui.label("Storage usage:");
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add_enabled(!operation_busy, mint_text_button("Measure"))
-                                    .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
-                                    .clicked()
-                                {
-                                    window.history_storage_notice = Some(match self.state.store.cache_disk_usage() {
-                                        Ok((count, bytes)) => {
-                                            let history_bytes = std::fs::metadata(
-                                                self.state.dirs.data_dir.join("installation_history.json"),
-                                            )
-                                            .map_or(0, |metadata| metadata.len());
-                                            format!(
-                                                "{count} shared cache files: {:.2} GiB; history: {:.2} MiB",
-                                                bytes as f64 / 1073741824.0,
-                                                history_bytes as f64 / 1048576.0
-                                            )
-                                        }
-                                        Err(error) => format!("Could not measure cache storage: {error}"),
-                                    });
-                                }
-                                if let Some(notice) = &window.history_storage_notice {
-                                    ui.label(notice);
-                                }
-                            });
-                            ui.end_row();
+                        });
+                        ui.end_row();
+                    }
+                    SettingsSection::Bitfix => {
+                        ui.label("Bitfix:");
+                        ui.horizontal(|ui| self.bitfix_enable_control(ui));
+                        ui.end_row();
+                    }
+                    SettingsSection::NativeMods => {
+                        ui.label("DLL mods:");
+                        ui.horizontal(|ui| self.native_mods_enable_control(ui));
+                        ui.end_row();
+                    }
+                    SettingsSection::CrashReporter => {
+                        ui.label("Bundled Crash Reporter:");
+                        self.crash_reporter_enable_control(ui, diagnostics_busy);
+                        ui.end_row();
+                        ui.label("Static Blueprint analysis:");
+                        self.crash_reporter_static_analysis_control(ui, diagnostics_busy, false);
+                        ui.end_row();
+                    }
+                });
+            };
+            if page {
+                draw_section(ui, SettingsSection::Paths);
+                if wide {
+                    ui.columns(2, |columns| {
+                        for section in SETTINGS_LEFT {
+                            draw_section(&mut columns[0], section);
                         }
-
-                        if scope == MainTab::Bitfix {
-                            ui.label("Bitfix:");
-                            ui.horizontal(|ui| self.bitfix_enable_control(ui));
-                            ui.end_row();
-                        }
-                        if scope == MainTab::NativeMods {
-                            ui.label("DLL mods:");
-                            ui.horizontal(|ui| self.native_mods_enable_control(ui));
-                            ui.end_row();
-                        }
-                        if scope == MainTab::CrashReporter {
-                            ui.label("Bundled Crash Reporter:");
-                            self.crash_reporter_enable_control(ui, diagnostics_busy);
-                            ui.end_row();
-                            ui.label("Static Blueprint analysis:");
-                            self.crash_reporter_static_analysis_control(ui, diagnostics_busy, false);
-                            ui.end_row();
+                        for section in SETTINGS_RIGHT {
+                            draw_section(&mut columns[1], section);
                         }
                     });
-
+                } else {
+                    for section in SETTINGS_LEFT.into_iter().chain(SETTINGS_RIGHT) {
+                        draw_section(ui, section);
+                    }
+                }
+            } else {
+                for &section in contextual_sections(scope) {
+                    draw_section(ui, section);
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(Align::TOP), |ui| {
                 if let Some(error) = &window.drg_pak_path_err {
                     ui.colored_label(ui.visuals().error_fg_color, error);
@@ -627,7 +653,11 @@ impl App {
             egui::Window::new(settings_title(scope))
                 .open(&mut open)
                 .resizable(false)
-                .show(ctx, draw);
+                .default_width(if scope == MainTab::Mods { 620.0 } else { 420.0 })
+                .show(ctx, |ui| {
+                    let max_height = (ctx.screen_rect().height() - 96.0).max(100.0);
+                    egui::ScrollArea::vertical().max_height(max_height).show(ui, draw);
+                });
         }
         if try_save && !moving && !operation_busy {
             let folder_text = window.local_mod_folder.trim();
@@ -692,6 +722,96 @@ impl App {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SettingsSection {
+    Paths,
+    Files,
+    Account,
+    Cache,
+    Interface,
+    History,
+    Updates,
+    Bitfix,
+    CrashReporter,
+    NativeMods,
+}
+
+const SETTINGS_LEFT: [SettingsSection; 3] = [
+    SettingsSection::Files,
+    SettingsSection::Cache,
+    SettingsSection::Account,
+];
+const SETTINGS_RIGHT: [SettingsSection; 3] = [
+    SettingsSection::Interface,
+    SettingsSection::History,
+    SettingsSection::Updates,
+];
+
+fn contextual_sections(scope: MainTab) -> &'static [SettingsSection] {
+    use SettingsSection::*;
+    match scope {
+        MainTab::Mods => &[Paths, Files, Cache, Account],
+        MainTab::Diagnostics => &[Interface, Cache],
+        MainTab::History => &[History],
+        MainTab::Bitfix => &[Bitfix],
+        MainTab::CrashReporter => &[CrashReporter],
+        MainTab::NativeMods => &[NativeMods],
+        MainTab::Help => &[Updates],
+        MainTab::Settings => &[],
+    }
+}
+
+fn section_title(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Paths => "Paths",
+        SettingsSection::Files => "Files & directories",
+        SettingsSection::Account => "mod.io",
+        SettingsSection::Cache => "Cache",
+        SettingsSection::Interface => "Interface",
+        SettingsSection::History => "History",
+        SettingsSection::Updates => "Updates",
+        SettingsSection::Bitfix => "Bitfix",
+        SettingsSection::CrashReporter => "Crash Reporter",
+        SettingsSection::NativeMods => "DLLs",
+    }
+}
+
+fn settings_path_width(width: f32) -> f32 {
+    (width - 264.0).clamp(100.0, 640.0)
+}
+
+fn settings_section(
+    ui: &mut Ui,
+    section: SettingsSection,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::new()
+        .fill(widget_style::blend(
+            ui.visuals().panel_fill,
+            ui.visuals().text_color(),
+            4,
+        ))
+        .corner_radius(4_u8)
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.colored_label(
+                widget_style::section_heading_color(ui.visuals()),
+                section_title(section),
+            );
+            ui.add_space(2.0);
+            let width = ui.available_width();
+            ui.spacing_mut().text_edit_width = settings_path_width(width);
+            egui::Grid::new(("settings-section", section))
+                .num_columns(2)
+                .min_col_width(140.0)
+                .spacing(egui::vec2(12.0, 4.0))
+                .striped(true)
+                .show(ui, add_contents);
+        });
+    ui.add_space(2.0);
+}
+
 fn settings_title(scope: MainTab) -> &'static str {
     match scope {
         MainTab::Mods => "Mods settings",
@@ -712,6 +832,21 @@ fn includes_settings(scope: MainTab, section: MainTab) -> bool {
 #[cfg(test)]
 mod settings_scope_tests {
     use super::*;
+
+    #[test]
+    fn settings_layout_grows_path_fields_without_unbounded_width() {
+        assert_eq!(settings_path_width(300.0), 100.0);
+        assert!(settings_path_width(880.0) > settings_path_width(620.0));
+        assert_eq!(settings_path_width(2000.0), 640.0);
+    }
+
+    #[test]
+    fn contextual_sections_match_the_active_page() {
+        assert_eq!(contextual_sections(MainTab::History), &[SettingsSection::History]);
+        assert_eq!(contextual_sections(MainTab::Bitfix), &[SettingsSection::Bitfix]);
+        assert_eq!(contextual_sections(MainTab::Mods), &[SettingsSection::Paths, SettingsSection::Files, SettingsSection::Cache, SettingsSection::Account]);
+        assert!(contextual_sections(MainTab::Settings).is_empty());
+    }
 
     #[test]
     fn settings_page_includes_all_existing_setting_sections() {
