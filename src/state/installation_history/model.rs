@@ -209,11 +209,13 @@ pub(crate) struct Entry {
 
 #[derive(Default)]
 pub(crate) struct RestorePreview {
-    pub(crate) added: Vec<String>,
-    pub(crate) removed: Vec<String>,
-    pub(crate) changed: Vec<String>,
-    pub(crate) groups_to_restore: Vec<String>,
-    pub(crate) reordered: bool,
+    pub(crate) changes: Vec<RestorePreviewChange>,
+}
+
+pub(crate) struct RestorePreviewChange {
+    pub(crate) group: Option<String>,
+    pub(crate) kind: &'static str,
+    pub(crate) detail: String,
 }
 
 #[derive(Default)]

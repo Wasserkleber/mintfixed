@@ -19,23 +19,34 @@ fn apply_snapshot_choice(
     Ok(true)
 }
 
-fn configuration_summary(counts: [usize; 4], reordered: bool) -> String {
-    let mut parts = Vec::new();
-    for (count, label) in counts
-        .into_iter()
-        .zip(["added", "removed", "changed", "groups restored"])
-    {
-        if count > 0 {
-            parts.push(format!("{count} {label}"));
+fn preview_change_row(ui: &mut egui::Ui, kind: &str, detail: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(change_color(ui, kind), format!("{kind}:"));
+        ui.label(compact_history_detail(detail)).on_hover_text(detail);
+    });
+}
+
+fn preview_changes(ui: &mut egui::Ui, preview: &installation_history::RestorePreview) {
+    let mut groups = std::collections::BTreeMap::<Option<&str>, Vec<_>>::new();
+    for change in &preview.changes {
+        groups
+            .entry(change.group.as_deref())
+            .or_default()
+            .push(change);
+    }
+    for (group, changes) in groups {
+        if let Some(group) = group {
+            ui.label(egui::RichText::new(group).strong());
+            ui.indent(("restore-preview-group", group), |ui| {
+                for change in changes {
+                    preview_change_row(ui, change.kind, &change.detail);
+                }
+            });
+        } else {
+            for change in changes {
+                preview_change_row(ui, change.kind, &change.detail);
+            }
         }
-    }
-    if reordered {
-        parts.push("Reordered".into());
-    }
-    if parts.is_empty() {
-        "No changes".into()
-    } else {
-        parts.join(", ")
     }
 }
 
@@ -95,12 +106,17 @@ impl HistoryWindow {
         busy: bool,
     ) -> bool {
         let Some((index, entry)) = self.pending_snapshot.clone() else {
+            self.snapshot_preview = None;
+            self.snapshot_changes_expanded = false;
+            self.snapshot_versions_expanded = false;
             self.snapshot_version_check = None;
             self.snapshot_restore_error = None;
             return false;
         };
         self.check_snapshot_versions(ctx, state, &entry);
-        let preview = entry.restore_preview(state);
+        let preview = self
+            .snapshot_preview
+            .get_or_insert_with(|| entry.restore_preview(state));
         let cache = match &self.snapshot_version_check {
             Some(SnapshotVersionCheck::Finished(result)) => Some(result),
             _ => None,
@@ -126,15 +142,7 @@ impl HistoryWindow {
                             snapshot_summary_row(
                                 ui,
                                 "Configuration",
-                                &configuration_summary(
-                                    [
-                                        preview.added.len(),
-                                        preview.removed.len(),
-                                        preview.changed.len(),
-                                        preview.groups_to_restore.len(),
-                                    ],
-                                    preview.reordered,
-                                ),
+                                &change_count(preview.changes.len()),
                                 "Shared group changes also apply to other profiles using those groups.",
                             );
                             if entry.has_recorded_files() {
@@ -145,13 +153,16 @@ impl HistoryWindow {
                                                 ui.visuals().warn_fg_color,
                                                 format!("{} mods differ from the snapshot", notice.changed.len()),
                                             );
-                                            ui.collapsing("View version changes", |ui| {
-                                                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                            if group_disclosure(ui, "View version changes".into(), self.snapshot_versions_expanded).clicked() {
+                                                self.snapshot_versions_expanded = !self.snapshot_versions_expanded;
+                                            }
+                                            if self.snapshot_versions_expanded {
+                                                egui::ScrollArea::vertical().id_salt("restore-version-preview").max_height(140.0).show(ui, |ui| {
                                                     for change in &notice.changed {
                                                         ui.label(change);
                                                     }
                                                 });
-                                            });
+                                            }
                                         }
                                         if notice.unknown > 0 {
                                             ui.weak(format!(
@@ -172,29 +183,15 @@ impl HistoryWindow {
                                 }
                             }
                         });
-                        if !preview.added.is_empty()
-                            || !preview.removed.is_empty()
-                            || !preview.changed.is_empty()
-                            || !preview.groups_to_restore.is_empty()
-                            || preview.reordered
-                        {
-                            ui.collapsing("View changes", |ui| {
-                                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                                    for (label, rows) in [
-                                        ("Add", &preview.added),
-                                        ("Remove", &preview.removed),
-                                        ("Change", &preview.changed),
-                                        ("Restore group", &preview.groups_to_restore),
-                                    ] {
-                                        for row in rows {
-                                            ui.label(format!("{label}: {row}"));
-                                        }
-                                    }
-                                    if preview.reordered {
-                                        ui.label("Existing entries will be reordered.");
-                                    }
+                        if !preview.changes.is_empty() {
+                            if group_disclosure(ui, "View changes".into(), self.snapshot_changes_expanded).clicked() {
+                                self.snapshot_changes_expanded = !self.snapshot_changes_expanded;
+                            }
+                            if self.snapshot_changes_expanded {
+                                egui::ScrollArea::vertical().id_salt("restore-config-preview").max_height(200.0).show(ui, |ui| {
+                                    preview_changes(ui, preview);
                                 });
-                            });
+                            }
                         }
                     }
                     Err(error) => {
@@ -242,6 +239,7 @@ impl HistoryWindow {
             }
             Err(error) => {
                 self.snapshot_restore_error = Some(error);
+                self.snapshot_preview = None;
                 self.snapshot_version_check = None;
                 ctx.request_repaint();
             }
@@ -331,12 +329,9 @@ mod snapshot_dialog_tests {
     }
 
     #[test]
-    fn configuration_summary_hides_zero_counts() {
-        assert_eq!(configuration_summary([0, 0, 1, 0], false), "1 changed");
-        assert_eq!(
-            configuration_summary([2, 0, 1, 0], true),
-            "2 added, 1 changed, Reordered"
-        );
-        assert_eq!(configuration_summary([0; 4], false), "No changes");
+    fn snapshot_disclosures_are_closed_by_default() {
+        let window = HistoryWindow::default();
+        assert!(!window.snapshot_changes_expanded);
+        assert!(!window.snapshot_versions_expanded);
     }
 }

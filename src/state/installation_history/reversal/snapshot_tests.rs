@@ -170,10 +170,58 @@ fn preview_detects_order_only_changes_without_membership_changes() {
     let snapshot = snapshot(&data);
     data.get_active_profile_mut().mods.reverse();
     let preview = snapshot.preview(&data).unwrap();
-    assert!(preview.reordered);
-    assert!(preview.added.is_empty());
-    assert!(preview.removed.is_empty());
-    assert!(preview.changed.is_empty());
+    assert!(!preview.changes.is_empty());
+    assert!(
+        preview
+            .changes
+            .iter()
+            .all(|change| change.kind == "Reordered")
+    );
+}
+
+#[test]
+fn preview_reports_shared_versions_priorities_and_profile_overrides() {
+    let mut data = fixture();
+    let mut member = config("member", FLOAT, true);
+    let mut overrides = crate::state::MemberOverrides::default();
+    overrides.set(&mut member, false);
+    data.groups.get_mut("default").unwrap().mods = vec![member];
+    data.get_active_profile_mut().mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: overrides,
+    }];
+    let target = snapshot(&data);
+    let member = &mut data.groups.get_mut("default").unwrap().mods[0];
+    member.spec = ModSpecification::new(OLD.into());
+    member.priority = 5;
+    if let ModOrGroup::Group { member_overrides, .. } = &mut data.get_active_profile_mut().mods[0] {
+        *member_overrides = Default::default();
+    }
+    let changes = target.preview(&data).unwrap().changes;
+    assert_eq!(changes.len(), 3);
+    assert!(
+        changes
+            .iter()
+            .all(|change| change.group.as_deref() == Some("default"))
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|change| change.detail.contains("Pinned (file 1) to Latest"))
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|change| change.detail.contains("priority: 5 to 0"))
+    );
+    assert!(changes.iter().any(|change| {
+        change.kind == "Disabled" && change.detail.contains("profile override")
+    }));
+    assert_eq!(data.groups["default"].mods[0].spec.url, OLD);
+    target.restore_configuration(&mut data).unwrap();
+    assert!(target.preview(&data).unwrap().changes.is_empty());
 }
 
 #[test]

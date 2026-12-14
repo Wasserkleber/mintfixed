@@ -8,6 +8,7 @@ mod cache_versions;
 mod candidates;
 mod edit;
 mod groups;
+mod preview;
 mod snapshot;
 
 pub(super) use attribution::build_delta;

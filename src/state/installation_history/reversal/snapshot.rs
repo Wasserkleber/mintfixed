@@ -334,64 +334,12 @@ impl Snapshot {
         &self,
         data: &ModData_v0_1_0,
     ) -> Result<super::super::model::RestorePreview, String> {
-        let current = Self::capture_data(data).ok_or("Current profile cannot be captured")?;
-        if self.profile != current.profile {
-            return Err("Switch to the original profile first".into());
-        }
-        let old = current
-            .rows
-            .iter()
-            .map(|row| (&row.id, row))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let target = self
-            .rows
-            .iter()
-            .map(|row| (&row.id, row))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let mut result = super::super::model::RestorePreview::default();
-        for row in &self.rows {
-            match old.get(&row.id) {
-                None => result.added.push(row.label.clone()),
-                Some(previous)
-                    if previous.value != row.value || previous.group_id != row.group_id =>
-                {
-                    result.changed.push(row.label.clone());
-                }
-                _ => {}
-            }
-        }
-        for row in &current.rows {
-            if !target.contains_key(&row.id) {
-                result.removed.push(row.label.clone());
-            }
-        }
-        let current_order: Vec<_> = current
-            .rows
-            .iter()
-            .filter(|row| target.contains_key(&row.id))
-            .map(|row| &row.id)
-            .collect();
-        let target_order: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|row| old.contains_key(&row.id))
-            .map(|row| &row.id)
-            .collect();
-        result.reordered = current_order != target_order;
-        if let Some(groups) = &self.group_catalog {
-            for group in groups {
-                let current_group = data
-                    .groups
-                    .values()
-                    .find(|candidate| candidate.id == group.id);
-                if current_group.is_none_or(|candidate| {
-                    group_mods_digest(candidate).ok() != Some(group.mods_digest)
-                }) {
-                    result.groups_to_restore.push(group.name.clone());
-                }
-            }
-        }
-        Ok(result)
+        Self::capture_data(data)
+            .and_then(|snapshot| snapshot.complete_configuration_backup())
+            .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
+        let mut restored = data.clone();
+        self.restore_configuration(&mut restored)?;
+        Ok(super::preview::compare(data, &restored))
     }
 
     /// Compare actual profile configurations without claiming any file was installed.
