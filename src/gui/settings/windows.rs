@@ -222,7 +222,7 @@ impl App {
             }
             let wide = page && ui.available_width() >= 820.0;
             let mut draw_section = |ui: &mut Ui, section: SettingsSection| {
-                settings_section(ui, section, |ui| match section {
+                settings_section(ui, section, |ui, rows| match section {
                     SettingsSection::Paths => {
                         let path_width = ui.spacing().text_edit_width;
                         if includes_settings(scope, MainTab::Mods) {
@@ -253,7 +253,7 @@ impl App {
                                     try_save = true;
                                     }
                             });
-                            ui.end_row();
+                            rows.end_row(ui);
 
                             ui.label("Local mods folder:")
                                 .on_hover_text("Choose a local mods folder. Use Import .pak/.zip beside Add mod to scan it; only explicit exclusions stay hidden.");
@@ -279,14 +279,14 @@ impl App {
                                     auto_save_local_folder = Some((window.local_mod_folder.clone(), true));
                                 }
                             });
-                            ui.end_row();
+                            rows.end_row(ui);
                             for error in [&window.drg_pak_path_err, &window.local_mod_folder_err].into_iter().flatten() {
                                 ui.label("");
                                 ui.add_sized(
                                     egui::vec2(path_width, 0.0),
                                     egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap(),
                                 );
-                                ui.end_row();
+                                rows.end_row(ui);
                             }
                         }
                         if page {
@@ -305,7 +305,7 @@ impl App {
                                     None,
                                 );
                             }).response.on_disabled_hover_text("Wait for the current operation to finish.");
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                     }
                     SettingsSection::Files => {
@@ -317,7 +317,7 @@ impl App {
                             {
                                 super::compatibility::request(ui.ctx());
                             }
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                         if includes_settings(scope, MainTab::Mods) {
                             ui.label("Move local mods:");
@@ -331,7 +331,7 @@ impl App {
                             {
                                 consolidate = true;
                             }
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                         if page {
                             let config_dir = &self.state.dirs.config_dir;
@@ -382,7 +382,7 @@ impl App {
                                         });
                                 },
                             );
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                     }
                     SettingsSection::Account => {
@@ -421,7 +421,7 @@ impl App {
                         } else {
                             ui.label("mod.io provider unavailable");
                         }
-                        ui.end_row();
+                        rows.end_row(ui);
                     }
                     SettingsSection::Interface => {
                         if page {
@@ -446,7 +446,7 @@ impl App {
                                     config.save().unwrap();
                                 }
                             });
-                            ui.end_row();
+                            rows.end_row(ui);
 
                             ui.label("Window size:");
                             if ui.add(crate::gui::mint_text_button("Reset window size"))
@@ -457,7 +457,7 @@ impl App {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
                                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(DEFAULT_WINDOW_SIZE.into()));
                             }
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                         #[cfg(windows)]
                         if includes_settings(scope, MainTab::Diagnostics) {
@@ -471,7 +471,7 @@ impl App {
                                     config.show_startup_console = !config.show_startup_console;
                                     self.status_state.last_action = Some(LastAction::failure(format!("Could not save startup console setting: {error}")));
                                 }
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                     }
                     SettingsSection::Cache => {
@@ -502,7 +502,7 @@ impl App {
                                 }
                             });
                         });
-                        ui.end_row();
+                        rows.end_row(ui);
 
                         ui.label("Stop on update errors:");
                         let config = &mut self.state.config;
@@ -514,7 +514,7 @@ impl App {
                         {
                             config.save().unwrap();
                         }
-                        ui.end_row();
+                        rows.end_row(ui);
                         if includes_settings(scope, MainTab::Mods) {
                             ui.label("Archive unused mods:");
                             let config = &mut self.state.config;
@@ -526,7 +526,7 @@ impl App {
                             {
                                 config.save().unwrap();
                             }
-                            ui.end_row();
+                            rows.end_row(ui);
                         }
                     }
                     SettingsSection::Updates => {
@@ -534,7 +534,7 @@ impl App {
                         if ui.add(mint_text_button("Manage updates")).clicked() {
                             crate::gui::dialogs::update::request(ui.ctx());
                         }
-                        ui.end_row();
+                        rows.end_row(ui);
                     }
                     SettingsSection::History => {
                         ui.label("Record history:");
@@ -550,7 +550,7 @@ impl App {
                             config.installation_history_enabled = previous;
                             self.status_state.last_action = Some(LastAction::failure(format!("Could not save installation history setting: {error}")));
                         }
-                        ui.end_row();
+                        rows.end_row(ui);
                         let config = &mut self.state.config;
                         let previous = config.installation_history_retention;
                         let mut retention = previous.normalized();
@@ -559,13 +559,13 @@ impl App {
                             !operation_busy,
                             egui::DragValue::new(&mut retention.records_per_scope).range(1..=1000),
                         ).on_hover_text("Maximum records per profile or global scope. Applied on the next recorded change.").changed();
-                        ui.end_row();
+                        rows.end_row(ui);
                         ui.label("Retention (days):");
                         changed |= ui.add_enabled(
                             !operation_busy,
                             egui::DragValue::new(&mut retention.days).range(0..=3650),
                         ).on_hover_text("0 disables age-based expiration. Applied on the next recorded change.").changed();
-                        ui.end_row();
+                        rows.end_row(ui);
                         ui.label("Storage limit (MiB):");
                         changed |= ui.add_enabled(
                             !operation_busy,
@@ -578,7 +578,7 @@ impl App {
                                 self.status_state.last_action = Some(LastAction::failure(format!("Could not save history retention: {error}")));
                             }
                         }
-                        ui.end_row();
+                        rows.end_row(ui);
                     }
                     SettingsSection::Storage => {
                         ui.horizontal(|ui| {
@@ -615,20 +615,20 @@ impl App {
                     SettingsSection::Bitfix => {
                         ui.label("Bitfix:");
                         ui.horizontal(|ui| self.bitfix_enable_control(ui));
-                        ui.end_row();
+                        rows.end_row(ui);
                     }
                     SettingsSection::NativeMods => {
                         ui.label("DLL mods:");
                         ui.horizontal(|ui| self.native_mods_enable_control(ui));
-                        ui.end_row();
+                        rows.end_row(ui);
                     }
                     SettingsSection::CrashReporter => {
                         ui.label("Bundled Crash Reporter:");
                         self.crash_reporter_enable_control(ui, diagnostics_busy);
-                        ui.end_row();
+                        rows.end_row(ui);
                         ui.label("Static Blueprint analysis:");
                         self.crash_reporter_static_analysis_control(ui, diagnostics_busy, false);
-                        ui.end_row();
+                        rows.end_row(ui);
                     }
                 });
             };
@@ -859,10 +859,55 @@ fn settings_path_width(width: f32) -> f32 {
     (width - 264.0).clamp(100.0, 640.0)
 }
 
+// egui's native grid stripes stop at its measured content width. Paint our
+// own backgrounds using the actual row heights and the full panel width,
+// without stretching widgets or changing their column alignment.
+struct SettingsRows {
+    left: f32,
+    width: f32,
+    top: f32,
+    index: usize,
+    backgrounds: Vec<egui::Shape>,
+}
+
+impl SettingsRows {
+    fn new(ui: &Ui, width: f32) -> Self {
+        Self {
+            left: ui.cursor().min.x,
+            width,
+            top: ui.cursor().min.y,
+            index: 0,
+            backgrounds: Vec::new(),
+        }
+    }
+
+    fn end_row(&mut self, ui: &mut Ui) {
+        ui.end_row();
+        let next_top = ui.cursor().min.y;
+        if self.index % 2 == 1 && next_top > self.top {
+            self.backgrounds.push(egui::Shape::rect_filled(
+                settings_stripe_rect(self.left, self.width, self.top, next_top),
+                2.0,
+                ui.visuals().faint_bg_color,
+            ));
+        }
+        self.top = next_top;
+        self.index += 1;
+    }
+}
+
+fn settings_stripe_rect(left: f32, width: f32, top: f32, next_top: f32) -> egui::Rect {
+    // Match half of the grid's 4-point vertical spacing on each side.
+    egui::Rect::from_min_max(
+        egui::pos2(left, top - 2.0),
+        egui::pos2(left + width, next_top - 2.0),
+    )
+}
+
 fn settings_section(
     ui: &mut Ui,
     section: SettingsSection,
-    add_contents: impl FnOnce(&mut Ui),
+    add_contents: impl FnOnce(&mut Ui, &mut SettingsRows),
 ) {
     egui::Frame::new()
         .fill(widget_style::blend(
@@ -876,7 +921,8 @@ fn settings_section(
             ui.set_min_width(ui.available_width());
             // Storage has a header action and independent result text, not a settings grid.
             if section == SettingsSection::Storage {
-                add_contents(ui);
+                let mut rows = SettingsRows::new(ui, ui.available_width());
+                add_contents(ui, &mut rows);
                 return;
             }
             ui.colored_label(
@@ -890,8 +936,14 @@ fn settings_section(
                 .num_columns(2)
                 .min_col_width(140.0)
                 .spacing(egui::vec2(12.0, 4.0))
-                .striped(true)
-                .show(ui, add_contents);
+                .striped(false)
+                .show(ui, |ui| {
+                    let background = ui.painter().add(egui::Shape::Noop);
+                    let mut rows = SettingsRows::new(ui, width);
+                    add_contents(ui, &mut rows);
+                    ui.painter()
+                        .set(background, egui::Shape::Vec(rows.backgrounds));
+                });
         });
     ui.add_space(2.0);
 }
@@ -943,6 +995,16 @@ mod settings_scope_tests {
         params.insert("oauth".into(), "test-token".into());
         assert!(modio_token_issue(Some(&params), false).is_none());
         assert!(modio_token_issue(Some(&params), true).is_some());
+    }
+
+    #[test]
+    fn settings_stripes_span_the_entire_panel_at_every_width() {
+        for width in [180.0, 320.0, 440.0, 860.0] {
+            let stripe = settings_stripe_rect(12.0, width, 30.0, 54.0);
+            assert_eq!(stripe.left(), 12.0);
+            assert_eq!(stripe.right(), 12.0 + width);
+            assert_eq!(stripe.height(), 24.0);
+        }
     }
 
     #[test]
