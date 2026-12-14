@@ -46,6 +46,7 @@ debug = ["egui/deadlock_detection"]
 [dependencies]
 anyhow.workspace = true
 async-trait = "0.1.89"
+chrono = { version = "0.4.31", default-features = false, features = ["std"] }
 clap = { version = "4.5.46", features = ["derive"] }
 dialoguer = "0.11.0"
 directories = "6.0.0"
