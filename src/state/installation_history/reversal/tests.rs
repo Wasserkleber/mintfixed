@@ -1164,3 +1164,36 @@ fn deleted_or_changed_group_restores_as_independent_copy() {
     };
     assert_eq!(data.groups[group_name].mods[0].spec.url, spec);
 }
+
+#[test]
+fn group_version_revert_pins_slug_and_preserves_original_group() {
+    let (mut data, _) = fixture();
+    let spec = "https://mod.io/g/drg/m/example";
+    let pin = "https://mod.io/g/drg/m/example#12/1";
+    let group = data.groups.get_mut("default").unwrap();
+    group.mods = vec![mod_config("member", spec, true)];
+    let group_id = group.id.clone();
+    let profile = data.profiles.get_mut("default").unwrap();
+    profile.mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    let edit = Edit::GroupVersion {
+        profile: profile.id.clone(),
+        attachment: "attachment".into(),
+        group: group_id,
+        member: "member".into(),
+        before: pin.into(),
+        after: spec.into(),
+    };
+    apply_edit(&mut data, &edit).unwrap();
+    let ModOrGroup::Group { group_name, .. } = &data.profiles["default"].mods[0] else {
+        panic!("expected independent group");
+    };
+    assert_ne!(group_name, "default");
+    assert_eq!(data.groups[group_name].mods[0].spec.url, pin);
+    assert_eq!(data.groups["default"].mods[0].spec.url, spec);
+    assert!(apply_edit(&mut data, &edit).is_err());
+}

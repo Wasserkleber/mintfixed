@@ -444,7 +444,7 @@ impl App {
                         if ui
                             .add_enabled(!operation_busy, toggle_switch(&mut config.installation_history_enabled))
                             .on_disabled_hover_text("Wait for the current operation to finish.")
-                            .on_hover_text("Record only differences between verified installations, including enabled, disabled, added, removed, updated and reordered mods and managed Bitfix Lua scripts. Keeps up to 50 records / 4 MiB locally. Reversal data can include local paths; review before sharing. Off stops recording; existing history remains available.")
+                            .on_hover_text("Record profile-specific installation snapshots and cache version changes, plus global Bitfix history. Keeps up to 50 records per scope within a 4 MiB history-file limit. Historical data can include local paths; review before sharing. Off stops recording; existing history remains available.")
                             .changed()
                             && let Err(error) = config.save()
                         {

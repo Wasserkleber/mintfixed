@@ -430,8 +430,11 @@ impl Snapshot {
                             id: group.id.clone(),
                             name: name.clone(),
                             mods_digest: group_mods_digest(group).ok()?,
-                            definition: group.mods.iter().all(|mc| safe_spec(&mc.spec.url))
-                                .then(|| serde_json::to_value(group).ok()).flatten(),
+                            definition: (profile.mods.iter().any(|row| {
+                                matches!(row, ModOrGroup::Group { group_name, .. } if group_name == name)
+                            }) && group.mods.iter().all(|mc| safe_spec(&mc.spec.url)))
+                            .then(|| serde_json::to_value(group).ok())
+                            .flatten(),
                             members: group
                                 .mods
                                 .iter()

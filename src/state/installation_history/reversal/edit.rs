@@ -280,8 +280,12 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             }
             let mut members = copy.mods.iter_mut().filter(|mc| &mc.id == member);
             let mc = members.next().ok_or("Original member is missing")?;
-            if members.next().is_some() || &mc.spec.url != after
-                || !modio_pin(before) || modio_identity(before) != modio_identity(after)
+            if members.next().is_some()
+                || &mc.spec.url != after
+                || !modio_pin(before)
+                || !crate::providers::modio::is_valid_modio_url(after)
+                || config_key(before) != config_key(after)
+                || modio_identity(after).is_some_and(|id| Some(id) != modio_identity(before))
             {
                 return Err("Group member changed again".into());
             }
