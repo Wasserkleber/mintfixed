@@ -74,18 +74,17 @@ impl HistoryWindow {
                     } else {
                         visuals.widgets.inactive.text_color()
                     };
-                    let secondary = if active {
-                        foreground
-                    } else {
-                        crate::gui::widget_style::secondary_text_color(visuals)
-                    };
+                    let secondary = crate::gui::widget_style::secondary_text_color(visuals);
                     let font_id = egui::TextStyle::Button.resolve(ui.style());
                     let mut label = egui::text::LayoutJob::default();
                     label.wrap.max_rows = 2;
                     let (historical_title, historical_kind) = entry_snapshot_title(entry);
                     let current = current_snapshot == Some(index);
                     let (title, title_kind) = if current {
-                        ("Current configuration".to_owned(), None)
+                        (
+                            "Current configuration".to_owned(),
+                            Some("Current configuration"),
+                        )
                     } else {
                         (historical_title.clone(), historical_kind)
                     };
@@ -100,6 +99,17 @@ impl HistoryWindow {
                         |kind| change_color(ui, kind),
                     );
                     let visible_title = fit_snapshot_title(ui, &title, &font_id, title_color);
+                    let mut tooltip_title = title.clone();
+                    if current {
+                        tooltip_title.push('\n');
+                        tooltip_title.push_str(&historical_title);
+                    }
+                    if let Some(note) = entry.snapshot_note.as_deref()
+                        && note != historical_title
+                    {
+                        tooltip_title.push('\n');
+                        tooltip_title.push_str(note);
+                    }
                     label.append(
                         &format!("{visible_title}\n"),
                         0.0,
@@ -138,11 +148,7 @@ impl HistoryWindow {
                                     )
                                     .on_hover_text(format!(
                                         "{}\n{}\n{summary}\n{}",
-                                        if current {
-                                            format!("{title}\n{historical_title}")
-                                        } else {
-                                            title.clone()
-                                        },
+                                        tooltip_title,
                                         snapshot_timestamp(entry.unix_seconds),
                                         entry.mintfixed_version
                                     ))
@@ -195,9 +201,24 @@ fn snapshot_category(kind: &str) -> &'static str {
     }
 }
 
+fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
+    match note {
+        "Restored configuration" | "Restored configuration (recorded versions)" => {
+            ("Snapshot restored", Some("Snapshot restored"))
+        }
+        "Shared groups restored" => (note, Some("Snapshot restored")),
+        "Backup before restore" => ("Restore backup", Some("Restore backup")),
+        "Backup before restore (completion not recorded)" => {
+            ("Restore backup (incomplete)", Some("Restore backup"))
+        }
+        _ => (note, None),
+    }
+}
+
 fn entry_snapshot_title(entry: &Entry) -> (String, Option<&str>) {
     if let Some(note) = &entry.snapshot_note {
-        return (note.clone(), None);
+        let (title, kind) = snapshot_note_title(note);
+        return (title.to_owned(), kind);
     }
     snapshot_title(&entry.changes)
 }
@@ -362,6 +383,30 @@ mod snapshot_title_tests {
         assert_eq!(
             snapshot_title(&[selected.clone(), removed, enabled, disabled]).0,
             "1 disabled, 1 enabled, 1 selected, 1 more"
+        );
+    }
+
+    #[test]
+    fn restoration_notes_use_short_titles_and_distinct_accents() {
+        assert_eq!(
+            snapshot_note_title("Restored configuration (recorded versions)"),
+            ("Snapshot restored", Some("Snapshot restored"))
+        );
+        assert_eq!(
+            snapshot_note_title("Restored configuration"),
+            ("Snapshot restored", Some("Snapshot restored"))
+        );
+        assert_eq!(
+            snapshot_note_title("Backup before restore"),
+            ("Restore backup", Some("Restore backup"))
+        );
+        assert_eq!(
+            snapshot_note_title("Backup before restore (completion not recorded)"),
+            ("Restore backup (incomplete)", Some("Restore backup"))
+        );
+        assert_eq!(
+            snapshot_note_title("Initial configuration"),
+            ("Initial configuration", None)
         );
     }
 

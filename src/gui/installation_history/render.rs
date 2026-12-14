@@ -118,6 +118,20 @@ pub(super) fn group_affected_mods(change: &Change) -> Option<&[String]> {
 pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
     let dark = ui.visuals().dark_mode;
     match kind {
+        "Current configuration" => {
+            if dark {
+                egui::Color32::from_rgb(145, 201, 160)
+            } else {
+                egui::Color32::from_rgb(32, 111, 63)
+            }
+        }
+        "Restore backup" => {
+            if dark {
+                egui::Color32::from_rgb(197, 171, 219)
+            } else {
+                egui::Color32::from_rgb(112, 73, 151)
+            }
+        }
         "Enabled" | "Added" | "Selected" | "Bitfix enabled" => {
             if dark {
                 egui::Color32::from_rgb(125, 196, 146)
@@ -128,7 +142,7 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
         "Removed" | "Deleted" | "Unselected" | "Disabled" | "Bitfix disabled" => {
             ui.visuals().warn_fg_color
         }
-        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" => {
+        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Snapshot restored" => {
             if dark {
                 egui::Color32::from_rgb(130, 178, 232)
             } else {
