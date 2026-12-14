@@ -214,6 +214,7 @@ impl App {
         let provider_busy = self.provider_check_busy();
         let scope = window.scope;
         let page = scope == MainTab::Settings;
+        let compact = scope == MainTab::Mods;
         let mut open = true;
         let mut try_save = false;
         let draw = |ui: &mut Ui| {
@@ -222,11 +223,11 @@ impl App {
             }
             let wide = page && ui.available_width() >= 820.0;
             let mut draw_section = |ui: &mut Ui, section: SettingsSection| {
-                settings_section(ui, section, |ui, rows| match section {
+                settings_section(ui, section, compact, |ui, rows| match section {
                     SettingsSection::Paths => {
                         let path_width = ui.spacing().text_edit_width;
                         if includes_settings(scope, MainTab::Mods) {
-                            ui.label("DRG pak:").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
+                            ui.label(if compact { "DRG pak" } else { "DRG pak:" }).on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                             ui.horizontal(|ui| {
                                 let res = ui
                                     .add_enabled(
@@ -244,27 +245,34 @@ impl App {
                                 if !operation_busy && res.lost_focus() {
                                     try_save = true;
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !operation_busy,
-                                        crate::gui::mint_text_button("Browse"),
-                                    )
-                                    .on_disabled_hover_text(
-                                        "Wait for the current operation to finish.",
-                                    )
-                                    .clicked()
-                                    && let Some(fsd_pak) = rfd::FileDialog::new()
-                                        .add_filter("DRG Pak", &["pak"])
-                                        .pick_file()
-                                {
-                                    window.drg_pak_path = fsd_pak.to_string_lossy().to_string();
-                                    window.drg_pak_path_err = None;
-                                    try_save = true;
+                                let mut browse = |ui: &mut Ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !operation_busy,
+                                            crate::gui::mint_text_button("Browse"),
+                                        )
+                                        .on_disabled_hover_text(
+                                            "Wait for the current operation to finish.",
+                                        )
+                                        .clicked()
+                                        && let Some(fsd_pak) = rfd::FileDialog::new()
+                                            .add_filter("DRG Pak", &["pak"])
+                                            .pick_file()
+                                    {
+                                        window.drg_pak_path = fsd_pak.to_string_lossy().to_string();
+                                        window.drg_pak_path_err = None;
+                                        try_save = true;
+                                    }
+                                };
+                                if compact {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), browse);
+                                } else {
+                                    browse(ui);
                                 }
                             });
                             rows.end_row(ui);
 
-                            ui.label("Local mods folder:")
+                            ui.label(if compact { "Local mods folder" } else { "Local mods folder:" })
                                 .on_hover_text("Choose a local mods folder. Use Import .pak/.zip beside Add mod to scan it; only explicit exclusions stay hidden.");
                             ui.horizontal(|ui| {
                                 let res = ui
@@ -287,21 +295,28 @@ impl App {
                                     auto_save_local_folder =
                                         Some((window.local_mod_folder.clone(), true));
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !operation_busy,
-                                        crate::gui::mint_text_button("Browse"),
-                                    )
-                                    .on_disabled_hover_text(
-                                        "Wait for the current operation to finish.",
-                                    )
-                                    .clicked()
-                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                                {
-                                    window.local_mod_folder = folder.display().to_string();
-                                    window.local_mod_folder_err = None;
-                                    auto_save_local_folder =
-                                        Some((window.local_mod_folder.clone(), true));
+                                let mut browse = |ui: &mut Ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !operation_busy,
+                                            crate::gui::mint_text_button("Browse"),
+                                        )
+                                        .on_disabled_hover_text(
+                                            "Wait for the current operation to finish.",
+                                        )
+                                        .clicked()
+                                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                                    {
+                                        window.local_mod_folder = folder.display().to_string();
+                                        window.local_mod_folder_err = None;
+                                        auto_save_local_folder =
+                                            Some((window.local_mod_folder.clone(), true));
+                                    }
+                                };
+                                if compact {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), browse);
+                                } else {
+                                    browse(ui);
                                 }
                             });
                             rows.end_row(ui);
@@ -309,9 +324,11 @@ impl App {
                                 .into_iter()
                                 .flatten()
                             {
-                                ui.label("");
+                                if !compact {
+                                    ui.label("");
+                                }
                                 ui.add_sized(
-                                    egui::vec2(path_width, 0.0),
+                                    egui::vec2(if compact { ui.available_width() } else { path_width }, 0.0),
                                     egui::Label::new(
                                         RichText::new(error).color(ui.visuals().error_fg_color),
                                     )
@@ -319,6 +336,13 @@ impl App {
                                 );
                                 rows.end_row(ui);
                             }
+                        }
+                        if compact {
+                            settings_action_row(ui, rows, true, |ui| {
+                                ui.label("Move local mods");
+                            }, |ui| {
+                                consolidate |= move_local_mods_button(ui, window, can_consolidate, true);
+                            });
                         }
                         if page {
                             ui.label("App data folder:");
@@ -356,18 +380,9 @@ impl App {
                             }
                             rows.end_row(ui);
                         }
-                        if includes_settings(scope, MainTab::Mods) {
+                        if page {
                             ui.label("Move local mods:");
-                            if ui.add_enabled(
-                                can_consolidate && !window.local_mod_folder.trim().is_empty(),
-                                crate::gui::mint_text_button("Move files…"),
-                            )
-                                .on_hover_text("Move local PAK and ZIP files from all profiles and groups into the configured local mods folder, and update their file references.")
-                                .on_disabled_hover_text("Configure a local mods folder and wait for active operations to finish.")
-                                .clicked()
-                            {
-                                consolidate = true;
-                            }
+                            consolidate |= move_local_mods_button(ui, window, can_consolidate, false);
                             rows.end_row(ui);
                         }
                         if page {
@@ -445,40 +460,42 @@ impl App {
                             self.modio_token_rejected,
                         );
                         let color = ui.visuals().error_fg_color;
-                        if let Some(message) = issue {
-                            ui.colored_label(color, "Access token:")
-                                .on_hover_text(message);
-                        } else {
-                            ui.label("Access token:");
-                        }
-                        if let Some(provider_factory) =
-                            ModStore::get_provider_factories().find(|factory| factory.id == "modio")
-                        {
-                            let button = if issue.is_some() {
-                                mint_text_button(RichText::new("Configure").color(color))
-                                    .stroke(egui::Stroke::new(1.0, color))
+                        settings_action_row(ui, rows, compact, |ui| {
+                            if let Some(message) = issue {
+                                ui.colored_label(color, if compact { "Access token" } else { "Access token:" })
+                                    .on_hover_text(message);
                             } else {
-                                mint_text_button("Configure")
-                            };
-                            if ui
-                                .add_enabled(
-                                    !operation_busy
-                                        && !provider_busy
-                                        && !provider_factory.parameters.is_empty(),
-                                    button,
-                                )
-                                .on_hover_text(issue.unwrap_or("Configure mod.io access token"))
-                                .on_disabled_hover_text("Wait for the current operation to finish.")
-                                .clicked()
-                            {
-                                self.window_provider_parameters = Some(
-                                    WindowProviderParameters::new(provider_factory, &self.state),
-                                );
+                                ui.label(if compact { "Access token" } else { "Access token:" });
                             }
-                        } else {
-                            ui.label("mod.io provider unavailable");
-                        }
-                        rows.end_row(ui);
+                        }, |ui| {
+                            if let Some(provider_factory) =
+                                ModStore::get_provider_factories().find(|factory| factory.id == "modio")
+                            {
+                                let button = if issue.is_some() {
+                                    mint_text_button(RichText::new("Configure").color(color))
+                                        .stroke(egui::Stroke::new(1.0, color))
+                                } else {
+                                    mint_text_button("Configure")
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !operation_busy
+                                            && !provider_busy
+                                            && !provider_factory.parameters.is_empty(),
+                                        button,
+                                    )
+                                    .on_hover_text(issue.unwrap_or("Configure mod.io access token"))
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .clicked()
+                                {
+                                    self.window_provider_parameters = Some(
+                                        WindowProviderParameters::new(provider_factory, &self.state),
+                                    );
+                                }
+                            } else {
+                                ui.label("mod.io provider unavailable");
+                            }
+                        });
                     }
                     SettingsSection::Interface => {
                         if page {
@@ -533,58 +550,66 @@ impl App {
                         }
                     }
                     SettingsSection::Cache => {
-                        ui.label("Metadata cache:");
-                        let cache_root = &self.state.dirs.cache_dir;
-                        let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
-                        ui.add_enabled_ui(!operation_busy, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.add(toggle_switch(&mut enabled))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.")
-                                    .on_hover_text("Reuse parsed Blueprint and package metadata when rebuilding an installation with unchanged mod archives. On by default. Uses up to 32 MiB of disposable cache; no downloaded mods are duplicated. Cache misses use normal parsing. Clear removes only this metadata.")
-                                    .changed()
-                                {
-                                    self.status_state.last_action = Some(match crate::integrate::metadata_cache::set_enabled(cache_root, enabled) {
-                                        Ok(()) => LastAction::success(if enabled { "Integration metadata cache enabled".into() } else { "Integration metadata cache disabled".into() }),
-                                        Err(error) => LastAction::failure(format!("Could not change integration metadata cache: {error}")),
-                                    });
-                                }
-                                if ui.add(crate::gui::mint_text_button("Clear"))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.")
-                                    .on_hover_text("Delete only disposable integration metadata, not downloaded mods or settings.")
-                                    .clicked()
-                                {
-                                    self.status_state.last_action = Some(match crate::integrate::metadata_cache::clear(cache_root) {
-                                        Ok(()) => LastAction::success("Integration metadata cache cleared".into()),
-                                        Err(error) => LastAction::failure(format!("Could not clear integration metadata cache: {error}")),
-                                    });
-                                }
+                        settings_action_row(ui, rows, compact, |ui| {
+                            ui.label(if compact { "Metadata cache" } else { "Metadata cache:" });
+                        }, |ui| {
+                            let cache_root = &self.state.dirs.cache_dir;
+                            let mut enabled = crate::integrate::metadata_cache::configured(cache_root);
+                            ui.add_enabled_ui(!operation_busy, |ui| {
+                                ui.with_layout(
+                                    if compact { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) },
+                                    |ui| {
+                                    if ui.add(toggle_switch(&mut enabled))
+                                        .on_disabled_hover_text("Wait for the current operation to finish.")
+                                        .on_hover_text("Reuse parsed Blueprint and package metadata when rebuilding an installation with unchanged mod archives. On by default. Uses up to 32 MiB of disposable cache; no downloaded mods are duplicated. Cache misses use normal parsing. Clear removes only this metadata.")
+                                        .changed()
+                                    {
+                                        self.status_state.last_action = Some(match crate::integrate::metadata_cache::set_enabled(cache_root, enabled) {
+                                            Ok(()) => LastAction::success(if enabled { "Integration metadata cache enabled".into() } else { "Integration metadata cache disabled".into() }),
+                                            Err(error) => LastAction::failure(format!("Could not change integration metadata cache: {error}")),
+                                        });
+                                    }
+                                    if ui.add(crate::gui::mint_text_button("Clear"))
+                                        .on_disabled_hover_text("Wait for the current operation to finish.")
+                                        .on_hover_text("Delete only disposable integration metadata, not downloaded mods or settings.")
+                                        .clicked()
+                                    {
+                                        self.status_state.last_action = Some(match crate::integrate::metadata_cache::clear(cache_root) {
+                                            Ok(()) => LastAction::success("Integration metadata cache cleared".into()),
+                                            Err(error) => LastAction::failure(format!("Could not clear integration metadata cache: {error}")),
+                                        });
+                                    }
+                                });
                             });
                         });
-                        rows.end_row(ui);
 
-                        ui.label("Stop on update errors:");
-                        let config = &mut self.state.config;
-                        if ui
-                            .add_enabled(!operation_busy, toggle_switch(&mut config.strict_cache_update))
-                            .on_disabled_hover_text("Wait for the current operation to finish.")
-                            .on_hover_text("When a mod can't be refreshed (network, rate limit, auth), stop Update cache with an error. Off: warn and keep using the cached version. Mods removed from mod.io never stop it.")
-                            .changed()
-                        {
-                            config.save().unwrap();
-                        }
-                        rows.end_row(ui);
-                        if includes_settings(scope, MainTab::Mods) {
-                            ui.label("Archive unused mods:");
+                        settings_action_row(ui, rows, compact, |ui| {
+                            ui.label(if compact { "Stop on update errors" } else { "Stop on update errors:" });
+                        }, |ui| {
                             let config = &mut self.state.config;
                             if ui
-                                .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
+                                .add_enabled(!operation_busy, toggle_switch(&mut config.strict_cache_update))
                                 .on_disabled_hover_text("Wait for the current operation to finish.")
-                                .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
+                                .on_hover_text("When a mod can't be refreshed (network, rate limit, auth), stop Update cache with an error. Off: warn and keep using the cached version. Mods removed from mod.io never stop it.")
                                 .changed()
                             {
                                 config.save().unwrap();
                             }
-                            rows.end_row(ui);
+                        });
+                        if includes_settings(scope, MainTab::Mods) {
+                            settings_action_row(ui, rows, compact, |ui| {
+                                ui.label(if compact { "Archive unused mods" } else { "Archive unused mods:" });
+                            }, |ui| {
+                                let config = &mut self.state.config;
+                                if ui
+                                    .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
+                                    .changed()
+                                {
+                                    config.save().unwrap();
+                                }
+                            });
                         }
                     }
                     SettingsSection::Updates => {
@@ -779,6 +804,7 @@ impl App {
             egui::Window::new(settings_title(scope))
                 .open(&mut open)
                 .resizable(false)
+                .collapsible(scope != MainTab::Mods)
                 .default_width(match scope {
                     MainTab::History => 720.0,
                     MainTab::Mods => 520.0,
@@ -884,7 +910,7 @@ const SETTINGS_RIGHT: [SettingsSection; 3] = [
 fn contextual_sections(scope: MainTab) -> &'static [SettingsSection] {
     use SettingsSection::*;
     match scope {
-        MainTab::Mods => &[Paths, Files, Cache, Account],
+        MainTab::Mods => &[Paths, Cache, Account],
         MainTab::Diagnostics if cfg!(windows) => &[Interface, Cache],
         MainTab::Diagnostics => &[Cache],
         MainTab::History => &[Storage, History],
@@ -920,6 +946,7 @@ fn settings_path_width(width: f32) -> f32 {
 // own backgrounds using the actual row heights and the full panel width,
 // without stretching widgets or changing their column alignment.
 struct SettingsRows {
+    grid: bool,
     left: f32,
     width: f32,
     top: f32,
@@ -930,6 +957,7 @@ struct SettingsRows {
 impl SettingsRows {
     fn new(ui: &Ui, width: f32) -> Self {
         Self {
+            grid: true,
             left: ui.cursor().min.x,
             width,
             top: ui.cursor().min.y,
@@ -939,6 +967,9 @@ impl SettingsRows {
     }
 
     fn end_row(&mut self, ui: &mut Ui) {
+        if !self.grid {
+            return;
+        }
         ui.end_row();
         let next_top = ui.cursor().min.y;
         if self.index % 2 == 1 && next_top > self.top {
@@ -961,11 +992,85 @@ fn settings_stripe_rect(left: f32, width: f32, top: f32, next_top: f32) -> egui:
     )
 }
 
+fn move_local_mods_button(
+    ui: &mut Ui,
+    window: &WindowSettings,
+    can_consolidate: bool,
+    compact: bool,
+) -> bool {
+    ui.add_enabled(
+        can_consolidate && !window.local_mod_folder.trim().is_empty(),
+        crate::gui::mint_text_button(if compact { "Move files" } else { "Move files…" }),
+    )
+    .on_hover_text("Move local PAK and ZIP files from all profiles and groups into the configured local mods folder, and update their file references.")
+    .on_disabled_hover_text("Configure a local mods folder and wait for active operations to finish.")
+    .clicked()
+}
+
+fn settings_action_row(
+    ui: &mut Ui,
+    rows: &mut SettingsRows,
+    compact: bool,
+    label: impl FnOnce(&mut Ui),
+    controls: impl FnOnce(&mut Ui),
+) {
+    if compact {
+        ui.horizontal(|ui| {
+            label(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), controls);
+        });
+    } else {
+        label(ui);
+        controls(ui);
+        rows.end_row(ui);
+    }
+}
+
+fn mods_path_width(width: f32, browse_width: f32, gap: f32) -> f32 {
+    // Leave room for TextEdit's frame margin as well as the Browse button.
+    (width - browse_width - gap - 8.0).max(0.0)
+}
+
 fn settings_section(
     ui: &mut Ui,
     section: SettingsSection,
+    compact: bool,
     add_contents: impl FnOnce(&mut Ui, &mut SettingsRows),
 ) {
+    if compact {
+        if section != SettingsSection::Paths {
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+        }
+        ui.label(
+            RichText::new(section_title(section))
+                .strong()
+                .color(widget_style::heading_color(ui.visuals())),
+        );
+        ui.add_space(2.0);
+        ui.push_id(section, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let width = ui.available_width();
+            let browse_width = ui
+                .painter()
+                .layout_no_wrap(
+                    "Browse".into(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x;
+            let browse_width = (browse_width + 2.0 * ui.spacing().button_padding.x)
+                .max(ui.spacing().interact_size.x);
+            ui.spacing_mut().text_edit_width =
+                mods_path_width(width, browse_width, ui.spacing().item_spacing.x);
+            let mut rows = SettingsRows::new(ui, width);
+            rows.grid = false;
+            add_contents(ui, &mut rows);
+        });
+        return;
+    }
     egui::Frame::new()
         .fill(widget_style::blend(
             ui.visuals().panel_fill,
@@ -1072,6 +1177,12 @@ mod settings_scope_tests {
     }
 
     #[test]
+    fn mods_path_fields_reserve_space_for_browse() {
+        assert_eq!(mods_path_width(520.0, 60.0, 8.0), 444.0);
+        assert_eq!(mods_path_width(40.0, 60.0, 8.0), 0.0);
+    }
+
+    #[test]
     fn contextual_sections_match_the_active_page() {
         assert_eq!(
             contextual_sections(MainTab::History),
@@ -1085,7 +1196,6 @@ mod settings_scope_tests {
             contextual_sections(MainTab::Mods),
             &[
                 SettingsSection::Paths,
-                SettingsSection::Files,
                 SettingsSection::Cache,
                 SettingsSection::Account
             ]
