@@ -6,7 +6,7 @@ pub(in crate::state::installation_history) struct Snapshot {
     pub(super) rows: Vec<Row>,
     pub(super) lua: Vec<Row>,
     pub(super) members: Vec<Member>,
-    // Missing on old baselines: never interpret an unknown catalog as empty.
+    // Global history does not capture a profile's group catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) group_catalog: Option<Vec<SharedGroup>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

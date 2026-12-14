@@ -335,10 +335,6 @@ fn group_toggle_coalesces_only_its_own_selection_changes() {
         let encoded = serde_json::to_value(action).unwrap();
         let restored: RevertAction = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(&restored, action.as_ref());
-        let mut legacy = encoded;
-        legacy.as_object_mut().unwrap().remove("affected_mods");
-        let legacy: RevertAction = serde_json::from_value(legacy).unwrap();
-        assert!(legacy.affected_mods.is_none());
         assert_eq!(changed_selection_keys(before, after).len(), 2);
     }
     // A simultaneous independent member change must not be hidden.
@@ -753,10 +749,10 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
     assert!(
         matches!(changes.as_slice(), [Change::GroupReport { summary, .. }] if summary == "Updated: Group: Test")
     );
-    // Old baselines lack the catalog: no invented deletion of an unattached group.
-    let mut legacy = detached.clone();
-    legacy.reversal.as_mut().unwrap().group_catalog = None;
-    assert!(diff(&legacy, &deleted, &[], &[]).is_empty());
+    // Without a catalog, an unattached group's deletion cannot be verified.
+    let mut incomplete = detached.clone();
+    incomplete.reversal.as_mut().unwrap().group_catalog = None;
+    assert!(diff(&incomplete, &deleted, &[], &[]).is_empty());
     // An independently added standalone copy must not be hidden by the group.
     let mut simultaneous = attached.clone();
     simultaneous

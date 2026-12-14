@@ -69,7 +69,7 @@ pub(crate) struct RevertAction {
     pub(crate) summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reverted_at: Option<u64>,
-    // None for old records and non-group changes; Some for a recorded group toggle.
+    // Present for a recorded group toggle or other grouped change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) affected_mods: Option<Vec<String>>,
     // Group member identities for Last changed, even when a selection delta

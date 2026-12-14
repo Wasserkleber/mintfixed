@@ -77,27 +77,6 @@ fn lua_content_change_and_global_toggle_are_detected() {
     );
 }
 
-#[test]
-fn obsolete_development_schemas_are_discarded_without_migration() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(FILE_NAME);
-    for schema in 2..=4 {
-        fs::write(
-            &path,
-            serde_json::to_vec(&serde_json::json!({
-                "schema": schema,
-                "entries": [{"changes": ["ProfileSwitched"]}]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        assert!(load(dir.path()).unwrap().is_empty());
-        save(dir.path(), &["a"]);
-        assert!(load(dir.path()).unwrap().is_empty());
-        assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 1);
-    }
-}
-
 fn selection(names: &[&str]) -> Vec<SelectedMod> {
     names
         .iter()
@@ -206,39 +185,6 @@ fn retention_is_bounded() {
 }
 
 #[test]
-fn obsolete_snapshot_arrays_are_discarded() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join(FILE_NAME),
-        br#"[{"mods":["a","b"]},{"mods":["a","c"]}]"#,
-    )
-    .unwrap();
-    assert!(load(dir.path()).unwrap().is_empty());
-    save(dir.path(), &["a", "c"]);
-    assert!(load(dir.path()).unwrap().is_empty());
-    assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 1);
-}
-
-#[test]
-fn unscoped_development_entries_are_removed_but_scoped_history_survives() {
-    let dir = tempfile::tempdir().unwrap();
-    save(dir.path(), &["a"]);
-    save(dir.path(), &["b"]);
-    let path = dir.path().join(FILE_NAME);
-    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    raw["entries"]
-        .as_array_mut()
-        .unwrap()
-        .insert(0, serde_json::json!({"changes": ["ProfileSwitched"]}));
-    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
-    assert_eq!(load(dir.path()).unwrap().len(), 1);
-    save(dir.path(), &["c"]);
-    let entries = load(dir.path()).unwrap();
-    assert_eq!(entries.len(), 2);
-    assert!(entries.iter().all(|entry| entry.profile_id.is_some()));
-}
-
-#[test]
 fn unverified_installations_never_record_unscoped_events() {
     let dir = tempfile::tempdir().unwrap();
     save(dir.path(), &["a"]);
@@ -246,6 +192,34 @@ fn unverified_installations_never_record_unscoped_events() {
     record_with_context(dir.path(), Some(("test", selection(&["c"]))), None).unwrap();
     save(dir.path(), &["d"]);
     assert!(load(dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn unsupported_history_schema_is_rejected_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let mut history = History::default();
+    history.schema += 1;
+    let bytes = serde_json::to_vec(&history).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    assert!(load(dir.path()).is_err());
+    assert!(record(dir.path(), Some(("test", vec![]))).is_err());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn history_entry_without_profile_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    save(dir.path(), &["a"]);
+    save(dir.path(), &["b"]);
+    let path = dir.path().join(FILE_NAME);
+    let mut history = read_history(dir.path()).unwrap();
+    history.entries[0].profile_id = None;
+    let bytes = serde_json::to_vec(&history).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    assert!(load(dir.path()).is_err());
+    assert!(record(dir.path(), Some(("test", vec![]))).is_err());
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 #[test]

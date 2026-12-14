@@ -41,7 +41,7 @@ pub(super) fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
     let mut recent = RecentChanges::default();
     for (index, entry) in entries.iter().enumerate() {
         // Row-specific attribution takes precedence over source-wide fallbacks.
-        // Old records and genuinely unattributed changes still use source keys.
+        // Genuinely unattributed changes still use source keys.
         let mut tagged_keys = HashSet::new();
         let mut precise_keys = HashSet::new();
         for marker in &entry.changed_keys {
@@ -69,24 +69,7 @@ pub(super) fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
             }
         }
         for change in &entry.changes {
-            let mut remember = |label: &str| {
-                if entry.changed_keys.is_empty() && modio_identity(label).is_some() {
-                    let key = config_key(label);
-                    recent.remember_source(&key, index, !precise_keys.contains(&key));
-                }
-            };
             match change {
-                Change::Added(name)
-                | Change::Removed(name)
-                | Change::Enabled(name)
-                | Change::Disabled(name)
-                | Change::AddedToList(name)
-                | Change::RemovedFromList(name)
-                | Change::Reordered { name, .. } => remember(name),
-                Change::Updated { before, after } => {
-                    remember(before);
-                    remember(after);
-                }
                 Change::GroupReport { affected_keys, .. } => {
                     for key in affected_keys {
                         recent.remember_source(key, index, !tagged_keys.contains(key));

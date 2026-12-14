@@ -13,25 +13,17 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
     if bytes.len() > MAX_BYTES {
         return Err("Installation history exceeds its storage limit".into());
     }
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    // Pre-profile history was development-only and has no reliable ownership.
-    // Discard it rather than reconstructing misleading events. Unknown schemas
-    // and malformed current history still fail closed.
-    if value.is_array() || matches!(value["schema"].as_u64(), Some(2..=4)) {
-        return Ok(History::default());
-    }
-    if value["schema"].as_u64() != Some(u64::from(SCHEMA)) {
+    let history: History = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if history.schema != SCHEMA {
         return Err("Unsupported installation history schema".into());
     }
-    let entries = value["entries"]
-        .as_array_mut()
-        .ok_or("Invalid installation history entries")?;
-    // Earlier schema 5 development builds could still write unscoped entries.
-    // Remove only those records, preserving profile and global history.
-    entries
-        .retain(|entry| entry["global"].as_bool() == Some(true) || entry["profile_id"].is_string());
-    let history = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if history
+        .entries
+        .iter()
+        .any(|entry| !entry.global && entry.profile_id.is_none())
+    {
+        return Err("Installation history contains an entry without a profile".into());
+    }
     Ok(history)
 }
 

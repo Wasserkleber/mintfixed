@@ -131,7 +131,7 @@ fn exact_restore_checks_duplicate_file_only_once() {
 }
 
 #[test]
-fn missing_group_definition_in_legacy_snapshot_fails_without_editing() {
+fn missing_group_definition_fails_without_editing() {
     let mut data = fixture();
     data.groups.get_mut("default").unwrap().mods = vec![config("member", FLOAT, true)];
     data.get_active_profile_mut().mods = vec![ModOrGroup::Group {
