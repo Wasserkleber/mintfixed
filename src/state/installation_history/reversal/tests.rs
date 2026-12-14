@@ -1119,6 +1119,12 @@ fn group_version_revert_pins_slug_in_original_group() {
 #[test]
 fn restoration_preview_distinguishes_membership_edits_and_reordering() {
     let (mut data, _) = fixture();
+    // Preview now simulates the validated restore. Use remote sources so
+    // this configuration-only test does not require actual local PAKs.
+    data.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(mod_config("a", "https://example.com/a.pak", true)),
+        ModOrGroup::Individual(mod_config("b", "https://example.com/b.pak", true)),
+    ];
     let snapshot = Snapshot::capture_data(&data).unwrap();
     let profile = data.profiles.get_mut("default").unwrap();
     profile.mods.remove(0);
@@ -1129,8 +1135,17 @@ fn restoration_preview_distinguishes_membership_edits_and_reordering() {
         .mods
         .push(ModOrGroup::Individual(mod_config("c", "c.pak", true)));
     let preview = snapshot.preview(&data).unwrap();
-    assert_eq!(preview.added, ["a.pak"]);
-    assert_eq!(preview.removed, ["c.pak"]);
-    assert_eq!(preview.changed, ["b.pak"]);
-    assert!(!preview.reordered);
+    let changes: Vec<_> = preview
+        .changes
+        .iter()
+        .map(|change| (change.kind, change.detail.as_str()))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("Removed", "c.pak"),
+            ("Added", "https://example.com/a.pak"),
+            ("Enabled", "https://example.com/b.pak"),
+        ]
+    );
 }

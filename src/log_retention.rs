@@ -135,7 +135,10 @@ mod tests {
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
         prune_before(&path, cutoff()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), recent);
-        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

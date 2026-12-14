@@ -62,7 +62,12 @@ fn mod_changes(out: &mut Preview, group: Option<&str>, old: &ModConfig, new: &Mo
         );
     }
     if old.description != new.description {
-        push(out, group, "Updated", format!("{label} (description changed)"));
+        push(
+            out,
+            group,
+            "Updated",
+            format!("{label} (description changed)"),
+        );
     }
 }
 
@@ -201,13 +206,18 @@ pub(super) fn compare(before: &ModData_v0_1_0, after: &ModData_v0_1_0) -> Previe
     let old = &before.get_active_profile().mods;
     let new = &after.get_active_profile().mods;
     for row in old {
-        if !new.iter().any(|other| row_identity(other) == row_identity(row)) {
+        if !new
+            .iter()
+            .any(|other| row_identity(other) == row_identity(row))
+        {
             push(&mut result, None, "Removed", row_label(row));
         }
     }
     let mut compared = BTreeSet::new();
     for row in new {
-        let previous = old.iter().find(|other| row_identity(other) == row_identity(row));
+        let previous = old
+            .iter()
+            .find(|other| row_identity(other) == row_identity(row));
         if let Some(previous) = previous {
             match (previous, row) {
                 (ModOrGroup::Individual(a), ModOrGroup::Individual(b)) => {

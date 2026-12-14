@@ -529,7 +529,13 @@ fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
 #[test]
 fn restore_records_empty_group_attachment_even_without_mod_keys() {
     let (_dir, mut state) = fixture();
-    state.mod_data.groups.get_mut("default").unwrap().mods.clear();
+    state
+        .mod_data
+        .groups
+        .get_mut("default")
+        .unwrap()
+        .mods
+        .clear();
     crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
     install_record(&state, vec![]);
     state.mod_data.get_active_profile_mut().mods.clear();

@@ -530,8 +530,7 @@ pub(crate) fn restore_snapshot(
         .snapshot
         .clone()
         .ok_or("This entry has no restorable configuration")?;
-    let before = reversal::Snapshot::capture(state)
-        .ok_or("Current profile cannot be captured")?;
+    let before = reversal::Snapshot::capture(state).ok_or("Current profile cannot be captured")?;
     let backup = before
         .complete_configuration_backup()
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;

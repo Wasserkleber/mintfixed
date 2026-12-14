@@ -196,7 +196,10 @@ fn preview_reports_shared_versions_priorities_and_profile_overrides() {
     let member = &mut data.groups.get_mut("default").unwrap().mods[0];
     member.spec = ModSpecification::new(OLD.into());
     member.priority = 5;
-    if let ModOrGroup::Group { member_overrides, .. } = &mut data.get_active_profile_mut().mods[0] {
+    if let ModOrGroup::Group {
+        member_overrides, ..
+    } = &mut data.get_active_profile_mut().mods[0]
+    {
         *member_overrides = Default::default();
     }
     let changes = target.preview(&data).unwrap().changes;
@@ -216,9 +219,11 @@ fn preview_reports_shared_versions_priorities_and_profile_overrides() {
             .iter()
             .any(|change| change.detail.contains("priority: 5 to 0"))
     );
-    assert!(changes.iter().any(|change| {
-        change.kind == "Disabled" && change.detail.contains("profile override")
-    }));
+    assert!(
+        changes.iter().any(|change| {
+            change.kind == "Disabled" && change.detail.contains("profile override")
+        })
+    );
     assert_eq!(data.groups["default"].mods[0].spec.url, OLD);
     target.restore_configuration(&mut data).unwrap();
     assert!(target.preview(&data).unwrap().changes.is_empty());

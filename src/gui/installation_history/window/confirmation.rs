@@ -22,7 +22,8 @@ fn apply_snapshot_choice(
 fn preview_change_row(ui: &mut egui::Ui, kind: &str, detail: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(change_color(ui, kind), format!("{kind}:"));
-        ui.label(compact_history_detail(detail)).on_hover_text(detail);
+        ui.label(compact_history_detail(detail))
+            .on_hover_text(detail);
     });
 }
 
