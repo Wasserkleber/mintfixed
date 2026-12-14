@@ -370,7 +370,7 @@ impl App {
         }
     }
 
-    fn bitfix_enable_control(&mut self, ui: &mut Ui) {
+    pub(in crate::gui) fn bitfix_enable_control(&mut self, ui: &mut Ui) {
         let busy = self.bitfix_busy();
         let config = &mut self.state.config;
         let previous = config.bitfix_enabled;
@@ -501,16 +501,7 @@ impl App {
                     ).on_hover_text("Remove installed mods and deactivate Bitfix; keep all saved profiles and scripts").clicked();
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
-                    let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))
-                        .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                        .tint(ui.visuals().text_color());
-                    if ui
-                        .add(egui::Button::image(settings_icon))
-                        .on_hover_text("Open settings")
-                        .clicked()
-                    {
-                        self.settings_window = Some(WindowSettings::new(&self.state));
-                    }
+                    self.page_settings_button(ui);
                     self.frame_toolbar_status(ui, false);
                 });
             });

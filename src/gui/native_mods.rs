@@ -929,7 +929,7 @@ impl App {
     }
 
     /// Global switch; profile entries and per-file trust survive disabling.
-    fn native_mods_enable_control(&mut self, ui: &mut Ui) {
+    pub(in crate::gui) fn native_mods_enable_control(&mut self, ui: &mut Ui) {
         let mut enabled = self.state.config.native_mods_enabled;
         let busy = self.install_operation_busy() || self.diagnostics_busy();
         let changed = ui.add_enabled_ui(!busy, |ui| {
@@ -1619,16 +1619,7 @@ impl App {
                         .clicked();
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
-                    let settings_icon = egui::Image::new(egui::include_image!("../../assets/icons/settings.svg"))
-                        .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                        .tint(ui.visuals().text_color());
-                    if ui
-                        .add(egui::Button::image(settings_icon))
-                        .on_hover_text("Open settings")
-                        .clicked()
-                    {
-                        self.settings_window = Some(WindowSettings::new(&self.state));
-                    }
+                    self.page_settings_button(ui);
                     self.frame_toolbar_status(ui, false);
                 });
             });

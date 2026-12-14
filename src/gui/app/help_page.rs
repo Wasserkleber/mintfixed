@@ -1,5 +1,5 @@
 //! Help tab: native navigation, compact resource rows and explicit actions.
-use crate::gui::{App, LastAction, WindowSettings, mint_text_button, mod_list_style, widget_style};
+use crate::gui::{App, LastAction, mint_text_button, mod_list_style, widget_style};
 use eframe::egui::{self, RichText, Ui};
 
 const GUIDE: &str = "https://mod.io/g/drg/r/mint-installation-usage-guide-mintfixed";
@@ -713,18 +713,7 @@ impl App {
                         Some(LastAction::success("System info copied".into()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let settings = egui::Image::new(egui::include_image!(
-                        "../../../assets/icons/settings.svg"
-                    ))
-                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                    .tint(ui.visuals().text_color());
-                    if ui
-                        .add(egui::Button::image(settings))
-                        .on_hover_text("Open settings")
-                        .clicked()
-                    {
-                        self.settings_window = Some(WindowSettings::new(&self.state));
-                    }
+                    self.page_settings_button(ui);
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
                     let version = mint_lib::built_info::version();

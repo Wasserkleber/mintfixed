@@ -436,6 +436,27 @@ impl App {
         self.diagnostics_busy()
     }
 
+    pub(in crate::gui) fn crash_reporter_enable_control(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let config = &mut self.state.config;
+        let previous = config.bundled_crash_reporter;
+        if ui.add_enabled_ui(!busy, |ui| {
+            ui.add(toggle_switch(&mut config.bundled_crash_reporter))
+                .on_hover_text("Install and autolaunch the bundled reporter on the next Install Mods. Disable to use your own reporter.").changed()
+        }).inner {
+            match config.save() {
+                Ok(()) => self.status_state.last_action = Some(LastAction::success(if config.bundled_crash_reporter {
+    "Crash Reporter enabled - applies on next installation".into()
+} else {
+    "Crash Reporter disabled - applies on next installation".into()
+})),
+                Err(error) => {
+                    config.bundled_crash_reporter = previous;
+                    self.status_state.last_action = Some(LastAction::failure(format!("Could not save Crash Reporter setting: {error}")));
+                }
+            }
+        }
+    }
+
     fn crash_reporter_controls(&mut self, ui: &mut egui::Ui) {
         let busy = self.crash_reporter_busy();
         let height = ui
@@ -443,25 +464,8 @@ impl App {
             .max(ui.spacing().interact_size.y)
             .max(22.0);
         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let config = &mut self.state.config;
-                let previous = config.bundled_crash_reporter;
-                if ui.add_enabled_ui(!busy, |ui| {
-                    ui.add(toggle_switch(&mut config.bundled_crash_reporter))
-                        .on_hover_text("Install and autolaunch the bundled reporter on the next Install Mods. Disable to use your own reporter.").changed()
-                }).inner {
-                    match config.save() {
-                        Ok(()) => self.status_state.last_action = Some(LastAction::success(if config.bundled_crash_reporter {
-    "Crash Reporter enabled - applies on next installation".into()
-} else {
-    "Crash Reporter disabled - applies on next installation".into()
-})),
-                        Err(error) => {
-                            config.bundled_crash_reporter = previous;
-                            self.status_state.last_action = Some(LastAction::failure(format!("Could not save Crash Reporter setting: {error}")));
-                        }
-                    }
-                }
-                let enabled = config.bundled_crash_reporter;
+                self.crash_reporter_enable_control(ui, busy);
+                let enabled = self.state.config.bundled_crash_reporter;
                 let color = if !enabled {
                     ui.visuals().text_color()
                 } else if ui.visuals().dark_mode {
@@ -478,7 +482,7 @@ impl App {
                         .halign(egui::Align::Max));
                 ui.add_space(8.0);
                 ui.separator();
-                self.crash_reporter_static_analysis_control(ui, busy);
+                self.crash_reporter_static_analysis_control(ui, busy, true);
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     // Paint the small crash glyph at the current DPI, as in Bitfix.
@@ -526,7 +530,12 @@ impl App {
         });
     }
 
-    fn crash_reporter_static_analysis_control(&mut self, ui: &mut egui::Ui, busy: bool) {
+    pub(in crate::gui) fn crash_reporter_static_analysis_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        show_label: bool,
+    ) {
         let setting = if self.crash_history.scan_failed {
             None
         } else {
@@ -570,7 +579,9 @@ impl App {
         } else {
             egui::Color32::from_rgb(36, 100, 66)
         };
-        ui.colored_label(static_analysis_label_color, "Static Blueprint analysis:");
+        if show_label {
+            ui.colored_label(static_analysis_label_color, "Static Blueprint analysis:");
+        }
     }
 
     pub(in crate::gui) fn frame_crash_reporter_page(&mut self, ctx: &egui::Context) {
@@ -670,18 +681,7 @@ impl App {
                     ).on_hover_text("Uninstall the active mod integration and remove its game hook; keep saved profiles and crash reports.").clicked();
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
-                    let settings_icon = egui::Image::new(egui::include_image!(
-                        "../../../../assets/icons/settings.svg"
-                    ))
-                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
-                    .tint(ui.visuals().text_color());
-                    if ui
-                        .add(egui::Button::image(settings_icon))
-                        .on_hover_text("Open settings")
-                        .clicked()
-                    {
-                        self.settings_window = Some(crate::gui::WindowSettings::new(&self.state));
-                    }
+                    self.page_settings_button(ui);
                     self.frame_toolbar_status(ui, false);
                 });
             });

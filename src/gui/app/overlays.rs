@@ -46,7 +46,6 @@ impl App {
             self.edit_history
                 .reset(&self.state.mod_data, self.state.mod_data.revision());
         }
-        self.show_settings(ctx);
         // Pause local import jobs and previews until the path migration is done.
         if self.consolidation.is_none() {
             folder_import::tick(self, ctx);

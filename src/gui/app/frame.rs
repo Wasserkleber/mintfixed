@@ -20,6 +20,9 @@ impl eframe::App for App {
         self.sync_profile_status(ctx);
         self.route_logs_diagnostics(ctx);
         self.frame_navigation(ctx);
+        if self.main_tab != MainTab::Settings {
+            self.settings_page = None;
+        }
         if self.main_tab != MainTab::History {
             self.installation_history.close_page();
         }
@@ -30,6 +33,7 @@ impl eframe::App for App {
         self.frame_status_details(ctx);
         match self.main_tab {
             MainTab::Mods => self.frame_main_panel(ctx),
+            MainTab::Settings => self.frame_settings_page(ctx),
             MainTab::History => self.frame_history_page(ctx),
             MainTab::Diagnostics => self.frame_diagnostics_page(ctx),
             MainTab::Bitfix => self.frame_bitfix_page(ctx),
@@ -37,6 +41,7 @@ impl eframe::App for App {
             MainTab::NativeMods => self.frame_native_mods_page(ctx),
             MainTab::Help => self.frame_help_page(ctx),
         }
+        self.show_settings(ctx);
         if !self.pak_fix_downloading() && self.consolidation.is_none() {
             self.show_group_mod_removal_confirmation(ctx);
         }

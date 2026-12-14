@@ -294,6 +294,7 @@ pub struct App {
     request_counter: RequestCounter,
     window_provider_parameters: Option<WindowProviderParameters>,
     settings_window: Option<WindowSettings>,
+    settings_page: Option<WindowSettings>,
     folder_import: folder_import::FolderImport,
     consolidation: Option<settings::consolidation::Consolidation>,
     modio_texture_handle: Option<egui::TextureHandle>,
@@ -478,6 +479,7 @@ impl App {
             last_ui_frame_start: None,
             window_provider_parameters: None,
             settings_window: None,
+            settings_page: None,
             folder_import: Default::default(),
             consolidation,
             modio_texture_handle: None,
@@ -692,6 +694,7 @@ impl WindowProviderParameters {
 }
 
 struct WindowSettings {
+    scope: MainTab,
     drg_pak_path: String,
     drg_pak_path_err: Option<String>,
     local_mod_folder: String,
@@ -699,7 +702,7 @@ struct WindowSettings {
 }
 
 impl WindowSettings {
-    fn new(state: &State) -> Self {
+    fn new(state: &State, scope: MainTab) -> Self {
         let path = state
             .config
             .drg_pak_path
@@ -707,6 +710,7 @@ impl WindowSettings {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         Self {
+            scope,
             drg_pak_path: path,
             drg_pak_path_err: None,
             local_mod_folder: state

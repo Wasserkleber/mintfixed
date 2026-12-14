@@ -29,6 +29,7 @@ fn tab_content_rects(rect: egui::Rect, text_size: egui::Vec2) -> (egui::Rect, eg
 pub(in crate::gui) enum MainTab {
     #[default]
     Mods,
+    Settings,
     History,
     Diagnostics,
     Bitfix,
@@ -203,7 +204,7 @@ fn navigation_header(
     enabled: bool,
     unread_crash: bool,
     updates: Option<&crate::gui::UpdateUiState>,
-) -> [egui::Rect; 7] {
+) -> [egui::Rect; 8] {
     let style = ctx.style();
     let tab_height = style.spacing.interact_size.y.max(MIN_TAB_HEIGHT);
     let header_height = tab_height + f32::from(HEADER_MARGIN_TOP);
@@ -246,6 +247,14 @@ fn navigation_header(
                         "Mods",
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_mods.svg"
+                        )),
+                    );
+                    let settings = draw_tab(
+                        ui,
+                        MainTab::Settings,
+                        "Settings",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/settings.svg"
                         )),
                     );
                     let history = draw_tab(
@@ -296,6 +305,7 @@ fn navigation_header(
                     );
                     [
                         mods,
+                        settings,
                         history,
                         diagnostics,
                         bitfix,
@@ -306,12 +316,12 @@ fn navigation_header(
                 })
                 .inner;
             if let Some(updates) = updates {
-                crate::gui::dialogs::update::indicator(ui, updates, rects[6].right(), bounds);
+                crate::gui::dialogs::update::indicator(ui, updates, rects[7].right(), bounds);
             }
             if unread_crash {
                 // The existing right padding reserves room for a dot. Neither a
                 // new crash nor acknowledgement changes tab widths or positions.
-                let rect = rects[4];
+                let rect = rects[5];
                 ui.painter().circle_filled(
                     egui::pos2(rect.right() - 5.0, rect.center().y),
                     2.5,
@@ -320,12 +330,13 @@ fn navigation_header(
             }
             let selected_index = match previous {
                 MainTab::Mods => 0,
-                MainTab::History => 1,
-                MainTab::Diagnostics => 2,
-                MainTab::Bitfix => 3,
-                MainTab::CrashReporter => 4,
-                MainTab::NativeMods => 5,
-                MainTab::Help => 6,
+                MainTab::Settings => 1,
+                MainTab::History => 2,
+                MainTab::Diagnostics => 3,
+                MainTab::Bitfix => 4,
+                MainTab::CrashReporter => 5,
+                MainTab::NativeMods => 6,
+                MainTab::Help => 7,
             };
             let selected = rects[selected_index];
             let divider = egui::Stroke::new(
@@ -402,13 +413,13 @@ mod tests {
         active: &mut MainTab,
         enabled: bool,
         events: Vec<egui::Event>,
-    ) -> [egui::Rect; 7] {
+    ) -> [egui::Rect; 8] {
         let mut rects = None;
         let _ = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(900.0, 500.0), // DEFAULT_WINDOW_SIZE: seven tabs
+                    egui::vec2(900.0, 500.0), // DEFAULT_WINDOW_SIZE
                 )),
                 events,
                 ..Default::default()
@@ -501,8 +512,8 @@ mod tests {
         let mut active = MainTab::Mods;
         let rects = draw(&ctx, &mut active, true, vec![]);
         assert!(rects.iter().all(|rect| rect.height() >= MIN_TAB_HEIGHT));
-        assert!(rects[0].width() < rects[2].width());
-        assert!(rects[3].width() < rects[4].width());
+        assert!(rects[0].width() < rects[3].width());
+        assert!(rects[4].width() < rects[5].width());
         for pair in rects.windows(2) {
             let gap = pair[1].left() - pair[0].right();
             assert!((gap - TAB_GAP).abs() <= 0.5);
@@ -513,6 +524,7 @@ mod tests {
     fn navigation_toolbar_is_visible_only_on_mods() {
         assert!(MainTab::Mods.shows_mods_toolbar());
         for tab in [
+            MainTab::Settings,
             MainTab::History,
             MainTab::Diagnostics,
             MainTab::Bitfix,
@@ -531,6 +543,7 @@ mod tests {
         assert_eq!(active, MainTab::Mods);
         let [
             mods,
+            settings,
             history,
             diagnostics,
             bitfix,
@@ -538,6 +551,9 @@ mod tests {
             native_mods,
             help,
         ] = draw(&ctx, &mut active, true, vec![]);
+        assert!((settings.left() - mods.right() - TAB_GAP).abs() <= 0.5);
+        click(&ctx, &mut active, true, settings.center());
+        assert_eq!(active, MainTab::Settings);
         click(&ctx, &mut active, true, history.center());
         assert_eq!(active, MainTab::History);
         click(&ctx, &mut active, true, diagnostics.center());
@@ -562,6 +578,7 @@ mod tests {
         let mut active = MainTab::Mods;
         let [
             _,
+            settings,
             history,
             diagnostics,
             bitfix,
@@ -569,6 +586,8 @@ mod tests {
             native_mods,
             help,
         ] = draw(&ctx, &mut active, false, vec![]);
+        click(&ctx, &mut active, false, settings.center());
+        assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, history.center());
         assert_eq!(active, MainTab::Mods);
         click(&ctx, &mut active, false, diagnostics.center());
@@ -592,6 +611,7 @@ mod tests {
             let before = draw(&ctx, &mut active, true, vec![]);
             assert!(before.iter().all(|rect| rect.height() >= MIN_TAB_HEIGHT));
             for tab in [
+                MainTab::Settings,
                 MainTab::History,
                 MainTab::Diagnostics,
                 MainTab::Bitfix,
