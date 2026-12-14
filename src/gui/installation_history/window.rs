@@ -366,16 +366,12 @@ impl HistoryWindow {
             self.refresh(&state.dirs.data_dir);
             ctx.request_repaint();
         }
-        if let Some((index, entry)) = self.protection_request.take() {
-            if !busy {
-                match installation_history::set_snapshot_protected(
-                    &state.dirs.data_dir,
-                    index,
-                    &entry,
-                ) {
-                    Ok(()) => self.refresh(&state.dirs.data_dir),
-                    Err(error) => self.feedback = Some(error),
-                }
+        if let Some((index, entry)) = self.protection_request.take()
+            && !busy
+        {
+            match installation_history::set_snapshot_protected(&state.dirs.data_dir, index, &entry) {
+                Ok(()) => self.refresh(&state.dirs.data_dir),
+                Err(error) => self.feedback = Some(error),
             }
         }
         self.confirm_pending(&ctx, state, busy);

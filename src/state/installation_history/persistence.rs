@@ -814,13 +814,15 @@ mod retention_tests {
 
     #[test]
     fn protected_records_survive_count_and_age_limits() {
-        let mut history = History::default();
-        history.entries = vec![
-            entry(1, true, "one"),
-            entry(2, false, "one"),
-            entry(3, false, "two"),
-            entry(4, false, "one"),
-        ];
+        let mut history = History {
+            entries: vec![
+                entry(1, true, "one"),
+                entry(2, false, "one"),
+                entry(3, false, "two"),
+                entry(4, false, "one"),
+            ],
+            ..Default::default()
+        };
         let policy = HistoryRetention {
             records_per_scope: 1,
             days: 1,
@@ -839,13 +841,15 @@ mod retention_tests {
 
     #[test]
     fn count_limit_applies_independently_per_scope() {
-        let mut history = History::default();
-        history.entries = vec![
-            entry(1, false, "one"),
-            entry(2, false, "two"),
-            entry(3, false, "one"),
-            entry(4, false, "two"),
-        ];
+        let mut history = History {
+            entries: vec![
+                entry(1, false, "one"),
+                entry(2, false, "two"),
+                entry(3, false, "one"),
+                entry(4, false, "two"),
+            ],
+            ..Default::default()
+        };
         let policy = HistoryRetention {
             records_per_scope: 1,
             ..Default::default()
@@ -863,10 +867,12 @@ mod retention_tests {
 
     #[test]
     fn protected_snapshot_is_not_deleted_to_satisfy_byte_limit() {
-        let mut history = History::default();
         let mut protected = entry(1, true, "one");
         protected.snapshot_note = Some("a".repeat(4 * 1024 * 1024));
-        history.entries = vec![protected, entry(2, false, "one")];
+        let mut history = History {
+            entries: vec![protected, entry(2, false, "one")],
+            ..Default::default()
+        };
         let policy = HistoryRetention {
             history_mib: 4,
             ..Default::default()
@@ -901,10 +907,12 @@ mod restore_transaction_tests {
     #[test]
     fn precommit_record_survives_restart_without_claiming_success() {
         let dir = tempfile::tempdir().unwrap();
-        let mut history = History::default();
         let mut backup = entry(Some("Backup before restore"), vec![]);
         backup.protected = true;
-        history.entries = vec![backup, entry(Some("Restored configuration"), vec![])];
+        let mut history = History {
+            entries: vec![backup, entry(Some("Restored configuration"), vec![])],
+            ..Default::default()
+        };
         let (before, after) =
             prepare_restore_records(&mut history, HistoryRetention::default()).unwrap();
         write_history_bytes(dir.path(), &before).unwrap();
