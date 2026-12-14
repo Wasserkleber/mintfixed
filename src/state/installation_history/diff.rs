@@ -138,10 +138,10 @@ pub(super) fn sourced_differences(
         .map(|(i, (key, _))| (key, i + 1))
         .collect();
     let mut changes = Vec::new();
-    if let Some((a, b)) = contexts {
-        if a.bitfix_enabled != b.bitfix_enabled {
-            changes.push((Change::BitfixChanged(b.bitfix_enabled), None));
-        }
+    if let Some((a, b)) = contexts
+        && a.bitfix_enabled != b.bitfix_enabled
+    {
+        changes.push((Change::BitfixChanged(b.bitfix_enabled), None));
     }
     for (key, m) in &old {
         if !new_map.contains_key(key) {
