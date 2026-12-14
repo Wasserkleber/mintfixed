@@ -140,7 +140,7 @@ impl Snapshot {
     }
 
     /// Keep attached group definitions as well as their fingerprints.
-    /// A profile restore must never edit other profiles' groups.
+    /// Shared definitions are restored globally, while attachments stay profile-specific.
     pub(in crate::state::installation_history) fn configuration_backup(&self) -> Option<Self> {
         if self.rows.iter().any(|row| row.value.is_none()) {
             return None;
@@ -175,7 +175,7 @@ impl Snapshot {
         }
         let mut seen = std::collections::HashSet::new();
         let mut values = Vec::new();
-        let mut copies = std::collections::BTreeMap::new();
+        let mut updates = std::collections::BTreeMap::new();
         let mut restored_names = std::collections::BTreeMap::<String, String>::new();
         for row in &self.rows {
             if !seen.insert(&row.id) {
@@ -210,7 +210,7 @@ impl Snapshot {
                         .definition
                         .clone()
                         .ok_or("Original shared group changed and no definition was recorded")?;
-                    let group: crate::state::ModGroup =
+                    let mut group: crate::state::ModGroup =
                         serde_json::from_value(definition).map_err(|error| error.to_string())?;
                     if group.id != *id || group_mods_digest(&group)? != expected.mods_digest {
                         return Err(
@@ -222,11 +222,29 @@ impl Snapshot {
                             return Err("Historical group contains an unsafe source".into());
                         }
                     }
-                    let (name, group) = independent_group(&expected.name, group, |name| {
-                        data.groups.contains_key(name) || copies.contains_key(name)
-                    });
+                    let name = if let Some((name, current)) = current {
+                        // Preserve the live group's name, identity and presentation.
+                        // A member may have gained an override identity since the
+                        // snapshot; keep that identity for other profiles.
+                        for member in &mut group.mods {
+                            if let Some(live) = current.mods.iter().find(|mc| mc.id == member.id)
+                                && member.member_id.is_none()
+                            {
+                                member.member_id.clone_from(&live.member_id);
+                            }
+                        }
+                        group.description.clone_from(&current.description);
+                        group.tint_color.clone_from(&current.tint_color);
+                        name.clone()
+                    } else {
+                        // A deleted group is recreated with its historical identity.
+                        // Never overwrite an unrelated group that reused its name.
+                        available_group_name(&expected.name, |name| {
+                            data.groups.contains_key(name) || updates.contains_key(name)
+                        })
+                    };
                     restored_names.insert(id.clone(), name.clone());
-                    copies.insert(name.clone(), group);
+                    updates.insert(name.clone(), group);
                     name
                 };
                 if value.get("group_name").and_then(Value::as_str).is_none() {
@@ -242,7 +260,7 @@ impl Snapshot {
             values.push(value);
         }
         let mut restored = data.clone();
-        restored.groups.extend(copies);
+        restored.groups.extend(updates);
         set_rows(&mut restored, &Scope::Profile(self.profile.clone()), values)?;
         // A disabled entry (including a disabled group or member override)
         // does not need its source on disk for configuration restoration.
@@ -339,7 +357,7 @@ impl Snapshot {
                 if current_group.is_none_or(|candidate| {
                     group_mods_digest(candidate).ok() != Some(group.mods_digest)
                 }) {
-                    result.groups_to_copy.push(group.name.clone());
+                    result.groups_to_restore.push(group.name.clone());
                 }
             }
         }
@@ -427,7 +445,7 @@ impl Snapshot {
             .clone();
         let mut matched = std::collections::HashSet::new();
         let mut verified = std::collections::HashSet::new();
-        let mut new_groups = std::collections::BTreeMap::new();
+        let mut updated_groups = std::collections::BTreeMap::<String, crate::state::ModGroup>::new();
         for row in &mut rows {
             match row {
                 ModOrGroup::Individual(mc) if mc.enabled => {
@@ -439,25 +457,18 @@ impl Snapshot {
                     member_overrides,
                     ..
                 } if *enabled => {
-                    let mut group = data
-                        .groups
-                        .get(group_name)
-                        .ok_or("Original shared group no longer exists")?
-                        .clone();
-                    let mut changed = false;
+                    // Multiple attachments can have different member overrides.
+                    // Accumulate their enabled file pins in the same staged group.
+                    let mut group = updated_groups
+                        .remove(group_name)
+                        .or_else(|| data.groups.get(group_name).cloned())
+                        .ok_or("Original shared group no longer exists")?;
                     for mc in &mut group.mods {
                         if member_overrides.enabled(mc) {
-                            changed |=
-                                restore_file(mc, files, &verify, &mut matched, &mut verified)?;
+                            restore_file(mc, files, &verify, &mut matched, &mut verified)?;
                         }
                     }
-                    if changed {
-                        let (name, group) = independent_group(group_name, group, |name| {
-                            data.groups.contains_key(name) || new_groups.contains_key(name)
-                        });
-                        new_groups.insert(name.clone(), group);
-                        *group_name = name;
-                    }
+                    updated_groups.insert(group_name.clone(), group);
                 }
                 _ => {}
             }
@@ -467,13 +478,18 @@ impl Snapshot {
                 "Snapshot contains installed sources not represented by the saved profile".into(),
             );
         }
-        data.groups.extend(new_groups);
-        data.profiles
+        let mut restored = data.clone();
+        restored.groups.extend(updated_groups);
+        restored
+            .profiles
             .get_mut(&active)
             .ok_or("Active profile is missing")?
             .mods = rows;
-        data.validate_profile_references(&active)
-            .map_err(|error| error.to_string())
+        restored
+            .validate_profile_references(&active)
+            .map_err(|error| error.to_string())?;
+        *data = restored;
+        Ok(())
     }
 
     pub(in crate::state::installation_history) fn capture(state: &State) -> Option<Self> {
@@ -563,11 +579,10 @@ impl Snapshot {
     }
 }
 
-pub(super) fn independent_group(
-    original: &str,
-    mut group: crate::state::ModGroup,
-    exists: impl Fn(&str) -> bool,
-) -> (String, crate::state::ModGroup) {
+fn available_group_name(original: &str, exists: impl Fn(&str) -> bool) -> String {
+    if !exists(original) {
+        return original.to_owned();
+    }
     let base = format!("{original} (restored)");
     let mut name = base.clone();
     let mut suffix = 2;
@@ -575,11 +590,7 @@ pub(super) fn independent_group(
         name = format!("{base} {suffix}");
         suffix += 1;
     }
-    group.id = crate::state::new_id();
-    for mc in &mut group.mods {
-        mc.id = crate::state::new_id();
-    }
-    (name, group)
+    name
 }
 
 fn restore_file(

@@ -176,8 +176,9 @@ fn reconstructed_group_preserves_member_override_identity() {
     let restored = &data.groups[group_name].mods[0];
     assert_eq!(restored.member_id, member_id);
     assert!(!member_overrides.enabled(restored));
-    assert_ne!(restored.id, "member");
-    assert!(data.groups["default"].mods.is_empty());
+    assert_eq!(restored.id, "member");
+    assert_eq!(group_name, "default");
+    assert_eq!(data.groups.len(), 1);
 }
 
 #[test]
@@ -217,17 +218,93 @@ fn preview_detects_order_only_changes_without_membership_changes() {
 }
 
 #[test]
-fn independent_group_chooses_unused_name_and_fresh_row_ids() {
+fn deleted_group_name_is_only_changed_on_collision() {
+    assert_eq!(available_group_name("default", |_| false), "default");
+    assert_eq!(
+        available_group_name("default", |name| {
+            matches!(name, "default" | "default (restored)")
+        }),
+        "default (restored) 2"
+    );
+}
+
+#[test]
+fn exact_restore_updates_shared_group_without_copying_or_changing_overrides() {
     let mut data = fixture();
-    let group = data.groups.get_mut("default").unwrap();
-    group.mods.push(config("member", FLOAT, true));
-    let original_id = group.id.clone();
-    let (name, copy) = independent_group("default", group.clone(), |name| {
-        matches!(name, "default (restored)" | "default (restored) 2")
+    let mut member = config("member", FLOAT, true);
+    let mut overrides = crate::state::MemberOverrides::default();
+    overrides.set(&mut member, false);
+    data.groups.get_mut("default").unwrap().mods = vec![member];
+    let group_id = data.groups["default"].id.clone();
+    data.get_active_profile_mut().mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    let mut other = crate::state::ModProfile_v0_1_0::default();
+    other.mods.push(ModOrGroup::Group {
+        id: "other-attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: overrides,
     });
-    assert_eq!(name, "default (restored) 3");
-    assert_ne!(copy.id, original_id);
-    assert_ne!(copy.mods[0].id, group.mods[0].id);
+    data.profiles.insert("other".into(), other);
+    let other_before = serde_json::to_value(&data.profiles["other"]).unwrap();
+    let target = snapshot(&data).with_files(vec![file(OLD)]);
+    target
+        .restore_recorded_files_with(&mut data, |_, _| true)
+        .unwrap();
+    assert_eq!(data.groups.len(), 1);
+    assert_eq!(data.groups["default"].id, group_id);
+    assert_eq!(data.groups["default"].mods[0].id, "member");
+    assert_eq!(data.groups["default"].mods[0].spec.url, OLD);
+    assert_eq!(
+        serde_json::to_value(&data.profiles["other"]).unwrap(),
+        other_before
+    );
+    let ModOrGroup::Group {
+        member_overrides, ..
+    } = &data.profiles["other"].mods[0]
+    else {
+        panic!("expected shared group attachment");
+    };
+    assert!(!member_overrides.enabled(&data.groups["default"].mods[0]));
+}
+
+#[test]
+fn restoring_group_preserves_override_identity_created_after_snapshot() {
+    let mut data = fixture();
+    data.groups.get_mut("default").unwrap().mods = vec![config("member", FLOAT, true)];
+    data.get_active_profile_mut().mods = vec![ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    }];
+    let target = snapshot(&data);
+    let member = &mut data.groups.get_mut("default").unwrap().mods[0];
+    let mut overrides = crate::state::MemberOverrides::default();
+    overrides.set(member, false);
+    member.spec = ModSpecification::new(NEW.into());
+    let mut other = crate::state::ModProfile_v0_1_0::default();
+    other.mods.push(ModOrGroup::Group {
+        id: "other-attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: overrides,
+    });
+    data.profiles.insert("other".into(), other);
+    target.restore_configuration(&mut data).unwrap();
+    assert_eq!(data.groups.len(), 1);
+    assert_eq!(data.groups["default"].mods[0].spec.url, FLOAT);
+    let ModOrGroup::Group {
+        member_overrides, ..
+    } = &data.profiles["other"].mods[0]
+    else {
+        panic!("expected shared group attachment");
+    };
+    assert!(!member_overrides.enabled(&data.groups["default"].mods[0]));
 }
 
 #[test]

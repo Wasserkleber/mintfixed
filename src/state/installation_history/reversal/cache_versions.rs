@@ -190,7 +190,7 @@ mod tests {
         let Change::Reversible(group_action) = &changes[&profile_key("two")][0].0 else {
             panic!("expected group cache revert");
         };
-        assert!(group_action.copies_group());
+        assert!(group_action.edits_shared_group());
         assert!(matches!(
             changes[&profile_key("three")][0].0,
             Change::Updated { .. }

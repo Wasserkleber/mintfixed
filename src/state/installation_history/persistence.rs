@@ -1,5 +1,12 @@
 use super::*;
 
+fn history_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 pub(super) fn read_history(dir: &Path) -> Result<History, String> {
     let file = match File::open(dir.join(FILE_NAME)) {
         Ok(file) => file,
@@ -214,6 +221,9 @@ pub(in crate::state) fn record_with_context_policy(
         Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
             let context = context.as_ref().expect("verified context");
             let id = context.profile.clone().expect("verified profile");
+            let shared_changed = data.is_some_and(|data| {
+                shared_groups::record_observed(&mut history, data, &id, version, history_now())
+            });
             let profile = scoped_baseline(&mods, context, false);
             let global = scoped_baseline(&mods, context, true);
             let previous = history.profiles.get(&id);
@@ -222,7 +232,7 @@ pub(in crate::state) fn record_with_context_policy(
                 && previous_global
                     .is_some_and(|p| p.mods == global.mods && p.context == global.context)
             {
-                return if pruned {
+                return if pruned || shared_changed {
                     save_bounded(dir, &mut history, policy)
                 } else {
                     Ok(())
@@ -243,8 +253,9 @@ pub(in crate::state) fn record_with_context_policy(
         _ => {
             // Disabled or unverified installations break the comparison chain.
             // Never compare selections without a verified profile identity.
+            let shared_changed = history.shared_groups.take().is_some();
             if history.profiles.is_empty() && history.global_baseline.is_none() {
-                return if pruned {
+                return if pruned || shared_changed {
                     save_bounded(dir, &mut history, policy)
                 } else {
                     Ok(())
@@ -508,7 +519,7 @@ pub(crate) fn record_cache_update(
 }
 
 /// Restore a profile configuration, optionally pinning verified historical files.
-/// Shared group version changes create copies rather than modifying other profiles.
+/// Shared group changes also apply to other profiles using those definitions.
 pub(crate) fn restore_snapshot(
     state: &mut crate::state::State,
     index: usize,
@@ -563,20 +574,58 @@ pub(crate) fn restore_snapshot(
     let profile_id = entry.profile_id.clone();
     prune_deleted_profiles(&mut history, &state.mod_data);
     let version = mint_lib::built_info::version().to_owned();
-    let make_entry = |snapshot, note: &str| Entry {
+    let active = profile_id.as_deref().ok_or("Missing profile identity")?;
+    shared_groups::record_observed(&mut history, &state.mod_data, active, &version, now);
+    let previous_observation = history.shared_groups.clone();
+    let before_groups = shared_groups::observe(&state.mod_data);
+    let after_groups = shared_groups::observe(&restored);
+    let mut shared_changes = shared_groups::differences(&before_groups, &after_groups);
+    let make_entry = |snapshot, note: &str, profile_id: Option<String>| Entry {
         unix_seconds: now,
         mintfixed_version: version.clone(),
         changes: Vec::new(),
-        profile_id: profile_id.clone(),
+        profile_id,
         global: false,
         snapshot: Some(snapshot),
         snapshot_note: Some(note.to_owned()),
         changed_keys: Vec::new(),
     };
-    // Retain both new records during this transaction; later retention applies normally.
-    history
-        .entries
-        .push(make_entry(backup, "Backup before restore"));
+    // Back up each affected profile before changing any shared definitions.
+    let mut backups = Vec::new();
+    let mut completions = Vec::new();
+    for (name, profile) in &restored.profiles {
+        let id = profile_key(&profile.id);
+        if id == active {
+            continue;
+        }
+        let Some(change) = shared_changes.remove(&id) else {
+            continue;
+        };
+        let mut before = (**state.mod_data).clone();
+        before.active_profile = name.clone();
+        let other_backup = reversal::Snapshot::capture_data(&before)
+            .and_then(|snapshot| snapshot.complete_configuration_backup())
+            .ok_or("Affected profile cannot be completely backed up; restore cancelled")?;
+        let mut after = restored.clone();
+        after.active_profile = name.clone();
+        let other_restored = reversal::Snapshot::capture_data(&after)
+            .and_then(|snapshot| snapshot.configuration_backup())
+            .ok_or("Affected profile could not be captured")?;
+        backups.push(make_entry(
+            other_backup,
+            "Backup before restore",
+            Some(id.clone()),
+        ));
+        let mut completion = make_entry(other_restored, "Shared groups restored", Some(id));
+        completion.changes = change.changes;
+        completion.changed_keys = change.keys.into_iter().collect();
+        completions.push(completion);
+    }
+    backups.push(make_entry(
+        backup,
+        "Backup before restore",
+        profile_id.clone(),
+    ));
     let mut restored_entry = make_entry(
         restored_snapshot,
         if exact_files {
@@ -584,6 +633,7 @@ pub(crate) fn restore_snapshot(
         } else {
             "Restored configuration"
         },
+        profile_id.clone(),
     );
     if !changed_keys.is_empty() {
         restored_entry.changes.push(recency::configuration_report(
@@ -594,10 +644,20 @@ pub(crate) fn restore_snapshot(
         ));
     }
     changed_keys.extend(row_markers);
+    if let Some(change) = shared_changes.remove(active) {
+        changed_keys.extend(change.keys);
+    }
+    changed_keys.sort();
+    changed_keys.dedup();
     restored_entry.changed_keys = changed_keys;
-    history.entries.push(restored_entry);
+    completions.push(restored_entry);
+    let count = completions.len();
+    history.entries.extend(backups);
+    history.entries.extend(completions);
+    history.shared_groups = Some(after_groups);
     let policy = state.config.installation_history_retention;
-    let (backup_bytes, restored_bytes) = prepare_restore_records(&mut history, policy)?;
+    let (backup_bytes, restored_bytes) =
+        prepare_restore_records(&mut history, policy, count, previous_observation)?;
     write_history_bytes(&dir, &backup_bytes)?;
     let previous = std::mem::replace(&mut **state.mod_data, restored);
     if let Err(error) = state.mod_data.save() {
@@ -624,18 +684,20 @@ pub(crate) fn restore_snapshot(
 fn prepare_restore_records(
     history: &mut History,
     policy: HistoryRetention,
+    count: usize,
+    previous_observation: Option<shared_groups::Observations>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let restored_bytes = bounded_bytes(history, policy, 2)?;
+    let restored_bytes = bounded_bytes(history, policy, count * 2)?;
     let mut backup_history = history.clone();
-    backup_history
-        .entries
-        .pop()
-        .ok_or("Missing restoration record")?;
-    let backup = backup_history
-        .entries
-        .last_mut()
+    let end = backup_history.entries.len();
+    let start = end
+        .checked_sub(count * 2)
         .ok_or("Missing mandatory backup")?;
-    backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
+    backup_history.entries.truncate(end - count);
+    for backup in &mut backup_history.entries[start..] {
+        backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
+    }
+    backup_history.shared_groups = previous_observation;
     let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
     if backup_bytes.len() > policy.byte_limit() {
         return Err("History storage limit reached; cannot create mandatory backup".into());
@@ -706,7 +768,30 @@ pub(crate) fn revert_change(
         .as_secs();
     mark_reverted(&mut history, location, action, now)?;
     let previous = (**state.mod_data).clone();
+    let active = previous
+        .try_get_active_profile()
+        .map(|profile| profile_key(&profile.id))
+        .ok_or("Active profile is missing")?;
+    let version = mint_lib::built_info::version().to_owned();
+    shared_groups::record_observed(&mut history, &previous, &active, &version, now);
     action.apply(state)?;
+    let before_groups = shared_groups::observe(&previous);
+    let after_groups = shared_groups::observe(&state.mod_data);
+    let mut shared_changes = shared_groups::differences(&before_groups, &after_groups);
+    shared_changes.remove(&active);
+    for (profile, change) in shared_changes {
+        history.entries.push(Entry {
+            unix_seconds: now,
+            mintfixed_version: version.clone(),
+            changes: change.changes,
+            profile_id: Some(profile),
+            global: false,
+            snapshot: None,
+            snapshot_note: Some("Shared group change reverted".into()),
+            changed_keys: change.keys.into_iter().collect(),
+        });
+    }
+    history.shared_groups = Some(after_groups);
     // Append a chronological recency event rather than moving the original
     // installation record (which would incorrectly promote unrelated mods).
     let (mut changed_keys, row_markers) =
@@ -893,7 +978,7 @@ mod restore_transaction_tests {
             ..Default::default()
         };
         let (before, after) =
-            prepare_restore_records(&mut history, HistoryRetention::default()).unwrap();
+            prepare_restore_records(&mut history, HistoryRetention::default(), 1, None).unwrap();
         write_history_bytes(dir.path(), &before).unwrap();
         let reopened = read_history(dir.path()).unwrap();
         assert_eq!(reopened.entries.len(), 1);

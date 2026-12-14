@@ -672,3 +672,91 @@ fn precise_recency_distinguishes_shared_group_attachments() {
         None
     );
 }
+
+fn shared_profile(state: &mut State, name: &str) -> String {
+    let mut profile = crate::state::ModProfile_v0_1_0::default();
+    crate::state::attach_group(&mut profile, "default");
+    let id = profile_key(&profile.id);
+    state.mod_data.profiles.insert(name.into(), profile);
+    id
+}
+
+#[test]
+fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
+    let (dir, mut state) = fixture();
+    state.store = cache_store(&dir.path().join("cache-fixture"), 2);
+    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
+    let group_id = state.mod_data.groups["default"].id.clone();
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    let other = shared_profile(&mut state, "other");
+    let unrelated = crate::state::ModProfile_v0_1_0::default();
+    let unrelated_id = profile_key(&unrelated.id);
+    state.mod_data.profiles.insert("unrelated".into(), unrelated);
+    let active = state.mod_data.active_profile.clone();
+    state.mod_data.active_profile = "other".into();
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    state.mod_data.active_profile = active;
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let active_id = profile_key(&state.mod_data.get_active_profile().id);
+    let index = entries
+        .iter()
+        .position(|entry| entry.profile_id.as_deref() == Some(active_id.as_str()))
+        .unwrap();
+    restore_snapshot(&mut state, index, &entries[index], true).unwrap();
+    assert_eq!(state.mod_data.groups.len(), 1);
+    assert_eq!(state.mod_data.groups["default"].id, group_id);
+    assert_eq!(state.mod_data.groups["default"].mods[0].spec.url, OLD);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    // Only the active profile was restored. The other profile's shared
+    // configuration changed, but its last verified installation did not.
+    assert_eq!(history.profiles[&other].mods[0].label, NEW);
+    let other_entries: Vec<_> = history
+        .entries
+        .iter()
+        .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
+        .collect();
+    assert_eq!(other_entries.len(), 3);
+    assert_eq!(
+        other_entries[1].snapshot_note.as_deref(),
+        Some("Backup before restore")
+    );
+    assert_eq!(
+        other_entries[2].snapshot_note.as_deref(),
+        Some("Shared groups restored")
+    );
+    assert!(other_entries[1].has_snapshot());
+    assert!(other_entries[2].has_snapshot());
+    assert!(!other_entries[2].has_recorded_files());
+    assert!(
+        history
+            .entries
+            .iter()
+            .all(|entry| entry.profile_id.as_deref() != Some(unrelated_id.as_str()))
+    );
+}
+
+#[test]
+fn manual_shared_group_change_is_recorded_for_inactive_profiles_once() {
+    let (_dir, mut state) = fixture();
+    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    let other = shared_profile(&mut state, "other");
+    install_record(&state, vec![]);
+    state.mod_data.groups.get_mut("default").unwrap().mods[0].priority = 5;
+    install_record(&state, vec![]);
+    install_record(&state, vec![]);
+    let history = read_history(&state.dirs.data_dir).unwrap();
+    let entries: Vec<_> = history
+        .entries
+        .iter()
+        .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].snapshot_note.as_deref(),
+        Some("Shared groups changed")
+    );
+    assert!(!entries[0].has_snapshot());
+    assert!(!history.profiles.contains_key(&other));
+}

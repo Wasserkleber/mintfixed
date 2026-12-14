@@ -25,7 +25,7 @@ fn configuration_summary(counts: [usize; 4], reordered: bool) -> String {
     let mut parts = Vec::new();
     for (count, label) in counts
         .into_iter()
-        .zip(["added", "removed", "changed", "groups copied"])
+        .zip(["added", "removed", "changed", "groups restored"])
     {
         if count > 0 {
             parts.push(format!("{count} {label}"));
@@ -135,11 +135,11 @@ impl HistoryWindow {
                                         preview.added.len(),
                                         preview.removed.len(),
                                         preview.changed.len(),
-                                        preview.groups_to_copy.len(),
+                                        preview.groups_to_restore.len(),
                                     ],
                                     preview.reordered,
                                 ),
-                                "Changed or deleted shared groups are restored as independent copies when their historical definitions are available.",
+                                "Shared group changes also apply to other profiles using those groups.",
                             );
                             if let Some(count) = preview.recorded_files {
                                 snapshot_summary_row(
@@ -190,7 +190,7 @@ impl HistoryWindow {
                         if !preview.added.is_empty()
                             || !preview.removed.is_empty()
                             || !preview.changed.is_empty()
-                            || !preview.groups_to_copy.is_empty()
+                            || !preview.groups_to_restore.is_empty()
                             || preview.reordered
                         {
                             ui.collapsing("View changes", |ui| {
@@ -199,7 +199,7 @@ impl HistoryWindow {
                                         ("Add", &preview.added),
                                         ("Remove", &preview.removed),
                                         ("Change", &preview.changed),
-                                        ("Copy group", &preview.groups_to_copy),
+                                        ("Restore group", &preview.groups_to_restore),
                                     ] {
                                         for row in rows {
                                             ui.label(format!("{label}: {row}"));
@@ -291,8 +291,8 @@ impl HistoryWindow {
                 ui.set_max_width(380.0);
                 ui.heading("Revert this change?");
                 ui.label(action.summary.replace(" → ", " to "));
-                if action.copies_group() {
-                    ui.colored_label(ui.visuals().warn_fg_color, "This creates an independent copy of the group for the active profile. Other profiles are unchanged.");
+                if action.edits_shared_group() {
+                    ui.colored_label(ui.visuals().warn_fg_color, "This also updates other profiles using the shared group.");
                 }
                 ui.label("Only this configuration change will be reversed. Install mods to apply it to DRG. Previous local file contents are not backed up.");
                 let recover = action.recovery_request().is_some() && ui.add_enabled(

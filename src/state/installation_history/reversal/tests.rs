@@ -1122,7 +1122,7 @@ fn recorded_file_restore_rejects_modified_local_file() {
 }
 
 #[test]
-fn deleted_or_changed_group_restores_as_independent_copy() {
+fn deleted_or_changed_group_restores_original_identity() {
     let (mut data, _) = fixture();
     let spec = "https://mod.io/g/drg/m/example#12";
     data.groups.get_mut("default").unwrap().mods = vec![mod_config("member", spec, true)];
@@ -1143,20 +1143,23 @@ fn deleted_or_changed_group_restores_as_independent_copy() {
     let ModOrGroup::Group { group_name, .. } = &changed.profiles["default"].mods[0] else {
         panic!("expected restored group");
     };
-    assert_ne!(group_name, "default");
+    assert_eq!(group_name, "default");
     assert_eq!(changed.groups[group_name].mods[0].spec.url, spec);
-    assert!(changed.groups["default"].mods.is_empty());
+    assert_eq!(changed.groups[group_name].id, data.groups["default"].id);
+    assert_eq!(changed.groups.len(), 1);
 
     data.groups.remove("default");
     snapshot.restore_configuration(&mut data).unwrap();
     let ModOrGroup::Group { group_name, .. } = &data.profiles["default"].mods[0] else {
         panic!("expected restored group");
     };
+    assert_eq!(group_name, "default");
     assert_eq!(data.groups[group_name].mods[0].spec.url, spec);
+    assert_eq!(data.groups[group_name].id, changed.groups["default"].id);
 }
 
 #[test]
-fn group_version_revert_pins_slug_and_preserves_original_group() {
+fn group_version_revert_pins_slug_in_original_group() {
     let (mut data, _) = fixture();
     let spec = "https://mod.io/g/drg/m/example";
     let pin = "https://mod.io/g/drg/m/example#12/1";
@@ -1180,11 +1183,11 @@ fn group_version_revert_pins_slug_and_preserves_original_group() {
     };
     apply_edit(&mut data, &edit).unwrap();
     let ModOrGroup::Group { group_name, .. } = &data.profiles["default"].mods[0] else {
-        panic!("expected independent group");
+        panic!("expected shared group");
     };
-    assert_ne!(group_name, "default");
+    assert_eq!(group_name, "default");
     assert_eq!(data.groups[group_name].mods[0].spec.url, pin);
-    assert_eq!(data.groups["default"].mods[0].spec.url, spec);
+    assert_eq!(data.groups.len(), 1);
     assert!(apply_edit(&mut data, &edit).is_err());
 }
 

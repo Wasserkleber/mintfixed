@@ -102,8 +102,7 @@ pub(crate) fn recent_changes(dir: &Path, profile: &str) -> Result<RecentChanges,
 }
 
 /// Compare the real profile configuration before and after a successful history
-/// operation. Shared groups can be copied with new row IDs during restoration;
-/// pair their members by attachment, source identity and occurrence instead.
+/// operation. Pair members by attachment, source identity and occurrence.
 #[cfg(test)]
 pub(super) fn configuration_changed_keys(
     before: &crate::state::ModData_v0_1_0,
@@ -218,8 +217,7 @@ pub(super) fn configuration_change_details(
         let next = new_map.get(id);
         if next.map(|(_, row)| *row) != Some(row) || old_ranks.get(id) != new_ranks.get(id) {
             if let Some((next_id, next)) = next {
-                // Shared group copies have fresh member IDs. Rank the new
-                // occurrence, not an unchanged member in another attachment.
+                // Rank the changed occurrence, not another attachment.
                 remember(row.spec, next_id);
                 remember(next.spec, next_id);
             } else {

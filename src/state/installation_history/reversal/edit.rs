@@ -253,7 +253,7 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| matches!(row, ModOrGroup::Group { id, .. } if id == attachment));
-            let (index, row) = matching
+            let (_, row) = matching
                 .next()
                 .ok_or("Original group attachment is missing")?;
             if matching.next().is_some() {
@@ -282,14 +282,7 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
                 return Err("Group member changed again".into());
             }
             mc.spec = crate::providers::ModSpecification::new(before.clone());
-            let (new_name, copy) =
-                independent_group(group_name, copy, |name| data.groups.contains_key(name));
-            data.groups.insert(new_name.clone(), copy);
-            if let ModOrGroup::Group { group_name, .. } =
-                &mut data.profiles.get_mut(&name).unwrap().mods[index]
-            {
-                *group_name = new_name;
-            }
+            data.groups.insert(group_name.clone(), copy);
             return Ok(());
         }
         Edit::Field { target, .. }
@@ -546,7 +539,7 @@ impl RevertAction {
         ))
     }
 
-    pub(crate) fn copies_group(&self) -> bool {
+    pub(crate) fn edits_shared_group(&self) -> bool {
         matches!(&self.edit, Edit::GroupVersion { .. })
     }
 

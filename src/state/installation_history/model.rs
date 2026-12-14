@@ -212,7 +212,7 @@ pub(crate) struct RestorePreview {
     pub(crate) added: Vec<String>,
     pub(crate) removed: Vec<String>,
     pub(crate) changed: Vec<String>,
-    pub(crate) groups_to_copy: Vec<String>,
+    pub(crate) groups_to_restore: Vec<String>,
     pub(crate) reordered: bool,
     pub(crate) recorded_files: Option<usize>,
 }
@@ -324,6 +324,8 @@ pub(super) struct History {
     pub(super) global_baseline: Option<ProfileBaseline>,
     #[serde(default)]
     pub(super) dll_baselines: std::collections::BTreeMap<String, DllBaseline>,
+    #[serde(default)]
+    pub(super) shared_groups: Option<super::shared_groups::Observations>,
 }
 
 impl Default for History {
@@ -334,6 +336,7 @@ impl Default for History {
             profiles: Default::default(),
             global_baseline: None,
             dll_baselines: Default::default(),
+            shared_groups: None,
         }
     }
 }
