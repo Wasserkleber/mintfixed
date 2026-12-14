@@ -257,9 +257,10 @@ impl Entry {
         store: &crate::providers::ModStore,
     ) -> Result<(usize, usize), String> {
         let requests = self.recovery_requests()?;
-        let missing = requests.iter().filter(|(spec, hash)| {
-            store.cached_modio_blob_hash(spec).as_ref() != Some(hash)
-        }).count();
+        let missing = requests
+            .iter()
+            .filter(|(spec, hash)| store.cached_modio_blob_hash(spec).as_ref() != Some(hash))
+            .count();
         Ok((requests.len(), missing))
     }
 

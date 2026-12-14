@@ -259,13 +259,19 @@ impl Snapshot {
 
     /// Compare top-level rows by persistent identity. Group definition changes
     /// are counted separately from the attachment's own enabled/priority state.
-    pub(in crate::state::installation_history) fn complete_configuration_backup(&self) -> Option<Self> {
+    pub(in crate::state::installation_history) fn complete_configuration_backup(
+        &self,
+    ) -> Option<Self> {
         let backup = self.configuration_backup()?;
-        if backup.rows.iter().any(|row| row.group_id.as_ref().is_some_and(|id| {
-            !backup.group_catalog.as_ref().is_some_and(|groups| {
-                groups.iter().any(|group| &group.id == id && group.definition.is_some())
+        if backup.rows.iter().any(|row| {
+            row.group_id.as_ref().is_some_and(|id| {
+                !backup.group_catalog.as_ref().is_some_and(|groups| {
+                    groups
+                        .iter()
+                        .any(|group| &group.id == id && group.definition.is_some())
+                })
             })
-        })) {
+        }) {
             return None;
         }
         Some(backup)

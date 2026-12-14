@@ -479,15 +479,16 @@ impl RevertAction {
             spec_key: Some(key),
             expected_version: Some(version),
             ..
-        } = &self.edit else {
+        } = &self.edit
+        else {
             return None;
         };
         if field != "spec" || target.group_id.is_some() {
             return None;
         }
-        let mut files = installed.iter().filter(|file| {
-            &file.config_key == key && &file.version == version && !file.lua
-        });
+        let mut files = installed
+            .iter()
+            .filter(|file| &file.config_key == key && &file.version == version && !file.lua);
         let file = files.next()?;
         if files.next().is_some() || !modio_pin(&file.label) {
             return None;

@@ -134,7 +134,11 @@ fn scoped_entry(
     // Unknown/legacy baselines still do not invent entries.
     if changes.is_empty() {
         let previous_snapshot = previous.and_then(|previous| {
-            previous.context.reversal.as_ref()?.configuration_backup()
+            previous
+                .context
+                .reversal
+                .as_ref()?
+                .configuration_backup()
                 .map(|snapshot| snapshot.with_files(previous.mods.clone()))
         });
         if snapshot.is_none() || snapshot == previous_snapshot {
@@ -166,10 +170,16 @@ fn scoped_entry(
 /// explicit source edit or a uniquely available reversal.
 fn remove_duplicate_cache_updates(entry: &mut Entry, history: &[Entry], installed: &[SelectedMod]) {
     use crate::providers::modio;
-    let recent: Vec<_> = history.iter().rev()
+    let recent: Vec<_> = history
+        .iter()
+        .rev()
         .filter(|old| !old.global && old.profile_id == entry.profile_id)
-        .take_while(|old| !matches!(old.snapshot_note.as_deref(),
-            None | Some("Initial configuration" | "Installed cached updates")))
+        .take_while(|old| {
+            !matches!(
+                old.snapshot_note.as_deref(),
+                None | Some("Initial configuration" | "Installed cached updates")
+            )
+        })
         .filter(|old| old.snapshot_note.as_deref() == Some("Cache updated"))
         .flat_map(|old| old.changes.iter())
         .collect();
@@ -191,13 +201,18 @@ fn remove_duplicate_cache_updates(entry: &mut Entry, history: &[Entry], installe
             _ => return true,
         };
         !recent.iter().any(|old| match old {
-            Change::Updated { before: a, after: b } if row.is_none() => {
-                same_pair(before, a) && same_pair(&after, b)
-            }
+            Change::Updated {
+                before: a,
+                after: b,
+            } if row.is_none() => same_pair(before, a) && same_pair(&after, b),
             Change::Reversible(action) if action.reverted_at.is_none() => {
                 row.is_none_or(|id| action.changed_id() == Some(id))
-                    && action.historical_spec().is_some_and(|a| same_pair(before, a))
-                    && action.cached_after_spec().is_some_and(|b| same_pair(&after, &b))
+                    && action
+                        .historical_spec()
+                        .is_some_and(|a| same_pair(before, a))
+                    && action
+                        .cached_after_spec()
+                        .is_some_and(|b| same_pair(&after, &b))
             }
             _ => false,
         })
@@ -259,7 +274,8 @@ pub(in crate::state) fn record_with_context_policy(
             {
                 return Ok(());
             }
-            if let Some(mut entry) = scoped_entry(previous, &profile, version, Some(id.clone()), false)
+            if let Some(mut entry) =
+                scoped_entry(previous, &profile, version, Some(id.clone()), false)
             {
                 remove_duplicate_cache_updates(&mut entry, &history.entries, &profile.mods);
                 history.entries.push(entry);
@@ -640,8 +656,14 @@ fn prepare_restore_records(
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let restored_bytes = bounded_bytes(history, policy, 2)?;
     let mut backup_history = history.clone();
-    backup_history.entries.pop().ok_or("Missing restoration record")?;
-    let backup = backup_history.entries.last_mut().ok_or("Missing mandatory backup")?;
+    backup_history
+        .entries
+        .pop()
+        .ok_or("Missing restoration record")?;
+    let backup = backup_history
+        .entries
+        .last_mut()
+        .ok_or("Missing mandatory backup")?;
     backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
     let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
     if backup_bytes.len() > policy.byte_limit() {
@@ -860,7 +882,10 @@ mod restore_transaction_tests {
 
     fn entry(note: Option<&str>, changes: Vec<Change>) -> Entry {
         Entry {
-            unix_seconds: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+            unix_seconds: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
             mintfixed_version: "test".into(),
             changes,
             profile_id: Some("profile".into()),
@@ -880,23 +905,33 @@ mod restore_transaction_tests {
         let mut backup = entry(Some("Backup before restore"), vec![]);
         backup.protected = true;
         history.entries = vec![backup, entry(Some("Restored configuration"), vec![])];
-        let (before, after) = prepare_restore_records(&mut history, HistoryRetention::default()).unwrap();
+        let (before, after) =
+            prepare_restore_records(&mut history, HistoryRetention::default()).unwrap();
         write_history_bytes(dir.path(), &before).unwrap();
         let reopened = read_history(dir.path()).unwrap();
         assert_eq!(reopened.entries.len(), 1);
         assert!(reopened.entries[0].protected);
-        assert_eq!(reopened.entries[0].snapshot_note.as_deref(), Some("Backup before restore (completion not recorded)"));
+        assert_eq!(
+            reopened.entries[0].snapshot_note.as_deref(),
+            Some("Backup before restore (completion not recorded)")
+        );
         write_history_bytes(dir.path(), &after).unwrap();
         let reopened = read_history(dir.path()).unwrap();
         assert_eq!(reopened.entries.len(), 2);
-        assert_eq!(reopened.entries[1].snapshot_note.as_deref(), Some("Restored configuration"));
+        assert_eq!(
+            reopened.entries[1].snapshot_note.as_deref(),
+            Some("Restored configuration")
+        );
     }
 
     #[test]
     fn install_deduplicates_only_exact_recent_cache_transition() {
         let old = "https://mod.io/g/drg/m/example#12/1";
         let new = "https://mod.io/g/drg/m/example#12/2";
-        let update = Change::Updated { before: old.into(), after: new.into() };
+        let update = Change::Updated {
+            before: old.into(),
+            after: new.into(),
+        };
         let cache = entry(Some("Cache updated"), vec![update.clone()]);
         let mut installed = entry(None, vec![update.clone(), Change::Added("other".into())]);
         remove_duplicate_cache_updates(&mut installed, std::slice::from_ref(&cache), &[]);
