@@ -77,14 +77,16 @@ impl HistoryWindow {
                     let mut label = egui::text::LayoutJob::default();
                     label.wrap.max_rows = 2;
                     let (title, title_kind) = entry_snapshot_title(entry);
-                    let title_color = if active {
-                        foreground
-                    } else {
-                        title_kind.map_or_else(
-                            || crate::gui::widget_style::heading_color(ui.visuals()),
-                            |kind| change_color(ui, kind),
-                        )
-                    };
+                    let title_color = title_kind.map_or_else(
+                        || {
+                            if active {
+                                foreground
+                            } else {
+                                crate::gui::widget_style::heading_color(ui.visuals())
+                            }
+                        },
+                        |kind| change_color(ui, kind),
+                    );
                     let visible_title = fit_snapshot_title(ui, &title, &font_id, title_color);
                     label.append(
                         &format!("{visible_title}\n"),
