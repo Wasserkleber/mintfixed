@@ -236,6 +236,21 @@ impl Entry {
             .preview(&state.mod_data)
     }
 
+    /// Mark at most one snapshot: the newest one matching the active profile.
+    pub(crate) fn current_snapshot_index(
+        entries: &[Self],
+        data: &crate::state::ModData_v0_1_0,
+    ) -> Option<usize> {
+        let current = super::reversal::Snapshot::capture_data(data)?;
+        entries.iter().rposition(|entry| {
+            !entry.global
+                && entry
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.matches_configuration(&current))
+        })
+    }
+
     pub(crate) fn has_snapshot(&self) -> bool {
         self.snapshot.is_some()
     }

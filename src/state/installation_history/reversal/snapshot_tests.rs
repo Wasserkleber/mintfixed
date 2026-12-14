@@ -362,3 +362,23 @@ fn recorded_selection_preview_checks_local_file_digest() {
     std::fs::remove_file(&path).unwrap();
     assert!(target.validate_recorded_selection(&mut data).is_err());
 }
+
+#[test]
+fn current_configuration_includes_disabled_rows_but_ignores_recorded_files() {
+    let mut data = fixture();
+    data.get_active_profile_mut()
+        .mods
+        .push(ModOrGroup::Individual(config("disabled", OLD, false)));
+    let recorded = snapshot(&data).with_files(vec![file(OLD)]);
+    assert!(recorded.matches_configuration(&Snapshot::capture_data(&data).unwrap()));
+    data.get_active_profile_mut().mods.pop();
+    assert!(!recorded.matches_configuration(&Snapshot::capture_data(&data).unwrap()));
+}
+
+#[test]
+fn current_configuration_ignores_unattached_groups() {
+    let mut data = fixture();
+    let recorded = snapshot(&data);
+    data.groups.get_mut("default").unwrap().mods = vec![config("member", OLD, true)];
+    assert!(recorded.matches_configuration(&Snapshot::capture_data(&data).unwrap()));
+}

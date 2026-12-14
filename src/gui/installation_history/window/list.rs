@@ -1,7 +1,13 @@
 use super::*;
 
 impl HistoryWindow {
-    pub(super) fn list_ui(&mut self, ui: &mut egui::Ui, height: f32, query: &str) {
+    pub(super) fn list_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        query: &str,
+        current_snapshot: Option<usize>,
+    ) {
         let top = ui.cursor().top();
         // Compact pane header; leave the main page heading and filters alone.
         crate::gui::installation_history::page::mini_toolbar(ui)
@@ -76,7 +82,13 @@ impl HistoryWindow {
                     let font_id = egui::TextStyle::Button.resolve(ui.style());
                     let mut label = egui::text::LayoutJob::default();
                     label.wrap.max_rows = 2;
-                    let (title, title_kind) = entry_snapshot_title(entry);
+                    let (historical_title, historical_kind) = entry_snapshot_title(entry);
+                    let current = current_snapshot == Some(index);
+                    let (title, title_kind) = if current {
+                        ("Current configuration".to_owned(), None)
+                    } else {
+                        (historical_title.clone(), historical_kind)
+                    };
                     let title_color = title_kind.map_or_else(
                         || {
                             if active {
@@ -125,7 +137,12 @@ impl HistoryWindow {
                                         label,
                                     )
                                     .on_hover_text(format!(
-                                        "{title}\n{}\n{summary}\n{}",
+                                        "{}\n{}\n{summary}\n{}",
+                                        if current {
+                                            format!("{title}\n{historical_title}")
+                                        } else {
+                                            title.clone()
+                                        },
                                         snapshot_timestamp(entry.unix_seconds),
                                         entry.mintfixed_version
                                     ))

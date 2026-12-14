@@ -328,6 +328,11 @@ impl HistoryWindow {
         let busy = busy || self.error.is_some();
         let query = self.search.trim().to_lowercase();
         self.synchronize_selection(&query);
+        let current_snapshot = if self.scope == HistoryScope::Profile && self.error.is_none() {
+            Entry::current_snapshot_index(&self.entries, &state.mod_data)
+        } else {
+            None
+        };
         let height = ui.available_height().max(0.0);
         // Match Crash Reporter's wide master/detail layout and narrow stacked fallback.
         if ui.available_width() >= 700.0 {
@@ -341,7 +346,7 @@ impl HistoryWindow {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = original_spacing;
                         ui.set_max_width(width);
-                        self.list_ui(ui, height, &query);
+                        self.list_ui(ui, height, &query, current_snapshot);
                     },
                 );
                 ui.add(egui::Separator::default().spacing(1.0));
@@ -351,7 +356,7 @@ impl HistoryWindow {
                 });
             });
         } else {
-            self.list_ui(ui, (height * 0.30).max(50.0), &query);
+            self.list_ui(ui, (height * 0.30).max(50.0), &query, current_snapshot);
             ui.separator();
             self.details_ui(ui, ui.available_height().max(0.0), busy, &query);
         }

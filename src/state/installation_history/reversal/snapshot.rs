@@ -300,6 +300,36 @@ impl Snapshot {
         Some(backup)
     }
 
+    /// Compare only the profile configuration, not the recorded file versions
+    /// or unrelated groups. A redacted row cannot establish an exact match.
+    pub(in crate::state::installation_history) fn matches_configuration(
+        &self,
+        current: &Self,
+    ) -> bool {
+        if self.profile != current.profile
+            || self.rows != current.rows
+            || self.rows.iter().any(|row| row.value.is_none())
+        {
+            return false;
+        }
+        self.rows.iter().all(|row| {
+            let Some(id) = &row.group_id else {
+                return true;
+            };
+            let historical = self
+                .group_catalog
+                .as_ref()
+                .and_then(|groups| groups.iter().find(|group| &group.id == id));
+            let live = current
+                .group_catalog
+                .as_ref()
+                .and_then(|groups| groups.iter().find(|group| &group.id == id));
+            historical.zip(live).is_some_and(|(a, b)| {
+                a.definition.is_some() && a.mods_digest == b.mods_digest
+            })
+        })
+    }
+
     pub(in crate::state::installation_history) fn preview(
         &self,
         data: &ModData_v0_1_0,
