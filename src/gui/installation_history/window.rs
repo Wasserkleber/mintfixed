@@ -22,6 +22,7 @@ pub(in crate::gui) struct HistoryWindow {
     snapshot_preview: Option<Result<installation_history::RestorePreview, String>>,
     snapshot_changes_expanded: bool,
     snapshot_versions_expanded: bool,
+    snapshot_opened_at: Option<f64>,
     snapshot_version_check: Option<confirmation::SnapshotVersionCheck>,
     snapshot_restore_error: Option<String>,
     recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,

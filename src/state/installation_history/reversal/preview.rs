@@ -276,6 +276,9 @@ pub(super) fn compare(before: &ModData_v0_1_0, after: &ModData_v0_1_0) -> Previe
         if let ModOrGroup::Group { group_name, .. } = row {
             let group = &after.groups[group_name];
             if compared.insert(&group.id) {
+                if let Some(tint) = &group.tint_color {
+                    result.group_tints.insert(group_name.clone(), tint.clone());
+                }
                 let previous = before.groups.values().find(|old| old.id == group.id);
                 group_changes(&mut result, group_name, previous, group);
             }

@@ -45,6 +45,7 @@ impl HistoryWindow {
                             self.snapshot_preview = None;
                             self.snapshot_changes_expanded = false;
                             self.snapshot_versions_expanded = false;
+                            self.snapshot_opened_at = Some(ui.input(|input| input.time));
                             self.snapshot_version_check = None;
                             self.snapshot_restore_error = None;
                         }

@@ -210,6 +210,7 @@ pub(crate) struct Entry {
 #[derive(Default)]
 pub(crate) struct RestorePreview {
     pub(crate) changes: Vec<RestorePreviewChange>,
+    pub(crate) group_tints: std::collections::BTreeMap<String, String>,
 }
 
 pub(crate) struct RestorePreviewChange {

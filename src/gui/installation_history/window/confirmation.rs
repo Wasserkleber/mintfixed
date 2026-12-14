@@ -37,7 +37,10 @@ fn preview_changes(ui: &mut egui::Ui, preview: &installation_history::RestorePre
     }
     for (group, changes) in groups {
         if let Some(group) = group {
-            ui.label(egui::RichText::new(group).strong());
+            let tint = preview.group_tints.get(group).map(String::as_str);
+            let color = crate::gui::mod_list_style::group_header_text_color(ui, tint)
+                .unwrap_or_else(|| ui.visuals().text_color());
+            ui.label(egui::RichText::new(group).strong().color(color));
             ui.indent(("restore-preview-group", group), |ui| {
                 for change in changes {
                     preview_change_row(ui, change.kind, &change.detail);
@@ -61,6 +64,10 @@ fn snapshot_summary_row(ui: &mut egui::Ui, label: &str, value: &str, help: &str)
 }
 
 impl HistoryWindow {
+    fn snapshot_opened_this_frame(&self, time: f64) -> bool {
+        self.snapshot_opened_at == Some(time)
+    }
+
     fn check_snapshot_versions(&mut self, ctx: &egui::Context, state: &State, entry: &Entry) {
         if !entry.has_recorded_files() {
             return;
@@ -110,10 +117,17 @@ impl HistoryWindow {
             self.snapshot_preview = None;
             self.snapshot_changes_expanded = false;
             self.snapshot_versions_expanded = false;
+            self.snapshot_opened_at = None;
             self.snapshot_version_check = None;
             self.snapshot_restore_error = None;
             return false;
         };
+        // Do not render interactive modal controls on the frame that opened it.
+        // This also covers repeated layout passes with the same input time.
+        if self.snapshot_opened_this_frame(ctx.input(|input| input.time)) {
+            ctx.request_repaint();
+            return false;
+        }
         self.check_snapshot_versions(ctx, state, &entry);
         let preview = self
             .snapshot_preview
@@ -154,7 +168,9 @@ impl HistoryWindow {
                                                 ui.visuals().warn_fg_color,
                                                 format!("{} mods differ from the snapshot", notice.changed.len()),
                                             );
-                                            if group_disclosure(ui, "View version changes".into(), self.snapshot_versions_expanded).clicked() {
+                                            if ui.push_id("snapshot-version-disclosure", |ui| {
+                                                group_disclosure(ui, "View version changes".into(), self.snapshot_versions_expanded)
+                                            }).inner.clicked() {
                                                 self.snapshot_versions_expanded = !self.snapshot_versions_expanded;
                                             }
                                             if self.snapshot_versions_expanded {
@@ -185,7 +201,9 @@ impl HistoryWindow {
                             }
                         });
                         if !preview.changes.is_empty() {
-                            if group_disclosure(ui, "View changes".into(), self.snapshot_changes_expanded).clicked() {
+                            if ui.push_id("snapshot-configuration-disclosure", |ui| {
+                                group_disclosure(ui, "View changes".into(), self.snapshot_changes_expanded)
+                            }).inner.clicked() {
                                 self.snapshot_changes_expanded = !self.snapshot_changes_expanded;
                             }
                             if self.snapshot_changes_expanded {
@@ -334,5 +352,16 @@ mod snapshot_dialog_tests {
         let window = HistoryWindow::default();
         assert!(!window.snapshot_changes_expanded);
         assert!(!window.snapshot_versions_expanded);
+    }
+
+    #[test]
+    fn opening_click_cannot_reach_snapshot_modal() {
+        let window = HistoryWindow {
+            snapshot_opened_at: Some(12.0),
+            ..Default::default()
+        };
+        assert!(window.snapshot_opened_this_frame(12.0));
+        assert!(!window.snapshot_opened_this_frame(12.1));
+        assert!(!HistoryWindow::default().snapshot_opened_this_frame(12.0));
     }
 }

@@ -193,7 +193,10 @@ fn preview_reports_shared_versions_priorities_and_profile_overrides() {
         member_overrides: overrides,
     }];
     let target = snapshot(&data);
-    let member = &mut data.groups.get_mut("default").unwrap().mods[0];
+    // Restoring an existing shared group preserves its current tint.
+    let group = data.groups.get_mut("default").unwrap();
+    group.tint_color = Some("red".into());
+    let member = &mut group.mods[0];
     member.spec = ModSpecification::new(OLD.into());
     member.priority = 5;
     if let ModOrGroup::Group {
@@ -202,7 +205,12 @@ fn preview_reports_shared_versions_priorities_and_profile_overrides() {
     {
         *member_overrides = Default::default();
     }
-    let changes = target.preview(&data).unwrap().changes;
+    let preview = target.preview(&data).unwrap();
+    assert_eq!(
+        preview.group_tints.get("default").map(String::as_str),
+        Some("red")
+    );
+    let changes = preview.changes;
     assert_eq!(changes.len(), 3);
     assert!(
         changes
