@@ -67,4 +67,20 @@ mod tests {
         let new = vec![entry(2, "a"), entry(2, "a")];
         assert_eq!(restore_selection(&old, Some(0), &new), None);
     }
+    #[test]
+    fn selection_is_not_transferred_to_another_profile() {
+        let mut a = entry(1, "same");
+        a.profile_id = Some("one".into());
+        let mut b = a.clone();
+        b.profile_id = Some("two".into());
+        assert_eq!(restore_selection(&[a], Some(0), &[b]), None);
+    }
+
+    #[test]
+    fn snapshot_lock_does_not_change_selection_identity() {
+        let a = entry(1, "same");
+        let mut b = a.clone();
+        b.protected = true;
+        assert_eq!(restore_selection(&[a], Some(0), &[b]), Some(0));
+    }
 }

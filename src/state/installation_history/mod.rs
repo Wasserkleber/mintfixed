@@ -48,3 +48,6 @@ use recency::recent_from_entries;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod integration_tests;
