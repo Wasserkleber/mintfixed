@@ -46,27 +46,41 @@ impl HistoryWindow {
             });
             return;
         };
-        if entry.has_snapshot()
-            && ui
-                .add_enabled(
-                    !busy
-                        && self.pending.is_none()
-                        && self.pending_snapshot.is_none()
-                        && self.loading.is_none(),
-                    crate::gui::mint_text_button("Restore configuration"),
-                )
-                .on_hover_text("Choose whether to restore configuration or recorded mod files")
-                .clicked()
-        {
-            self.pending_snapshot = Some((index, entry.clone()));
-        }
-        if entry.has_snapshot()
-            && ui.add_enabled(
-                !busy && self.loading.is_none() && self.pending_snapshot.is_none() && self.pending.is_none(),
-                crate::gui::mint_text_button(if entry.protected { "Unlock snapshot" } else { "Lock snapshot" }),
-            ).on_hover_text("Locked snapshots and their historical file references are protected from automatic history retention.").clicked()
-        {
-            self.protection_request = Some((index, entry.clone()));
+        if entry.has_snapshot() {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !busy
+                            && self.pending.is_none()
+                            && self.pending_snapshot.is_none()
+                            && self.loading.is_none(),
+                        crate::gui::mint_text_button("Restore configuration"),
+                    )
+                    .on_hover_text("Choose whether to restore configuration or recorded mod files")
+                    .clicked()
+                {
+                    self.pending_snapshot = Some((index, entry.clone()));
+                }
+                if ui
+                    .add_enabled(
+                        !busy
+                            && self.loading.is_none()
+                            && self.pending_snapshot.is_none()
+                            && self.pending.is_none(),
+                        crate::gui::mint_text_button(if entry.protected {
+                            "Unlock snapshot"
+                        } else {
+                            "Lock snapshot"
+                        }),
+                    )
+                    .on_hover_text(
+                        "Locked snapshots and their historical file references are protected from automatic history retention.",
+                    )
+                    .clicked()
+                {
+                    self.protection_request = Some((index, entry.clone()));
+                }
+            });
         }
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())

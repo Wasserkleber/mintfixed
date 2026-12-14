@@ -253,34 +253,56 @@ impl HistoryWindow {
                 "Recording is disabled in Settings.",
             );
         }
-        if self.scope == HistoryScope::Profile && ui.add_enabled(
-            !busy && self.loading.is_none() && self.error.is_none()
-                && self.pending.is_none() && self.pending_snapshot.is_none(),
-            crate::gui::mint_text_button("Create snapshot"),
-        ).on_hover_text("Save the current configuration without installing mods. No file versions are inferred.").clicked()
-        {
-            match installation_history::create_manual_snapshot(state) {
-                Ok(true) => {
-                    self.recovery_notice = Some("Configuration snapshot created".into());
-                    self.refresh(&state.dirs.data_dir);
+        ui.horizontal_wrapped(|ui| {
+            if self.scope == HistoryScope::Profile
+                && ui
+                    .add_enabled(
+                        !busy
+                            && self.loading.is_none()
+                            && self.error.is_none()
+                            && self.pending.is_none()
+                            && self.pending_snapshot.is_none(),
+                        crate::gui::mint_text_button("Create snapshot"),
+                    )
+                    .on_hover_text(
+                        "Save the current configuration without installing mods. No file versions are inferred.",
+                    )
+                    .clicked()
+            {
+                match installation_history::create_manual_snapshot(state) {
+                    Ok(true) => {
+                        self.recovery_notice = Some("Configuration snapshot created".into());
+                        self.refresh(&state.dirs.data_dir);
+                    }
+                    Ok(false) => {
+                        self.recovery_notice = Some("Configuration already recorded".into());
+                    }
+                    Err(error) => self.feedback = Some(error),
                 }
-                Ok(false) => self.recovery_notice = Some("Configuration already recorded".into()),
-                Err(error) => self.feedback = Some(error),
             }
-        }
-        if ui.add_enabled(!busy, crate::gui::mint_text_button("Storage usage"))
-            .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
-            .clicked()
-        {
-            self.storage_notice = Some(match state.store.cache_disk_usage() {
-                Ok((count, bytes)) => {
-                    let history_bytes = std::fs::metadata(state.dirs.data_dir.join("installation_history.json")).map_or(0, |metadata| metadata.len());
-                    format!("{count} shared cache files: {:.2} GiB; history: {:.2} MiB",
-                        bytes as f64 / 1073741824.0, history_bytes as f64 / 1048576.0)
-                }
-                Err(error) => format!("Could not measure cache storage: {error}"),
-            });
-        }
+            if ui
+                .add_enabled(!busy, crate::gui::mint_text_button("Storage usage"))
+                .on_hover_text(
+                    "Measure shared downloaded mod blobs and history metadata; does not delete anything.",
+                )
+                .clicked()
+            {
+                self.storage_notice = Some(match state.store.cache_disk_usage() {
+                    Ok((count, bytes)) => {
+                        let history_bytes = std::fs::metadata(
+                            state.dirs.data_dir.join("installation_history.json"),
+                        )
+                        .map_or(0, |metadata| metadata.len());
+                        format!(
+                            "{count} shared cache files: {:.2} GiB; history: {:.2} MiB",
+                            bytes as f64 / 1073741824.0,
+                            history_bytes as f64 / 1048576.0
+                        )
+                    }
+                    Err(error) => format!("Could not measure cache storage: {error}"),
+                });
+            }
+        });
         if let Some(notice) = &self.storage_notice {
             ui.label(notice);
         }
