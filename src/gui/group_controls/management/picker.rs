@@ -134,8 +134,6 @@ pub(super) fn group_option_row(
             .circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 4.0, dot);
         let text_color = if let Some(tint) = accent {
             management_text(ui, tint)
-        } else if highlighted {
-            ui.visuals().text_color()
         } else {
             ui.visuals().text_color()
         };
