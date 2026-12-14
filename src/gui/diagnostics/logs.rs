@@ -290,7 +290,6 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                     "mint.log",
                     "installation_state.json",
                     crate::integrate::conflict_report::FILE_NAME,
-                    "installation_history.json",
                 ];
                 for (index, name) in files.into_iter().enumerate() {
                     file_row(ui, index, name, Some(&data_dir.join(name)), "");
@@ -307,6 +306,10 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                     lint.as_deref(),
                     "No saved lint reports yet",
                 );
+            });
+            file_group(ui, "History", |ui| {
+                let name = crate::state::installation_history::FILE_NAME;
+                file_row(ui, 0, name, Some(&data_dir.join(name)), "");
             });
             file_group(ui, "Game & integration", |ui| {
                 if let Some(installation) = &installation {
@@ -410,6 +413,7 @@ mod file_list_tests {
         let ctx = egui::Context::default();
         let titles = [
             "Installation & diagnostics",
+            "History",
             "Game & integration",
             "Crash Reporter",
             "Configuration & cache",

@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const FILE_NAME: &str = "installation_history.json";
+pub(crate) const FILE_NAME: &str = "installation_history.json";
 const LOCK_NAME: &str = "installation_history.lock";
 #[cfg(test)]
 const MAX_ENTRIES: usize = 50;
