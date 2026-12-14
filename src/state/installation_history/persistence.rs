@@ -451,7 +451,9 @@ pub(crate) fn restore_snapshot(
         changed_keys: Vec::new(),
     };
     // Retain both new records during this transaction; later retention applies normally.
-    history.entries.push(make_entry(backup, "Backup before restore"));
+    history
+        .entries
+        .push(make_entry(backup, "Backup before restore"));
     history.entries.push(make_entry(
         restored_snapshot,
         if exact_files {

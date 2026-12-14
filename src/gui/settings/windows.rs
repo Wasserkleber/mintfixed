@@ -221,7 +221,8 @@ impl App {
                                         &mut window.drg_pak_path
                                     )
                                     .desired_width(path_width),
-                                ).on_disabled_hover_text("Wait for the current operation to finish.");
+                                ).on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .on_hover_text(&window.drg_pak_path);
                                 if res.changed() {
                                     window.drg_pak_path_err = None;
                                 }
@@ -247,7 +248,8 @@ impl App {
                                 let res = ui.add_enabled(!operation_busy, egui::TextEdit::singleline(&mut window.local_mod_folder)
                                     .desired_width(path_width)
                                     .hint_text("Choose a mods folder..."))
-                                    .on_disabled_hover_text("Wait for the current operation to finish.");
+                                    .on_disabled_hover_text("Wait for the current operation to finish.")
+                                    .on_hover_text(&window.local_mod_folder);
                                 if res.changed() {
                                     window.local_mod_folder_err = None;
                                     auto_save_local_folder = Some((window.local_mod_folder.clone(), false));
@@ -263,11 +265,16 @@ impl App {
                                     window.local_mod_folder_err = None;
                                     auto_save_local_folder = Some((window.local_mod_folder.clone(), true));
                                 }
-                                if let Some(error) = &window.local_mod_folder_err {
-                                    ui.colored_label(ui.visuals().error_fg_color, error);
-                                }
                             });
                             ui.end_row();
+                            for error in [&window.drg_pak_path_err, &window.local_mod_folder_err].into_iter().flatten() {
+                                ui.label("");
+                                ui.add_sized(
+                                    egui::vec2(path_width, 0.0),
+                                    egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap(),
+                                );
+                                ui.end_row();
+                            }
                         }
                         if page {
                             ui.label("App data folder:");
@@ -297,6 +304,7 @@ impl App {
                             {
                                 super::compatibility::request(ui.ctx());
                             }
+                            ui.end_row();
                         }
                         if includes_settings(scope, MainTab::Mods) {
                             ui.label("Move local mods:");
@@ -391,26 +399,24 @@ impl App {
                         if page {
                             ui.label("Theme:");
                             ui.horizontal(|ui| {
-                                ui.horizontal(|ui| {
-                                    let config = &mut self.state.config;
-
-                                    let old_theme = GuiTheme::into_egui_theme(config.gui_theme);
-                                    let mut theme = old_theme;
-                                    for (choice, label) in [
+                                let config = &mut self.state.config;
+                                let old_theme = GuiTheme::into_egui_theme(config.gui_theme);
+                                let mut theme = old_theme;
+                                for (choice, label) in [
                                     (egui::ThemePreference::Light, "Light"),
                                     (egui::ThemePreference::Dark, "Dark"),
                                     (egui::ThemePreference::System, "System"),
                                 ] {
-                                    if ui.add(widget_style::selection_button(ui, theme == choice, label)).clicked() {
+                                    let button = widget_style::selection_button(ui, theme == choice, label);
+                                    if ui.add(button).clicked() {
                                         theme = choice;
                                     }
                                 }
-                                    if theme != old_theme {
-                                        ui.memory_mut(|m| m.options.theme_preference = theme);
-                                        config.gui_theme = GuiTheme::from_egui_theme(theme);
-                                        config.save().unwrap();
-                                    }
-                                });
+                                if theme != old_theme {
+                                    ui.memory_mut(|m| m.options.theme_preference = theme);
+                                    config.gui_theme = GuiTheme::from_egui_theme(theme);
+                                    config.save().unwrap();
+                                }
                             });
                             ui.end_row();
 
@@ -614,11 +620,6 @@ impl App {
                     draw_section(ui, section);
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(Align::TOP), |ui| {
-                if let Some(error) = &window.drg_pak_path_err {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-            });
         };
         if page {
             Self::navigation_page_panel(ctx).show(ctx, |ui| {
@@ -751,7 +752,8 @@ fn contextual_sections(scope: MainTab) -> &'static [SettingsSection] {
     use SettingsSection::*;
     match scope {
         MainTab::Mods => &[Paths, Files, Cache, Account],
-        MainTab::Diagnostics => &[Interface, Cache],
+        MainTab::Diagnostics if cfg!(windows) => &[Interface, Cache],
+        MainTab::Diagnostics => &[Cache],
         MainTab::History => &[History],
         MainTab::Bitfix => &[Bitfix],
         MainTab::CrashReporter => &[CrashReporter],
