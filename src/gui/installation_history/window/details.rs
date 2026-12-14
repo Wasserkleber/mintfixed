@@ -56,7 +56,7 @@ impl HistoryWindow {
                     crate::gui::mint_text_button("Restore configuration"),
                 )
                 .on_hover_text(
-                    "Restore this profile's saved configuration, not historical mod file contents",
+                    "Choose whether to restore configuration or recorded mod files",
                 )
                 .clicked()
         {

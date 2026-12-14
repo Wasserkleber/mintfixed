@@ -274,6 +274,7 @@ fn group_toggle_coalesces_only_its_own_selection_changes() {
             rows: vec![attachment],
             lua: vec![],
             group_catalog: None,
+            files: None,
             members: ["a.pak", "b.pak"]
                 .iter()
                 .map(|spec| Member {
@@ -396,6 +397,7 @@ fn group_details_exclude_members_that_were_already_disabled() {
             rows: vec![attachment],
             lua: vec![],
             group_catalog: None,
+            files: None,
             members: [("a.pak", true), ("b.pak", false)]
                 .into_iter()
                 .map(|(spec, member_enabled)| Member {
@@ -543,6 +545,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             lua: vec![],
             members,
             group_catalog: Some(group.into_iter().collect()),
+            files: None,
         });
         context
     };
@@ -941,6 +944,7 @@ fn individual_candidate_never_consumes_same_basename_from_another_source() {
         lua: vec![],
         members: vec![],
         group_catalog: None,
+        files: None,
     };
     let mut old = old;
     old.reversal = Some(empty.clone());
@@ -1009,6 +1013,7 @@ fn shared_source_context(individual: &str, group: &str, enabled: bool) -> Contex
             group_enabled: true,
         }],
         group_catalog: None,
+        files: None,
     });
     context
 }

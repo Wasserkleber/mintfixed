@@ -13,6 +13,8 @@ pub(in crate::state) struct SelectedMod {
     pub(super) lua: bool,
     #[serde(default)]
     pub(super) installed_lua_digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) blob_hash: Option<String>,
 }
 
 impl SelectedMod {
@@ -36,7 +38,13 @@ impl SelectedMod {
             config_key: config_key(spec),
             lua: false,
             installed_lua_digest: None,
+            blob_hash: None,
         }
+    }
+
+    pub(in crate::state) fn with_blob_hash(mut self, hash: Option<String>) -> Self {
+        self.blob_hash = hash;
+        self
     }
 
     pub(in crate::state) fn with_lua(mut self, installed_digest: Option<[u8; 32]>) -> Self {
@@ -214,6 +222,10 @@ pub(crate) struct Entry {
 impl Entry {
     pub(crate) fn has_snapshot(&self) -> bool {
         self.snapshot.is_some()
+    }
+
+    pub(crate) fn has_recorded_files(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| snapshot.has_recorded_files())
     }
 
     pub(crate) fn same_snapshot(&self, other: &Self) -> bool {

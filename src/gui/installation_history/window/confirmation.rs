@@ -11,17 +11,23 @@ impl HistoryWindow {
                 ui.heading("Restore this configuration?");
                 ui.colored_label(ui.visuals().warn_fg_color, "This replaces the active profile's current mod list, settings, and ordering.");
                 ui.label("A backup of the current configuration is mandatory. Shared groups must still match the recorded versions.");
-                ui.label("Historical mod files are not restored. Unpinned sources may resolve to newer versions. Global Bitfix, DLLs and Crash Reporter are unchanged.");
+                ui.label("Global Bitfix, DLLs and Crash Reporter are unchanged.");
+                ui.label("Restore configuration keeps floating versions. Restore recorded files pins the exact cached mod.io files, verifies local files, and creates independent copies of shared groups if necessary. Missing or corrupted files block recorded-file restoration.");
+                ui.colored_label(ui.visuals().warn_fg_color, "Older mod versions may be incompatible with the current game. Historical downloads cannot always be recovered.");
                 ui.label("This does not install mods. Review the restored configuration before installing.");
                 ui.horizontal(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
                     let confirm = ui.add_enabled(!busy && self.loading.is_none(), crate::gui::mint_text_button("Restore configuration")).clicked();
-                    (cancel, confirm)
+                    let exact = ui.add_enabled(
+                        !busy && self.loading.is_none() && entry.has_recorded_files(),
+                        crate::gui::mint_text_button("Restore recorded files"),
+                    ).on_disabled_hover_text("No historical file selection recorded").clicked();
+                    (cancel, confirm, exact)
                 }).inner
             });
-        let (cancel, confirm) = modal.inner;
-        if confirm {
-            self.feedback = match installation_history::restore_snapshot(state, index, &entry) {
+        let (cancel, confirm, exact) = modal.inner;
+        if confirm || exact {
+            self.feedback = match installation_history::restore_snapshot(state, index, &entry, exact) {
                 Ok(()) => {
                     self.refresh(&state.dirs.data_dir);
                     ctx.request_repaint();

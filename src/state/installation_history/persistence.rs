@@ -116,7 +116,8 @@ fn scoped_entry(
 ) -> Option<Entry> {
     let snapshot = (!global)
         .then(|| next.context.reversal.as_ref()?.configuration_backup())
-        .flatten();
+        .flatten()
+        .map(|snapshot| snapshot.with_files(next.mods.clone()));
     let (changes, changed_keys) = previous.map_or_else(
         || (Vec::new(), Vec::new()),
         |previous| {
@@ -292,6 +293,9 @@ pub(crate) fn historical_specs(dir: &Path) -> Result<Vec<crate::providers::ModSp
     let history = read_history(dir)?;
     let mut pins = std::collections::BTreeSet::new();
     for entry in &history.entries {
+        if let Some(snapshot) = &entry.snapshot {
+            pins.extend(snapshot.historical_specs().filter(|source| modio::pinned_file(source).is_some()).map(str::to_owned));
+        }
         for change in &entry.changes {
             let source = match change {
                 Change::Updated { before, .. } => Some(before.as_str()),
@@ -365,6 +369,7 @@ pub(crate) fn restore_snapshot(
     state: &mut crate::state::State,
     index: usize,
     expected: &Entry,
+    exact_files: bool,
 ) -> Result<(), String> {
     let dir = state.dirs.data_dir.clone();
     let lock = OpenOptions::new()
@@ -395,6 +400,15 @@ pub(crate) fn restore_snapshot(
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
     let mut restored = (**state.mod_data).clone();
     snapshot.restore_configuration(&mut restored)?;
+    if exact_files {
+        snapshot.restore_recorded_files(&mut restored, &state.store)?;
+    }
+    let mut restored_snapshot = reversal::Snapshot::capture_data(&restored)
+        .and_then(|snapshot| snapshot.configuration_backup())
+        .ok_or("Restored profile could not be captured")?;
+    if exact_files {
+        restored_snapshot = restored_snapshot.with_files(snapshot.recorded_files()?);
+    }
     // Saving a backup precedes changing the actual configuration.
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -419,7 +433,10 @@ pub(crate) fn restore_snapshot(
     let backup_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
     history
         .entries
-        .push(make_entry(snapshot, "Restored configuration"));
+        .push(make_entry(
+            restored_snapshot,
+            if exact_files { "Restored recorded files" } else { "Restored configuration" },
+        ));
     let restored_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
     if restored_bytes.len() > MAX_BYTES {
         return Err("History storage limit reached; cannot create mandatory backup".into());
