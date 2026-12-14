@@ -29,10 +29,10 @@ impl HistoryWindow {
                                         && self.pending.is_none()
                                         && self.pending_snapshot.is_none()
                                         && self.loading.is_none(),
-                                    crate::gui::mint_text_button("Restore configuration"),
+                                    crate::gui::mint_text_button("Restore snapshot"),
                                 )
                                 .on_hover_text(
-                                    "Choose whether to restore configuration or recorded mod files",
+                                    "Restore the snapshot and install mods",
                                 )
                                 .clicked()
                         {

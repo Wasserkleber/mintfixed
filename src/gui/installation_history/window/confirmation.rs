@@ -7,18 +7,18 @@ pub(super) enum SnapshotCacheCheck {
     Finished(CacheCounts),
 }
 
-// No installation request is emitted unless an exact restore actually
-// committed the configuration. Cancel never invokes the restore operation.
+// Start installation only after a successful restore. Backups without a
+// recorded file selection still restore their configuration.
 fn apply_snapshot_choice(
     confirm: bool,
     exact: bool,
     restore: impl FnOnce(bool) -> Result<(), String>,
-) -> Result<Option<bool>, String> {
-    if !confirm && !exact {
-        return Ok(None);
+) -> Result<bool, String> {
+    if !confirm {
+        return Ok(false);
     }
     restore(exact)?;
-    Ok(Some(exact))
+    Ok(true)
 }
 
 fn configuration_summary(counts: [usize; 4], reordered: bool) -> String {
@@ -109,8 +109,10 @@ impl HistoryWindow {
         };
         let missing = matches!(cache, Some(Ok((_, missing))) if *missing > 0);
         let can_restore = !busy && self.loading.is_none() && preview.is_ok();
-        let can_exact =
-            can_restore && state.config.drg_pak_path.is_some() && matches!(cache, Some(Ok((_, 0))));
+        let exact = entry.has_recorded_files();
+        let can_install = can_restore
+            && state.config.drg_pak_path.is_some()
+            && (!exact || matches!(cache, Some(Ok((_, 0)))));
         let modal = egui::Modal::new(egui::Id::new("mintfixed-history-snapshot-confirm"))
             .show(ctx, |ui| {
                 let width = (ctx.screen_rect().width() - 48.0).clamp(120.0, 440.0);
@@ -233,40 +235,31 @@ impl HistoryWindow {
                     );
                 }
                 ui.separator();
-                ui.weak("Configuration applies on the next Install; recorded versions start Install immediately.");
                 let buttons = ui.horizontal_wrapped(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
-                    let actions = |ui: &mut egui::Ui| {
-                        let confirm = ui
-                            .add_enabled(can_restore, crate::gui::mint_text_button("Restore configuration"))
-                            .on_hover_text("Restore the profile without pinning floating versions. Global settings and DLL trust are unchanged.")
-                            .clicked();
-                        let exact = ui
-                            .add_enabled(
-                                can_exact,
-                                crate::gui::widget_style::selection_button(
-                                    ui,
-                                    can_exact,
-                                    "Restore & install recorded files",
-                                ),
-                            )
-                            .on_hover_text("Restore the exact historical file selection and start Install mods. Installation is recorded separately after verification.")
-                            .on_disabled_hover_text("Requires a configured DRG installation and verification of all recorded files.")
-                            .clicked();
-                        (confirm, exact)
+                    let action = |ui: &mut egui::Ui| {
+                        let label = if exact {
+                            "Restore & install recorded files"
+                        } else {
+                            "Restore & install"
+                        };
+                        ui.add_enabled(
+                            can_install,
+                            crate::gui::widget_style::selection_button(ui, can_install, label),
+                        )
+                        .on_disabled_hover_text("Requires a configured DRG installation and verification of any recorded files.")
+                        .clicked()
                     };
-                    let (confirm, exact) = if width >= 380.0 {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), actions).inner
-                        }).inner
+                    let confirm = if width >= 380.0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action).inner
                     } else {
-                        actions(ui)
+                        action(ui)
                     };
-                    (cancel, confirm, exact)
+                    (cancel, confirm)
                 }).inner;
                 (buttons, recover)
             });
-        let ((cancel, confirm, exact), recover) = modal.inner;
+        let ((cancel, confirm), recover) = modal.inner;
         if recover {
             match entry.recovery_requests() {
                 Ok(requests) => self.start_recovery(ctx, state, requests),
@@ -277,14 +270,14 @@ impl HistoryWindow {
             match apply_snapshot_choice(confirm, exact, |exact| {
                 installation_history::restore_snapshot(state, index, &entry, exact)
             }) {
-                Ok(Some(install)) => {
+                Ok(true) => {
                     self.feedback = None;
                     self.pending_snapshot = None;
                     self.refresh(&state.dirs.data_dir);
                     ctx.request_repaint();
-                    return install;
+                    return true;
                 }
-                Ok(None) => {
+                Ok(false) => {
                     if cancel || modal.should_close() {
                         self.pending_snapshot = None;
                     }
@@ -371,28 +364,28 @@ mod snapshot_dialog_tests {
     use super::*;
 
     #[test]
-    fn exact_restore_requests_install_only_after_success() {
+    fn snapshot_restore_requests_install_only_after_success() {
         assert_eq!(
-            apply_snapshot_choice(false, true, |exact| {
+            apply_snapshot_choice(true, true, |exact| {
                 assert!(exact);
                 Ok(())
             }),
-            Ok(Some(true))
+            Ok(true)
         );
         assert_eq!(
             apply_snapshot_choice(true, false, |exact| {
                 assert!(!exact);
                 Ok(())
             }),
-            Ok(Some(false))
+            Ok(true)
         );
         assert_eq!(
-            apply_snapshot_choice(false, true, |_| Err("restore failed".into())),
+            apply_snapshot_choice(true, true, |_| Err("restore failed".into())),
             Err("restore failed".into())
         );
         assert_eq!(
-            apply_snapshot_choice(false, false, |_| panic!("cancel must not restore")),
-            Ok(None)
+            apply_snapshot_choice(false, true, |_| panic!("cancel must not restore")),
+            Ok(false)
         );
     }
 
