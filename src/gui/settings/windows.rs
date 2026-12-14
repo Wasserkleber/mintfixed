@@ -781,7 +781,7 @@ impl App {
                 .resizable(false)
                 .default_width(match scope {
                     MainTab::History => 720.0,
-                    MainTab::Mods => 620.0,
+                    MainTab::Mods => 520.0,
                     _ => 420.0,
                 })
                 .show(ctx, |ui| {
