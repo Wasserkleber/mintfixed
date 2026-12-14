@@ -132,6 +132,7 @@
                                         },
                                     )
                                     .show_ui(ui, |ui| {
+                                        crate::gui::widget_style::apply_menu_selection(ui);
                                         ui.selectable_value(
                                             &mut mc.spec.url,
                                             info.spec.url.to_string(),

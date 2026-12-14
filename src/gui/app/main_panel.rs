@@ -174,6 +174,7 @@ impl App {
                     .selected_text(format!("Sort: {selected_text}"))
                     .width(180.0)
                     .show_ui(ui, |ui| {
+                        crate::gui::widget_style::apply_menu_selection(ui);
                         if ui.radio_value(&mut sort_category, None, "Manual")
                             .on_hover_text(sort_tooltip(None))
                             .clicked() {

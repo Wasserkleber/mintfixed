@@ -13,11 +13,11 @@ fn profile_option_row(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Re
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(2),
-                ui.visuals().selection.bg_fill,
+                crate::gui::widget_style::selection_button_fill(ui.visuals()),
             );
         }
         let text_color = if highlighted {
-            ui.visuals().selection.stroke.color
+            ui.visuals().text_color()
         } else {
             ui.visuals().text_color()
         };

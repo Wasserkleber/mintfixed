@@ -58,6 +58,7 @@ impl HistoryWindow {
                         HistoryScope::Global => "Global (Bitfix)",
                     })
                     .show_ui(ui, |ui| {
+                        crate::gui::widget_style::apply_menu_selection(ui);
                         ui.selectable_value(
                             &mut self.scope,
                             HistoryScope::Profile,
@@ -78,6 +79,7 @@ impl HistoryWindow {
                 egui::ComboBox::from_id_salt("history-change-category")
                     .selected_text(self.category.label())
                     .show_ui(ui, |ui| {
+                        crate::gui::widget_style::apply_menu_selection(ui);
                         for category in Category::ALL {
                             ui.selectable_value(&mut self.category, category, category.label());
                         }

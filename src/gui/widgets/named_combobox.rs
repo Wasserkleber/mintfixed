@@ -104,6 +104,7 @@ where
         .width(ui.available_width())
         .selected_text(selected.clone())
         .show_ui(ui, |ui| {
+            crate::gui::widget_style::apply_menu_selection(ui);
             entries.entries().for_each(|(k, _)| {
                 ui.selectable_value(&mut selected, k.to_owned(), k);
             })
