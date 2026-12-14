@@ -253,7 +253,7 @@ impl Entry {
         let requests = self.recovery_requests()?;
         let missing = requests
             .iter()
-            .filter(|(spec, hash)| store.cached_modio_blob_hash(spec).as_ref() != Some(hash))
+            .filter(|(spec, hash)| !store.verify_cached_modio_blob(spec, Some(hash)))
             .count();
         Ok((requests.len(), missing))
     }

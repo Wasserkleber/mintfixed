@@ -1,61 +1,246 @@
 use super::*;
 
+type CacheCounts = Result<(usize, usize), String>;
+
+pub(super) enum SnapshotCacheCheck {
+    Checking(std::sync::mpsc::Receiver<CacheCounts>),
+    Finished(CacheCounts),
+}
+
+fn configuration_summary(counts: [usize; 4], reordered: bool) -> String {
+    let mut parts = Vec::new();
+    for (count, label) in counts
+        .into_iter()
+        .zip(["added", "removed", "changed", "groups copied"])
+    {
+        if count > 0 {
+            parts.push(format!("{count} {label}"));
+        }
+    }
+    if reordered {
+        parts.push("Reordered".into());
+    }
+    if parts.is_empty() {
+        "No changes".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn snapshot_summary_row(ui: &mut egui::Ui, label: &str, value: &str, help: &str) {
+    ui.horizontal(|ui| {
+        ui.weak(label).on_hover_text(help);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(value).on_hover_text(help);
+        });
+    });
+}
+
 impl HistoryWindow {
+    fn check_snapshot_cache(&mut self, ctx: &egui::Context, state: &State, entry: &Entry) {
+        if !entry.has_recorded_files() {
+            return;
+        }
+        if self.snapshot_cache_check.is_none() {
+            let store = state.store.clone();
+            let entry = entry.clone();
+            let repaint = ctx.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.snapshot_cache_check = Some(
+                match std::thread::Builder::new()
+                    .name("mintfixed-history-cache-check".into())
+                    .spawn(move || {
+                        let _ = sender.send(entry.historical_file_counts(&store));
+                        repaint.request_repaint();
+                    }) {
+                    Ok(_) => SnapshotCacheCheck::Checking(receiver),
+                    Err(error) => SnapshotCacheCheck::Finished(Err(error.to_string())),
+                },
+            );
+        }
+        if let Some(SnapshotCacheCheck::Checking(receiver)) = &self.snapshot_cache_check {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.snapshot_cache_check = Some(SnapshotCacheCheck::Finished(result));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.snapshot_cache_check = Some(SnapshotCacheCheck::Finished(Err(
+                        "Cache verification stopped unexpectedly".into(),
+                    )));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+    }
+
     pub(super) fn confirm_snapshot(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {
         let Some((index, entry)) = self.pending_snapshot.clone() else {
+            self.snapshot_cache_check = None;
+            self.snapshot_restore_error = None;
             return;
         };
+        self.check_snapshot_cache(ctx, state, &entry);
+        let preview = entry.restore_preview(state);
+        let cache = match &self.snapshot_cache_check {
+            Some(SnapshotCacheCheck::Finished(result)) => Some(result),
+            _ => None,
+        };
+        let missing = matches!(cache, Some(Ok((_, missing))) if *missing > 0);
+        let can_restore = !busy && self.loading.is_none() && preview.is_ok();
+        let can_exact = can_restore && matches!(cache, Some(Ok((_, 0))));
         let modal = egui::Modal::new(egui::Id::new("mintfixed-history-snapshot-confirm"))
             .show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.heading("Restore this configuration?");
-                ui.colored_label(ui.visuals().warn_fg_color, "This replaces the active profile's current mod list, settings, and ordering.");
-                ui.label("A backup of the current configuration is mandatory. Changed or deleted groups are restored as independent copies if their historical definitions are available.");
-                ui.label("Global Bitfix, DLLs and Crash Reporter are unchanged.");
-                match entry.restore_preview(state) {
+                let width = (ctx.screen_rect().width() - 48.0).clamp(120.0, 440.0);
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                ui.heading(
+                    egui::RichText::new("Restore snapshot?")
+                        .color(crate::gui::widget_style::heading_color(ui.visuals())),
+                );
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Replaces the active profile. A backup is created automatically.",
+                );
+                ui.add_space(4.0);
+                match &preview {
                     Ok(preview) => {
-                        ui.label(format!("{} added, {} removed, {} changed, {} groups copied",
-                            preview.added.len(), preview.removed.len(), preview.changed.len(), preview.groups_to_copy.len()));
-                        if preview.reordered {
-                            ui.label("Existing entries will be reordered.");
-                        }
-                        if let Some(count) = preview.recorded_files {
-                            ui.label(format!("{count} recorded files in this snapshot"));
-                            if let Ok((total, missing)) = entry.historical_file_counts(&state.store) {
-                                ui.label(format!("{} of {total} mod.io files cached (integrity checked on restore)", total - missing));
-                            }
-                        }
-                        ui.collapsing("View changes", |ui| {
-                            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                                for (label, rows) in [
-                                    ("Add", &preview.added),
-                                    ("Remove", &preview.removed),
-                                    ("Change", &preview.changed),
-                                    ("Copy group", &preview.groups_to_copy),
-                                ] {
-                                    for row in rows {
-                                        ui.label(format!("{label}: {row}"));
+                        crate::gui::installation_history::page::mini_toolbar(ui).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            snapshot_summary_row(
+                                ui,
+                                "Configuration",
+                                &configuration_summary(
+                                    [
+                                        preview.added.len(),
+                                        preview.removed.len(),
+                                        preview.changed.len(),
+                                        preview.groups_to_copy.len(),
+                                    ],
+                                    preview.reordered,
+                                ),
+                                "Changed or deleted shared groups are restored as independent copies when their historical definitions are available.",
+                            );
+                            if let Some(count) = preview.recorded_files {
+                                snapshot_summary_row(
+                                    ui,
+                                    "Recorded files",
+                                    &count.to_string(),
+                                    "Historical file selection. Local files must still match their recorded contents.",
+                                );
+                                match cache {
+                                    Some(Ok((total, missing))) => {
+                                        ui.horizontal(|ui| {
+                                            ui.weak("mod.io cache").on_hover_text(
+                                                "Historical downloads are verified against their recorded SHA-256.",
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if *missing > 0 {
+                                                        ui.colored_label(
+                                                            ui.visuals().warn_fg_color,
+                                                            format!("{missing} missing or damaged"),
+                                                        );
+                                                    } else {
+                                                        ui.label(format!("{total} / {total} verified"));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                    Some(Err(error)) => {
+                                        ui.colored_label(ui.visuals().warn_fg_color, error);
+                                    }
+                                    None => {
+                                        ui.horizontal(|ui| {
+                                            ui.weak("mod.io cache");
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label("Checking…");
+                                                    ui.spinner();
+                                                },
+                                            );
+                                        });
                                     }
                                 }
-                            });
+                            }
                         });
+                        if !preview.added.is_empty()
+                            || !preview.removed.is_empty()
+                            || !preview.changed.is_empty()
+                            || !preview.groups_to_copy.is_empty()
+                            || preview.reordered
+                        {
+                            ui.collapsing("View changes", |ui| {
+                                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                                    for (label, rows) in [
+                                        ("Add", &preview.added),
+                                        ("Remove", &preview.removed),
+                                        ("Change", &preview.changed),
+                                        ("Copy group", &preview.groups_to_copy),
+                                    ] {
+                                        for row in rows {
+                                            ui.label(format!("{label}: {row}"));
+                                        }
+                                    }
+                                    if preview.reordered {
+                                        ui.label("Existing entries will be reordered.");
+                                    }
+                                });
+                            });
+                        }
                     }
-                    Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
+                    Err(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
                 }
-                ui.label("Restore configuration keeps floating versions. Restore recorded files pins the exact cached mod.io files, verifies local files, and creates independent copies of shared groups if necessary. Recover files downloads missing or corrupted mod.io versions and checks their recorded SHA-256. Restoration remains blocked until all required files can be verified.");
-                ui.colored_label(ui.visuals().warn_fg_color, "Older mod versions may be incompatible with the current game. Historical downloads cannot always be recovered.");
-                ui.label("This does not install mods. Review the restored configuration before installing.");
-                let recover = ui.add_enabled(
-                    !busy && self.loading.is_none() && entry.has_recorded_files(),
-                    crate::gui::mint_text_button("Recover files"),
-                ).on_hover_text("Verify cached files and download exact historical mod.io versions if needed. Does not change the profile.").clicked();
-                let buttons = ui.horizontal(|ui| {
+                let recover = missing
+                    && ui
+                        .add_enabled(can_restore, crate::gui::mint_text_button("Recover files"))
+                        .on_hover_text("Download missing or damaged historical mod.io files and verify their recorded SHA-256. Some versions may no longer be available.")
+                        .clicked();
+                if let Some(error) = &self.snapshot_restore_error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                if entry.has_recorded_files() {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Older recorded versions may be incompatible with the game.",
+                    );
+                }
+                ui.separator();
+                ui.weak("Changes apply on the next Install.");
+                let buttons = ui.horizontal_wrapped(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
-                    let confirm = ui.add_enabled(!busy && self.loading.is_none(), crate::gui::mint_text_button("Restore configuration")).clicked();
-                    let exact = ui.add_enabled(
-                        !busy && self.loading.is_none() && entry.has_recorded_files(),
-                        crate::gui::mint_text_button("Restore recorded files"),
-                    ).on_disabled_hover_text("No historical file selection recorded").clicked();
+                    let actions = |ui: &mut egui::Ui| {
+                        let confirm = ui
+                            .add_enabled(can_restore, crate::gui::mint_text_button("Restore configuration"))
+                            .on_hover_text("Restore the profile without pinning floating versions. Global settings and DLL trust are unchanged.")
+                            .clicked();
+                        let exact = ui
+                            .add_enabled(
+                                can_exact,
+                                crate::gui::widget_style::selection_button(
+                                    ui,
+                                    can_exact,
+                                    "Restore recorded files",
+                                ),
+                            )
+                            .on_hover_text("Restore the exact historical file selection, pin mod.io versions and verify local files. Older versions may be incompatible.")
+                            .on_disabled_hover_text("Requires a recorded file selection with all historical mod.io downloads verified.")
+                            .clicked();
+                        (confirm, exact)
+                    };
+                    let (confirm, exact) = if width >= 380.0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), actions).inner
+                        }).inner
+                    } else {
+                        actions(ui)
+                    };
                     (cancel, confirm, exact)
                 }).inner;
                 (buttons, recover)
@@ -68,16 +253,22 @@ impl HistoryWindow {
             }
             self.pending_snapshot = None;
         } else if confirm || exact {
-            self.feedback =
-                match installation_history::restore_snapshot(state, index, &entry, exact) {
-                    Ok(()) => {
-                        self.refresh(&state.dirs.data_dir);
-                        ctx.request_repaint();
-                        None
+            match installation_history::restore_snapshot(state, index, &entry, exact) {
+                Ok(()) => {
+                    self.feedback = None;
+                    self.pending_snapshot = None;
+                    self.refresh(&state.dirs.data_dir);
+                    ctx.request_repaint();
+                }
+                Err(error) => {
+                    self.snapshot_restore_error = Some(error);
+                    if exact {
+                        // Files may have changed since the initial verification.
+                        self.snapshot_cache_check = None;
                     }
-                    Err(error) => Some(error),
-                };
-            self.pending_snapshot = None;
+                    ctx.request_repaint();
+                }
+            }
         } else if cancel || modal.should_close() {
             self.pending_snapshot = None;
         }
@@ -144,5 +335,20 @@ impl HistoryWindow {
                 self.pending = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_dialog_tests {
+    use super::*;
+
+    #[test]
+    fn configuration_summary_hides_zero_counts() {
+        assert_eq!(configuration_summary([0, 0, 1, 0], false), "1 changed");
+        assert_eq!(
+            configuration_summary([2, 0, 1, 0], true),
+            "2 added, 1 changed, Reordered"
+        );
+        assert_eq!(configuration_summary([0; 4], false), "No changes");
     }
 }

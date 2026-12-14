@@ -19,6 +19,8 @@ pub(in crate::gui) struct HistoryWindow {
     feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
     pending_snapshot: Option<(usize, Entry)>,
+    snapshot_cache_check: Option<confirmation::SnapshotCacheCheck>,
+    snapshot_restore_error: Option<String>,
     recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     recovery_notice: Option<String>,
     recovery_progress: Option<(
