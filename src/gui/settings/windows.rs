@@ -663,19 +663,51 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.add(
+                        let height = ui
+                            .text_style_height(&egui::TextStyle::Heading)
+                            .max(ui.spacing().interact_size.y)
+                            .max(22.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), height),
+                            egui::Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(16.0, 16.0),
+                                    egui::Sense::hover(),
+                                );
+                                let rect = widget_style::pixel_icon_rect(
+                                    rect,
+                                    ui.ctx().pixels_per_point(),
+                                );
                                 egui::Image::new(egui::include_image!(
                                     "../../../assets/icons/settings.svg"
                                 ))
-                                .fit_to_exact_size(egui::vec2(16.0, 16.0))
-                                .tint(ui.visuals().text_color()),
-                            );
-                            ui.heading(
-                                RichText::new("Settings")
-                                    .color(widget_style::heading_color(ui.visuals())),
-                            );
-                        });
+                                .fit_to_exact_size(rect.size())
+                                .tint(ui.visuals().text_color())
+                                .paint_at(ui, rect);
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(Align::Max),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.heading(
+                                            RichText::new("Settings").color(
+                                                widget_style::heading_color(ui.visuals()),
+                                            ),
+                                        );
+                                        let description = "Configure Mintfixed and manage application preferences.";
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(description).color(
+                                                    widget_style::secondary_text_color(ui.visuals()),
+                                                ),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(description);
+                                    },
+                                );
+                            },
+                        );
                     });
                 ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
                 egui::ScrollArea::vertical().show(ui, draw);
