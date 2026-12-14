@@ -646,16 +646,22 @@ impl App {
                             }
                             if ui
                                 .add_enabled(!operation_busy, mint_text_button("Measure"))
-                                .on_hover_text("Measure the installation history file; does not delete anything.")
+                                .on_hover_text(if page {
+                                    "Measure downloaded mod files and installation history; does not delete anything."
+                                } else {
+                                    "Measure the installation history file; does not delete anything."
+                                })
                                 .clicked()
                             {
-                                window.history_storage_notice = Some(match std::fs::metadata(
+                                let history = match std::fs::metadata(
                                     self.state.dirs.data_dir.join("installation_history.json"),
                                 ) {
                                     Ok(metadata) => format!("History: {:.2} MiB", metadata.len() as f64 / 1048576.0),
                                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => "History: 0.00 MiB".into(),
                                     Err(error) => format!("Could not measure history storage: {error}"),
-                                });
+                                };
+                                let cache = page.then(|| self.state.store.cache_disk_usage());
+                                window.history_storage_notice = Some(storage_usage_notice(cache, &history));
                             }
                         });
                         if let Some(notice) = &window.history_storage_notice {
@@ -911,6 +917,17 @@ fn section_title(section: SettingsSection) -> &'static str {
     }
 }
 
+fn storage_usage_notice(cache: Option<std::io::Result<(u64, u64)>>, history: &str) -> String {
+    match cache {
+        None => history.to_owned(),
+        Some(Ok((count, bytes))) => format!(
+            "Cache: {:.2} GiB ({count} files)\n{history}",
+            bytes as f64 / 1073741824.0
+        ),
+        Some(Err(error)) => format!("Could not measure cache storage: {error}\n{history}"),
+    }
+}
+
 fn settings_path_width(width: f32) -> f32 {
     (width - 264.0).clamp(100.0, 640.0)
 }
@@ -1088,6 +1105,21 @@ mod settings_scope_tests {
         assert_eq!(settings_path_width(300.0), 100.0);
         assert!(settings_path_width(880.0) > settings_path_width(620.0));
         assert_eq!(settings_path_width(2000.0), 640.0);
+    }
+
+    #[test]
+    fn storage_usage_is_specific_to_settings_scope() {
+        let history = "History: 1.28 MiB";
+        assert_eq!(storage_usage_notice(None, history), history);
+        assert_eq!(
+            storage_usage_notice(Some(Ok((42, 1073741824))), history),
+            "Cache: 1.00 GiB (42 files)\nHistory: 1.28 MiB"
+        );
+        let error = std::io::Error::other("unavailable");
+        assert_eq!(
+            storage_usage_notice(Some(Err(error)), history),
+            "Could not measure cache storage: unavailable\nHistory: 1.28 MiB"
+        );
     }
 
     #[test]
