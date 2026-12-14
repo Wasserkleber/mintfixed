@@ -695,6 +695,7 @@ impl WindowProviderParameters {
 
 struct WindowSettings {
     scope: MainTab,
+    history_storage_notice: Option<String>,
     drg_pak_path: String,
     drg_pak_path_err: Option<String>,
     local_mod_folder: String,
@@ -711,6 +712,7 @@ impl WindowSettings {
             .unwrap_or_default();
         Self {
             scope,
+            history_storage_notice: None,
             drg_pak_path: path,
             drg_pak_path_err: None,
             local_mod_folder: state

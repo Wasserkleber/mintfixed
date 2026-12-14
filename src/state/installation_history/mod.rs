@@ -30,8 +30,7 @@ pub(super) use model::{ConfiguredMod, Context, SelectedMod};
 pub(super) use persistence::record_with_context;
 pub(super) use persistence::record_with_context_policy;
 pub(crate) use persistence::{
-    create_manual_snapshot, historical_specs, load, record_cache_update, restore_snapshot,
-    revert_change, set_snapshot_protected,
+    historical_specs, load, record_cache_update, restore_snapshot, revert_change,
 };
 pub(crate) use recency::{RecentChanges, recent_changes};
 pub(crate) use reversal::{CacheVersionCapture, RevertAction};

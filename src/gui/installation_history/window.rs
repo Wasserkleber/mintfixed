@@ -18,10 +18,8 @@ pub(in crate::gui) struct HistoryWindow {
     feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
     pending_snapshot: Option<(usize, Entry)>,
-    protection_request: Option<(usize, Entry)>,
     recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     recovery_notice: Option<String>,
-    storage_notice: Option<String>,
     recovery_progress: Option<(
         std::sync::Arc<std::sync::atomic::AtomicUsize>,
         usize,
@@ -251,59 +249,6 @@ impl HistoryWindow {
                 "Recording is disabled in Settings.",
             );
         }
-        ui.horizontal_wrapped(|ui| {
-            if self.scope == HistoryScope::Profile
-                && ui
-                    .add_enabled(
-                        !busy
-                            && self.loading.is_none()
-                            && self.error.is_none()
-                            && self.pending.is_none()
-                            && self.pending_snapshot.is_none(),
-                        crate::gui::mint_text_button("Create snapshot"),
-                    )
-                    .on_hover_text(
-                        "Save the current configuration without installing mods. No file versions are inferred.",
-                    )
-                    .clicked()
-            {
-                match installation_history::create_manual_snapshot(state) {
-                    Ok(true) => {
-                        self.recovery_notice = Some("Configuration snapshot created".into());
-                        self.refresh(&state.dirs.data_dir);
-                    }
-                    Ok(false) => {
-                        self.recovery_notice = Some("Configuration already recorded".into());
-                    }
-                    Err(error) => self.feedback = Some(error),
-                }
-            }
-            if ui
-                .add_enabled(!busy, crate::gui::mint_text_button("Storage usage"))
-                .on_hover_text(
-                    "Measure shared downloaded mod blobs and history metadata; does not delete anything.",
-                )
-                .clicked()
-            {
-                self.storage_notice = Some(match state.store.cache_disk_usage() {
-                    Ok((count, bytes)) => {
-                        let history_bytes = std::fs::metadata(
-                            state.dirs.data_dir.join("installation_history.json"),
-                        )
-                        .map_or(0, |metadata| metadata.len());
-                        format!(
-                            "{count} shared cache files: {:.2} GiB; history: {:.2} MiB",
-                            bytes as f64 / 1073741824.0,
-                            history_bytes as f64 / 1048576.0
-                        )
-                    }
-                    Err(error) => format!("Could not measure cache storage: {error}"),
-                });
-            }
-        });
-        if let Some(notice) = &self.storage_notice {
-            ui.label(notice);
-        }
         if self.recovery_busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -385,15 +330,6 @@ impl HistoryWindow {
             self.refresh_requested = false;
             self.refresh(&state.dirs.data_dir);
             ctx.request_repaint();
-        }
-        if let Some((index, entry)) = self.protection_request.take()
-            && !busy
-        {
-            match installation_history::set_snapshot_protected(&state.dirs.data_dir, index, &entry)
-            {
-                Ok(()) => self.refresh(&state.dirs.data_dir),
-                Err(error) => self.feedback = Some(error),
-            }
         }
         self.confirm_pending(&ctx, state, busy);
         self.confirm_snapshot(&ctx, state, busy);

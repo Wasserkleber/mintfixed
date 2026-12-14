@@ -178,7 +178,7 @@ pub struct Config {
     pub native_mods_last_confirmation: Option<String>,
 }
 
-/// User-selected bounds for unprotected history records. The physical mod
+/// User-selected bounds for history records. The physical mod
 /// cache is shared, so this is not a cache-download storage limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

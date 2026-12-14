@@ -198,8 +198,6 @@ pub(crate) struct Entry {
     pub(crate) profile_id: Option<String>,
     #[serde(default)]
     pub(crate) global: bool,
-    #[serde(default)]
-    pub(crate) protected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) snapshot: Option<reversal::Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

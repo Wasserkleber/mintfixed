@@ -76,10 +76,7 @@ impl HistoryWindow {
                     let font_id = egui::TextStyle::Button.resolve(ui.style());
                     let mut label = egui::text::LayoutJob::default();
                     label.wrap.max_rows = 2;
-                    let (mut title, title_kind) = entry_snapshot_title(entry);
-                    if entry.protected {
-                        title = format!("[Locked] {title}");
-                    }
+                    let (title, title_kind) = entry_snapshot_title(entry);
                     let title_color = if active {
                         foreground
                     } else {

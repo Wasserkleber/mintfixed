@@ -503,7 +503,7 @@ impl App {
                             if ui
                                 .add_enabled(!operation_busy, toggle_switch(&mut config.installation_history_enabled))
                                 .on_disabled_hover_text("Wait for the current operation to finish.")
-                                .on_hover_text("Record profile-specific installation snapshots and cache version changes, plus global Bitfix history. Retention settings below control unprotected snapshots. Historical data can include local paths; review before sharing. Off stops recording; existing history remains available.")
+                                .on_hover_text("Record profile-specific installation snapshots and cache version changes, plus global Bitfix history. Retention settings below control saved snapshots. Historical data can include local paths; review before sharing. Off stops recording; existing history remains available.")
                                 .changed()
                                 && let Err(error) = config.save()
                             {
@@ -518,7 +518,7 @@ impl App {
                             let mut changed = ui.add_enabled(
                                 !operation_busy,
                                 egui::DragValue::new(&mut retention.records_per_scope).range(1..=1000),
-                            ).on_hover_text("Unprotected records. Locked snapshots are retained. Applied on the next recorded change.").changed();
+                            ).on_hover_text("Maximum records per profile or global scope. Applied on the next recorded change.").changed();
                             ui.end_row();
                             ui.label("History retention (days):");
                             changed |= ui.add_enabled(
@@ -530,7 +530,7 @@ impl App {
                             changed |= ui.add_enabled(
                                 !operation_busy,
                                 egui::DragValue::new(&mut retention.history_mib).range(4..=128),
-                            ).on_hover_text("History metadata only, not cached mod downloads. If locked snapshots exceed this limit, recording stops instead of deleting them.").changed();
+                            ).on_hover_text("History metadata only, not cached mod downloads. Old records are removed first; the current write must fit.").changed();
                             if changed {
                                 config.installation_history_retention = retention;
                                 if let Err(error) = config.save() {
@@ -538,6 +538,33 @@ impl App {
                                     self.status_state.last_action = Some(LastAction::failure(format!("Could not save history retention: {error}")));
                                 }
                             }
+                            ui.end_row();
+                            ui.label("Storage usage:");
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(!operation_busy, mint_text_button("Measure"))
+                                    .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
+                                    .clicked()
+                                {
+                                    window.history_storage_notice = Some(match self.state.store.cache_disk_usage() {
+                                        Ok((count, bytes)) => {
+                                            let history_bytes = std::fs::metadata(
+                                                self.state.dirs.data_dir.join("installation_history.json"),
+                                            )
+                                            .map_or(0, |metadata| metadata.len());
+                                            format!(
+                                                "{count} shared cache files: {:.2} GiB; history: {:.2} MiB",
+                                                bytes as f64 / 1073741824.0,
+                                                history_bytes as f64 / 1048576.0
+                                            )
+                                        }
+                                        Err(error) => format!("Could not measure cache storage: {error}"),
+                                    });
+                                }
+                                if let Some(notice) = &window.history_storage_notice {
+                                    ui.label(notice);
+                                }
+                            });
                             ui.end_row();
                         }
 

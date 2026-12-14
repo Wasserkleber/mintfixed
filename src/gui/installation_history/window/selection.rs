@@ -76,11 +76,5 @@ mod tests {
         assert_eq!(restore_selection(&[a], Some(0), &[b]), None);
     }
 
-    #[test]
-    fn snapshot_lock_does_not_change_selection_identity() {
-        let a = entry(1, "same");
-        let mut b = a.clone();
-        b.protected = true;
-        assert_eq!(restore_selection(&[a], Some(0), &[b]), Some(0));
-    }
+
 }

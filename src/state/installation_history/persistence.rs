@@ -106,7 +106,6 @@ fn scoped_entry(
         changes,
         profile_id,
         global,
-        protected: false,
         snapshot,
         snapshot_note,
         changed_keys,
@@ -267,12 +266,10 @@ fn bounded_bytes(
     let mut position = 0;
     history.entries.retain(|entry| {
         position += 1;
-        if entry.protected || position <= keep_tail {
-            if !entry.protected {
-                *counts
-                    .entry((entry.profile_id.clone(), entry.global))
-                    .or_insert(0) += 1;
-            }
+        if position <= keep_tail {
+            *counts
+                .entry((entry.profile_id.clone(), entry.global))
+                .or_insert(0) += 1;
             return true;
         }
         if policy.days != 0 && entry.unix_seconds < cutoff {
@@ -290,12 +287,10 @@ fn bounded_bytes(
         if bytes.len() <= policy.byte_limit() {
             return Ok(bytes);
         }
-        let removable = history.entries.len().saturating_sub(keep_tail);
-        let index = history.entries[..removable]
-            .iter()
-            .position(|entry| !entry.protected)
-            .ok_or("Protected snapshots or current history exceed the storage limit; increase the limit or unlock a snapshot")?;
-        history.entries.remove(index);
+        if history.entries.len() <= keep_tail {
+            return Err("Current history exceeds the storage limit; increase the limit".into());
+        }
+        history.entries.remove(0);
     }
 }
 
@@ -348,62 +343,6 @@ pub(crate) fn historical_specs(
     Ok(pins.into_iter().map(ModSpecification::new).collect())
 }
 
-/// A manual snapshot saves the current profile configuration, not an
-/// unverified installation or a guess at which files are installed.
-pub(crate) fn create_manual_snapshot(state: &crate::state::State) -> Result<bool, String> {
-    let dir = &state.dirs.data_dir;
-    let snapshot = reversal::Snapshot::capture(state)
-        .and_then(|snapshot| snapshot.complete_configuration_backup())
-        .ok_or("Current profile contains a source that cannot be safely recorded")?;
-    let profile = state
-        .mod_data
-        .try_get_active_profile()
-        .ok_or("Active profile is missing")?;
-    let id = profile_key(&profile.id);
-    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock().map_err(|error| error.to_string())?;
-    let mut history = read_history(dir)?;
-    if history
-        .entries
-        .iter()
-        .rev()
-        .find(|entry| entry.profile_id.as_ref() == Some(&id) && entry.has_snapshot())
-        .and_then(|entry| entry.snapshot.as_ref())
-        .and_then(|snapshot| snapshot.configuration_backup())
-        .as_ref()
-        == Some(&snapshot)
-    {
-        return Ok(false);
-    }
-    history.entries.push(Entry {
-        unix_seconds: SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        mintfixed_version: mint_lib::built_info::version().to_owned(),
-        changes: Vec::new(),
-        profile_id: Some(id),
-        global: false,
-        protected: false,
-        snapshot: Some(snapshot),
-        snapshot_note: Some("Manual configuration snapshot".into()),
-        changed_keys: Vec::new(),
-    });
-    save_bounded(
-        dir,
-        &mut history,
-        state.config.installation_history_retention,
-    )?;
-    Ok(true)
-}
-
 /// Record a cache update without changing the last verified installation.
 pub(crate) fn record_cache_update(
     dir: &Path,
@@ -439,7 +378,6 @@ pub(crate) fn record_cache_update(
             changes,
             profile_id: Some(profile),
             global: false,
-            protected: false,
             snapshot: None,
             snapshot_note: Some("Cache updated".into()),
             changed_keys,
@@ -508,15 +446,12 @@ pub(crate) fn restore_snapshot(
         changes: Vec::new(),
         profile_id: profile_id.clone(),
         global: false,
-        protected: false,
         snapshot: Some(snapshot),
         snapshot_note: Some(note.to_owned()),
         changed_keys: Vec::new(),
     };
-    let mut backup_entry = make_entry(backup, "Backup before restore");
-    // A crash between the two saves leaves this locked backup available.
-    backup_entry.protected = true;
-    history.entries.push(backup_entry);
+    // Retain both new records during this transaction; later retention applies normally.
+    history.entries.push(make_entry(backup, "Backup before restore"));
     history.entries.push(make_entry(
         restored_snapshot,
         if exact_files {
@@ -570,42 +505,6 @@ fn prepare_restore_records(
         return Err("History storage limit reached; cannot create mandatory backup".into());
     }
     Ok((backup_bytes, restored_bytes))
-}
-
-/// Update a snapshot lock without changing its identity or pruning records.
-pub(crate) fn set_snapshot_protected(
-    dir: &Path,
-    index: usize,
-    expected: &Entry,
-) -> Result<(), String> {
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock().map_err(|error| error.to_string())?;
-    let mut history = read_history(dir)?;
-    let entry = history
-        .entries
-        .get_mut(index)
-        .filter(|entry| {
-            entry.unix_seconds == expected.unix_seconds
-                && entry.profile_id == expected.profile_id
-                && entry.global == expected.global
-                && entry.changes == expected.changes
-                && entry.protected == expected.protected
-                && entry.same_snapshot(expected)
-                && entry.has_snapshot()
-        })
-        .ok_or("History changed; refresh and select the snapshot again")?;
-    entry.protected = !entry.protected;
-    let bytes = serde_json::to_vec(&history).map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_BYTES {
-        return Err("History exceeds its maximum supported size".into());
-    }
-    write_history_bytes(dir, &bytes)
 }
 
 /// The size check and the write use the same serialized bytes.
@@ -697,14 +596,13 @@ pub(crate) fn revert_change(
 mod retention_tests {
     use super::*;
 
-    fn entry(timestamp: u64, locked: bool, profile: &str) -> Entry {
+    fn entry(timestamp: u64, profile: &str) -> Entry {
         Entry {
             unix_seconds: timestamp,
             mintfixed_version: "test".into(),
             changes: Vec::new(),
             profile_id: Some(profile.into()),
             global: false,
-            protected: locked,
             snapshot: None,
             snapshot_note: None,
             changed_keys: Vec::new(),
@@ -712,13 +610,13 @@ mod retention_tests {
     }
 
     #[test]
-    fn protected_records_survive_count_and_age_limits() {
+    fn age_limit_removes_old_records_except_current_write() {
         let mut history = History {
             entries: vec![
-                entry(1, true, "one"),
-                entry(2, false, "one"),
-                entry(3, false, "two"),
-                entry(4, false, "one"),
+                entry(1, "one"),
+                entry(2, "one"),
+                entry(3, "two"),
+                entry(4, "one"),
             ],
             ..Default::default()
         };
@@ -734,7 +632,7 @@ mod retention_tests {
                 .iter()
                 .map(|e| e.unix_seconds)
                 .collect::<Vec<_>>(),
-            vec![1, 4]
+            vec![4]
         );
     }
 
@@ -742,10 +640,10 @@ mod retention_tests {
     fn count_limit_applies_independently_per_scope() {
         let mut history = History {
             entries: vec![
-                entry(1, false, "one"),
-                entry(2, false, "two"),
-                entry(3, false, "one"),
-                entry(4, false, "two"),
+                entry(1, "one"),
+                entry(2, "two"),
+                entry(3, "one"),
+                entry(4, "two"),
             ],
             ..Default::default()
         };
@@ -765,19 +663,40 @@ mod retention_tests {
     }
 
     #[test]
-    fn protected_snapshot_is_not_deleted_to_satisfy_byte_limit() {
-        let mut protected = entry(1, true, "one");
-        protected.snapshot_note = Some("a".repeat(4 * 1024 * 1024));
+    fn byte_limit_prunes_old_records_before_rejecting_current_write() {
+        let mut old = entry(1, "one");
+        old.snapshot_note = Some("a".repeat(4 * 1024 * 1024));
         let mut history = History {
-            entries: vec![protected, entry(2, false, "one")],
+            entries: vec![old, entry(2, "one")],
             ..Default::default()
         };
         let policy = HistoryRetention {
             history_mib: 4,
             ..Default::default()
         };
-        assert!(bounded_bytes(&mut history, policy, 1).is_err());
-        assert!(history.entries[0].protected);
+        bounded_bytes(&mut history, policy, 1).unwrap();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].unix_seconds, 2);
+    }
+
+    #[test]
+    fn restore_transaction_retains_both_new_records_even_at_count_limit_one() {
+        let mut history = History {
+            entries: vec![entry(1, "one"), entry(2, "one"), entry(3, "one")],
+            ..Default::default()
+        };
+        let policy = HistoryRetention {
+            records_per_scope: 1,
+            ..Default::default()
+        };
+        bounded_bytes(&mut history, policy, 2).unwrap();
+        assert_eq!(
+            history.entries.iter().map(|e| e.unix_seconds).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        bounded_bytes(&mut history, policy, 1).unwrap();
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.entries[0].unix_seconds, 3);
     }
 }
 
@@ -795,7 +714,6 @@ mod restore_transaction_tests {
             changes,
             profile_id: Some("profile".into()),
             global: false,
-            protected: false,
             snapshot: None,
             snapshot_note: note.map(str::to_owned),
             changed_keys: Vec::new(),
@@ -805,8 +723,7 @@ mod restore_transaction_tests {
     #[test]
     fn precommit_record_survives_restart_without_claiming_success() {
         let dir = tempfile::tempdir().unwrap();
-        let mut backup = entry(Some("Backup before restore"), vec![]);
-        backup.protected = true;
+        let backup = entry(Some("Backup before restore"), vec![]);
         let mut history = History {
             entries: vec![backup, entry(Some("Restored configuration"), vec![])],
             ..Default::default()
@@ -816,7 +733,6 @@ mod restore_transaction_tests {
         write_history_bytes(dir.path(), &before).unwrap();
         let reopened = read_history(dir.path()).unwrap();
         assert_eq!(reopened.entries.len(), 1);
-        assert!(reopened.entries[0].protected);
         assert_eq!(
             reopened.entries[0].snapshot_note.as_deref(),
             Some("Backup before restore (completion not recorded)")
