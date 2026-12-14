@@ -219,6 +219,9 @@ pub(in crate::state::installation_history) fn build_delta(
     old: Option<&Context>,
     new: Option<&Context>,
 ) -> (Vec<Change>, Vec<String>) {
+    if old.zip(new).is_some_and(|(a, b)| a.profile != b.profile) {
+        return (Vec::new(), Vec::new());
+    }
     let mut changes = sourced_differences(before, after, old, new);
     let keys = sourced_keys(&changes);
     let Some((old, new)) = old.zip(new) else {
@@ -278,15 +281,6 @@ pub(in crate::state::installation_history) fn build_delta(
                 ));
             }
         }
-    } else {
-        candidates.push(candidate(
-            Kind::Profile,
-            "Active profile changed".into(),
-            Edit::Profile {
-                before: a.profile.clone(),
-                after: b.profile.clone(),
-            },
-        ));
     }
     list_changes(Scope::Lua, &a.lua, &b.lua, before, after, &mut candidates);
     candidates.retain(|candidate| {

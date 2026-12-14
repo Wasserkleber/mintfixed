@@ -124,14 +124,6 @@ impl Context {
         self
     }
 
-    pub(super) fn profile_transition(&self, next: &Self) -> Option<(String, String)> {
-        // Never infer names from the current profile catalog or an unverified baseline.
-        if self.profile.as_ref()? == next.profile.as_ref()? {
-            return None;
-        }
-        Some((self.profile_name.clone()?, next.profile_name.clone()?))
-    }
-
     pub(in crate::state) fn with_reversal(mut self, state: &crate::state::State) -> Self {
         if self.profile.is_some() {
             self.reversal = reversal::Snapshot::capture(state);
@@ -178,7 +170,6 @@ pub(crate) enum Change {
     Disabled(String),
     AddedToList(String),
     RemovedFromList(String),
-    ProfileSwitched,
     BitfixChanged(bool),
     Updated {
         before: String,
@@ -213,9 +204,6 @@ pub(crate) struct Entry {
     pub(super) snapshot: Option<reversal::Snapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) snapshot_note: Option<String>,
-    // Names from the two verified installations, if both were recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) profile_transition: Option<(String, String)>,
     // Hashed source identities for recency sorting, including read-only changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) changed_keys: Vec<String>,
@@ -311,9 +299,6 @@ pub(super) struct ProfileBaseline {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct History {
     pub(super) schema: u32,
-    pub(super) baseline: Option<Vec<SelectedMod>>,
-    #[serde(default)]
-    pub(super) context: Option<Context>,
     pub(super) entries: Vec<Entry>,
     #[serde(default)]
     pub(super) profiles: std::collections::BTreeMap<String, ProfileBaseline>,
@@ -325,8 +310,6 @@ impl Default for History {
     fn default() -> Self {
         Self {
             schema: SCHEMA,
-            baseline: None,
-            context: None,
             entries: Vec::new(),
             profiles: Default::default(),
             global_baseline: None,

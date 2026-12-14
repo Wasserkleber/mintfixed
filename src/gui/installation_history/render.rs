@@ -34,7 +34,6 @@ pub(super) fn change_display(change: &Change) -> (&str, String) {
         Change::Disabled(name) => ("Disabled", name.clone()),
         Change::AddedToList(name) => ("Added", name.clone()),
         Change::RemovedFromList(name) => ("Removed", name.clone()),
-        Change::ProfileSwitched => ("Profile switched", String::new()),
         Change::BitfixChanged(enabled) => (
             if *enabled {
                 "Bitfix enabled"
@@ -129,7 +128,7 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
         "Removed" | "Deleted" | "Unselected" | "Disabled" | "Bitfix disabled" => {
             ui.visuals().warn_fg_color
         }
-        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Profile switched" => {
+        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" => {
             if dark {
                 egui::Color32::from_rgb(130, 178, 232)
             } else {

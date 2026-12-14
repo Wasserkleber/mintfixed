@@ -56,10 +56,6 @@ pub(super) enum Edit {
         before: String,
         after: String,
     },
-    Profile {
-        before: String,
-        after: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,16 +182,6 @@ pub(super) fn set_rows(
 
 pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), String> {
     let target = match edit {
-        Edit::Profile { before, after } => {
-            if data.active_profile != profile_name(data, after)? {
-                return Err("Active profile changed again".into());
-            }
-            let name = profile_name(data, before)?;
-            data.validate_profile_references(&name)
-                .map_err(|e| e.to_string())?;
-            data.active_profile = name;
-            return Ok(());
-        }
         Edit::Member {
             profile,
             before,
@@ -452,7 +438,6 @@ impl RevertAction {
             | Edit::Move { target, .. } => Some(&target.id),
             Edit::Member { after, .. } => Some(&after.id),
             Edit::GroupVersion { member, .. } => Some(member),
-            Edit::Profile { .. } => None,
         }
     }
 

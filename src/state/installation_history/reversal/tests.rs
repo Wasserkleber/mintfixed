@@ -237,7 +237,6 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
             protected: false,
             snapshot: None,
             snapshot_note: None,
-            profile_transition: None,
             changed_keys: Vec::new(),
         });
     }
@@ -448,7 +447,6 @@ fn group_details_exclude_members_that_were_already_disabled() {
         protected: false,
         snapshot: None,
         snapshot_note: None,
-        profile_transition: None,
         changed_keys: changed_selection_keys(&before, &[]),
     }]);
     assert_eq!(recent.rank("a", "a.pak"), Some(0));
@@ -747,7 +745,6 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
         protected: false,
         snapshot: None,
         snapshot_note: None,
-        profile_transition: None,
         changed_keys: vec![],
     };
     let recent = recent_from_entries(&[entry]);
@@ -833,7 +830,6 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             protected: false,
             snapshot: None,
             snapshot_note: None,
-            profile_transition: None,
             changed_keys: vec![],
         };
         let recent = recent_from_entries(&[entry]);
@@ -888,7 +884,6 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             protected: false,
             snapshot: None,
             snapshot_note: None,
-            profile_transition: None,
             changed_keys: keys,
         },
         Entry {
@@ -900,7 +895,6 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             protected: false,
             snapshot: None,
             snapshot_note: None,
-            profile_transition: None,
             changed_keys: vec![c.config_key],
         },
     ];

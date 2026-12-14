@@ -36,9 +36,9 @@ pub(crate) use persistence::{
 pub(crate) use recency::{RecentChanges, recent_changes};
 pub(crate) use reversal::{CacheVersionCapture, RevertAction};
 
-use diff::{SourcedChange, differences, sourced_differences, sourced_keys};
+use diff::{SourcedChange, sourced_differences, sourced_keys};
 #[cfg(test)]
-use diff::{changed_selection_keys, contextual_differences};
+use diff::{changed_selection_keys, contextual_differences, differences};
 use model::{History, ProfileBaseline, config_key, mod_label, modio_identity};
 #[cfg(test)]
 use persistence::mark_reverted;

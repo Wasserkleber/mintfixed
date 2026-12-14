@@ -56,7 +56,6 @@ impl HistoryWindow {
                     .selected_text(match self.scope {
                         HistoryScope::Profile => "Active profile",
                         HistoryScope::Global => "Global (Bitfix)",
-                        HistoryScope::Legacy => "Legacy history",
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
@@ -68,11 +67,6 @@ impl HistoryWindow {
                             &mut self.scope,
                             HistoryScope::Global,
                             "Global (Bitfix)",
-                        );
-                        ui.selectable_value(
-                            &mut self.scope,
-                            HistoryScope::Legacy,
-                            "Legacy history",
                         );
                     });
                 let width = (ui.available_width() - 280.0).clamp(100.0, 360.0);
@@ -137,6 +131,5 @@ mod tests {
         assert!(Category::Order.matches(&change));
         assert!(!Category::Updated.matches(&change));
         assert!(Category::Enabled.matches(&Change::BitfixChanged(false)));
-        assert!(Category::Other.matches(&Change::ProfileSwitched));
     }
 }

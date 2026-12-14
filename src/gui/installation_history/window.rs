@@ -6,7 +6,6 @@ enum HistoryScope {
     #[default]
     Profile,
     Global,
-    Legacy,
 }
 
 #[derive(Default)]
@@ -195,7 +194,6 @@ impl HistoryWindow {
                     && !entry.global
             }
             HistoryScope::Global => entry.global,
-            HistoryScope::Legacy => !entry.global && entry.profile_id.is_none(),
         }
     }
 
@@ -343,7 +341,7 @@ impl HistoryWindow {
             ui.colored_label(ui.visuals().error_fg_color, error);
             // Old entries may be visible after an unsuccessful refresh, but never offer reversal.
         }
-        let busy = busy || self.error.is_some() || self.scope == HistoryScope::Legacy;
+        let busy = busy || self.error.is_some();
         let query = self.search.trim().to_lowercase();
         let selected_visible = self
             .selected

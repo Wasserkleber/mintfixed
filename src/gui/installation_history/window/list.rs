@@ -80,9 +80,7 @@ impl HistoryWindow {
                     if entry.protected {
                         title = format!("[Locked] {title}");
                     }
-                    let title_color = if title_kind == Some("Profile switched") {
-                        change_color(ui, "Profile switched")
-                    } else if active {
+                    let title_color = if active {
                         foreground
                     } else {
                         title_kind.map_or_else(
@@ -159,9 +157,6 @@ impl HistoryWindow {
 
 // Snapshot titles describe recorded changes, not filtered subsets.
 fn snapshot_kind(change: &Change) -> (&str, String) {
-    if matches!(change, Change::Reversible(action) if action.summary == "Active profile changed") {
-        return ("Profile switched", String::new());
-    }
     change_display(change)
 }
 
@@ -184,33 +179,17 @@ fn snapshot_category(kind: &str) -> &'static str {
     }
 }
 
-// Use recorded names, not the current configuration: old profiles may be renamed
-// or deleted. Plain "to" avoids the missing arrow glyph in some Mintfixed fonts.
 fn entry_snapshot_title(entry: &Entry) -> (String, Option<&str>) {
     if let Some(note) = &entry.snapshot_note {
         return (note.clone(), None);
     }
-    let (title, kind) = snapshot_title(&entry.changes);
-    if kind == Some("Profile switched")
-        && let Some((before, after)) = &entry.profile_transition
-        && !before.trim().is_empty()
-        && !after.trim().is_empty()
-    {
-        return (format!("{before} to {after}"), kind);
-    }
-    (title, kind)
+    snapshot_title(&entry.changes)
 }
 
 fn snapshot_title(changes: &[Change]) -> (String, Option<&str>) {
     let Some(first) = changes.first() else {
         return ("Installation snapshot".into(), None);
     };
-    if changes.iter().any(|change| {
-        matches!(change, Change::ProfileSwitched)
-            || matches!(change, Change::Reversible(action) if action.summary == "Active profile changed")
-    }) {
-        return ("Profile switched".into(), Some("Profile switched"));
-    }
     let (kind, detail) = snapshot_kind(first);
     if changes.len() == 1 {
         let title = if detail.is_empty() {
@@ -350,7 +329,7 @@ mod snapshot_title_tests {
     }
 
     #[test]
-    fn snapshot_titles_summarize_all_changes_without_guessing_a_profile_switch() {
+    fn snapshot_titles_summarize_all_changes() {
         let selected = Change::Added("a.pak".into());
         let removed = Change::Removed("b.pak".into());
         let enabled = Change::Enabled("c.pak".into());
@@ -368,31 +347,6 @@ mod snapshot_title_tests {
             snapshot_title(&[selected.clone(), removed, enabled, disabled]).0,
             "1 disabled, 1 enabled, 1 selected, 1 more"
         );
-        assert_eq!(
-            snapshot_title(&[selected, Change::ProfileSwitched]).0,
-            "Profile switched"
-        );
-    }
-
-    #[test]
-    fn named_profile_switch_title_uses_historical_names_and_legacy_fallback() {
-        let mut entry: Entry = serde_json::from_value(serde_json::json!({
-            "unix_seconds": 1,
-            "mintfixed_version": "test",
-            "changes": ["ProfileSwitched", {"Added": "example.pak"}]
-        }))
-        .unwrap();
-        assert_eq!(
-            entry_snapshot_title(&entry),
-            ("Profile switched".into(), Some("Profile switched"))
-        );
-        entry.profile_transition = Some(("Default".into(), "Modded".into()));
-        assert_eq!(
-            entry_snapshot_title(&entry),
-            ("Default to Modded".into(), Some("Profile switched"))
-        );
-        entry.changes = vec![Change::AddedToList("a.pak".into())];
-        assert_eq!(entry_snapshot_title(&entry).0, "Added a.pak");
     }
 
     #[test]

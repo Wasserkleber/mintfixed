@@ -1,7 +1,7 @@
 use super::*;
 
 fn record(dir: &Path, selection: Option<(&str, Vec<SelectedMod>)>) -> Result<(), String> {
-    record_with_context(dir, selection, None)
+    record_with_context(dir, selection, Some(context("test-profile", &[], false)))
 }
 
 fn context(profile: &str, mods: &[(&str, bool)], bitfix: bool) -> Context {
@@ -47,7 +47,7 @@ fn profile_switch_does_not_claim_removal() {
     let after = context("new", &[], false);
     assert_eq!(
         contextual_differences(&selection(&["a.pak"]), &[], Some(&before), Some(&after)),
-        [Change::ProfileSwitched, Change::Removed("a.pak".into())]
+        []
     );
 }
 
@@ -78,14 +78,24 @@ fn lua_content_change_and_global_toggle_are_detected() {
 }
 
 #[test]
-fn schema_two_preserves_events_and_establishes_new_baseline() {
+fn obsolete_development_schemas_are_discarded_without_migration() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join(FILE_NAME), br#"{"schema":2,"baseline":[{"key":"old","version":"old","label":"a"}],"entries":[{"unix_seconds":1,"mintfixed_version":"old","changes":[{"Removed":"b"}]}]}"#).unwrap();
-    let history = read_history(dir.path()).unwrap();
-    assert!(history.baseline.is_none());
-    assert_eq!(history.entries[0].changes, [Change::Removed("b".into())]);
-    save(dir.path(), &["a"]);
-    assert_eq!(load(dir.path()).unwrap().len(), 1);
+    let path = dir.path().join(FILE_NAME);
+    for schema in 2..=4 {
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema": schema,
+                "entries": [{"changes": ["ProfileSwitched"]}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(load(dir.path()).unwrap().is_empty());
+        save(dir.path(), &["a"]);
+        assert!(load(dir.path()).unwrap().is_empty());
+        assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 1);
+    }
 }
 
 fn selection(names: &[&str]) -> Vec<SelectedMod> {
@@ -196,16 +206,43 @@ fn retention_is_bounded() {
 }
 
 #[test]
-fn legacy_snapshots_are_converted_without_fabricating_a_baseline() {
+fn obsolete_snapshot_arrays_are_discarded() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join(FILE_NAME), br#"[{"unix_seconds":1,"mintfixed_version":"old","mods":["a","b"]},{"unix_seconds":2,"mintfixed_version":"old","mods":["a","c"]}]"#).unwrap();
-    assert_eq!(
-        load(dir.path()).unwrap()[0].changes,
-        [Change::Removed("b".into()), Change::Added("c".into())]
-    );
+    fs::write(dir.path().join(FILE_NAME), br#"[{"mods":["a","b"]},{"mods":["a","c"]}]"#)
+        .unwrap();
+    assert!(load(dir.path()).unwrap().is_empty());
     save(dir.path(), &["a", "c"]);
+    assert!(load(dir.path()).unwrap().is_empty());
+    assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 1);
+}
+
+#[test]
+fn unscoped_development_entries_are_removed_but_scoped_history_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    save(dir.path(), &["a"]);
+    save(dir.path(), &["b"]);
+    let path = dir.path().join(FILE_NAME);
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["entries"].as_array_mut().unwrap().insert(
+        0,
+        serde_json::json!({"changes": ["ProfileSwitched"]}),
+    );
+    fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
     assert_eq!(load(dir.path()).unwrap().len(), 1);
-    assert!(read_history(dir.path()).unwrap().baseline.is_some());
+    save(dir.path(), &["c"]);
+    let entries = load(dir.path()).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|entry| entry.profile_id.is_some()));
+}
+
+#[test]
+fn unverified_installations_never_record_unscoped_events() {
+    let dir = tempfile::tempdir().unwrap();
+    save(dir.path(), &["a"]);
+    record_with_context(dir.path(), Some(("test", selection(&["b"]))), None).unwrap();
+    record_with_context(dir.path(), Some(("test", selection(&["c"]))), None).unwrap();
+    save(dir.path(), &["d"]);
+    assert!(load(dir.path()).unwrap().is_empty());
 }
 
 #[test]
@@ -281,25 +318,3 @@ fn disabling_history_invalidates_all_profile_baselines() {
     assert!(load(dir.path()).unwrap().is_empty());
 }
 
-#[test]
-fn history_profile_names_are_optional_and_do_not_infer_unverified_switches() {
-    let old = Context::new(Some("a"), Vec::new(), false).with_profile_name("A");
-    let renamed = Context::new(Some("a"), Vec::new(), false).with_profile_name("Renamed");
-    let unknown = Context::new(None, Vec::new(), false).with_profile_name("Unknown");
-    assert_eq!(old.profile_transition(&renamed), None);
-    assert_eq!(old.profile_transition(&unknown), None);
-    assert_eq!(unknown.profile_name, None);
-    let entry: Entry = serde_json::from_value(serde_json::json!({
-        "unix_seconds": 1,
-        "mintfixed_version": "test",
-        "changes": ["ProfileSwitched"]
-    }))
-    .unwrap();
-    assert_eq!(entry.profile_transition, None);
-    assert!(
-        serde_json::to_value(entry)
-            .unwrap()
-            .get("profile_transition")
-            .is_none()
-    );
-}

@@ -1,15 +1,5 @@
 use super::*;
 
-// Older versions wrote complete snapshots. Convert them to differences on read.
-// Their labels lack reliable source identities and local digests, so establish a
-// fresh baseline at the next verified installation instead of inventing changes.
-#[derive(Deserialize)]
-struct LegacyEntry {
-    unix_seconds: u64,
-    mintfixed_version: String,
-    mods: Vec<String>,
-}
-
 pub(super) fn read_history(dir: &Path) -> Result<History, String> {
     let file = match File::open(dir.join(FILE_NAME)) {
         Ok(file) => file,
@@ -23,66 +13,26 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
     if bytes.len() > MAX_BYTES {
         return Err("Installation history exceeds its storage limit".into());
     }
-    if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
-        let legacy: Vec<LegacyEntry> =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        let mut history = History::default();
-        let mut previous: Option<Vec<SelectedMod>> = None;
-        for entry in legacy {
-            let mods: Vec<_> = entry
-                .mods
-                .iter()
-                .map(|label| SelectedMod::new(label, None, None))
-                .collect();
-            if let Some(before) = previous.as_deref() {
-                let changes = differences(before, &mods);
-                if !changes.is_empty() {
-                    history.entries.push(Entry {
-                        unix_seconds: entry.unix_seconds,
-                        mintfixed_version: entry.mintfixed_version,
-                        changes,
-                        profile_id: None,
-                        global: false,
-                        protected: false,
-                        snapshot: None,
-                        snapshot_note: None,
-                        profile_transition: None,
-                        changed_keys: Vec::new(),
-                    });
-                }
-            }
-            previous = Some(mods);
-        }
-        return Ok(history);
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    // Pre-profile history was development-only and has no reliable ownership.
+    // Discard it rather than reconstructing misleading events. Unknown schemas
+    // and malformed current history still fail closed.
+    if value.is_array() || matches!(value["schema"].as_u64(), Some(2..=4)) {
+        return Ok(History::default());
     }
-    let mut history: History = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    if history.schema == 2 {
-        // Previous history has no complete configured membership or installed Lua digests.
-        // Preserve the events, but do not infer classifications or script updates retroactively.
-        history.schema = SCHEMA;
-        history.baseline = None;
-        history.context = None;
-    }
-    if history.schema == 3 {
-        // Preserve older records. The next verified install establishes reversal data.
-        history.schema = 4;
-    }
-    if history.schema == 4 {
-        // Only the most recent baseline has verified ownership. Old events
-        // remain available as legacy history rather than guessing ownership.
-        if let (Some(mods), Some(context)) = (history.baseline.take(), history.context.take())
-            && let Some(id) = context.profile.clone()
-        {
-            history
-                .profiles
-                .insert(id, scoped_baseline(&mods, &context, false));
-            history.global_baseline = Some(scoped_baseline(&mods, &context, true));
-        }
-        history.schema = SCHEMA;
-    }
-    if history.schema != SCHEMA {
+    if value["schema"].as_u64() != Some(u64::from(SCHEMA)) {
         return Err("Unsupported installation history schema".into());
     }
+    let entries = value["entries"]
+        .as_array_mut()
+        .ok_or("Invalid installation history entries")?;
+    // Earlier schema 5 development builds could still write unscoped entries.
+    // Remove only those records, preserving profile and global history.
+    entries.retain(|entry| {
+        entry["global"].as_bool() == Some(true) || entry["profile_id"].is_string()
+    });
+    let history = serde_json::from_value(value).map_err(|error| error.to_string())?;
     Ok(history)
 }
 
@@ -131,7 +81,7 @@ fn scoped_entry(
         },
     );
     // A real captured first installation is a restorable configuration.
-    // Unknown/legacy baselines still do not invent entries.
+    // An uncaptured first installation does not invent an entry.
     if changes.is_empty() {
         let previous_snapshot = previous.and_then(|previous| {
             previous
@@ -160,7 +110,6 @@ fn scoped_entry(
         protected: false,
         snapshot,
         snapshot_note,
-        profile_transition: None,
         changed_keys,
     })
 }
@@ -269,8 +218,6 @@ pub(in crate::state) fn record_with_context_policy(
             if previous.is_some_and(|p| p.mods == profile.mods && p.context == profile.context)
                 && previous_global
                     .is_some_and(|p| p.mods == global.mods && p.context == global.context)
-                && history.baseline.is_none()
-                && history.context.is_none()
             {
                 return Ok(());
             }
@@ -285,58 +232,15 @@ pub(in crate::state) fn record_with_context_policy(
             }
             history.profiles.insert(id, profile);
             history.global_baseline = Some(global);
-            history.baseline = None;
-            history.context = None;
         }
-        Some((version, mods)) => {
-            // Unverified installs cannot safely bridge two verified baselines.
-            history.profiles.clear();
-            history.global_baseline = None;
-            if history.baseline.as_ref() == Some(&mods) && history.context == context {
+        _ => {
+            // Disabled or unverified installations break the comparison chain.
+            // Never compare selections without a verified profile identity.
+            if history.profiles.is_empty() && history.global_baseline.is_none() {
                 return Ok(());
             }
-            if let Some(before) = history.baseline.as_deref() {
-                let (changes, changed_keys) = reversal::build_delta(
-                    before,
-                    &mods,
-                    history.context.as_ref(),
-                    context.as_ref(),
-                );
-                if !changes.is_empty() {
-                    let profile_transition = history
-                        .context
-                        .as_ref()
-                        .zip(context.as_ref())
-                        .and_then(|(old, new)| old.profile_transition(new));
-                    history.entries.push(Entry {
-                        unix_seconds: SystemTime::now()
-                            .duration_since(SystemTime::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs(),
-                        mintfixed_version: version.to_owned(),
-                        changes,
-                        profile_id: None,
-                        global: false,
-                        protected: false,
-                        snapshot: None,
-                        snapshot_note: None,
-                        profile_transition,
-                        changed_keys,
-                    });
-                }
-            }
-            history.baseline = Some(mods);
-            history.context = context;
-        }
-        None => {
-            let had_context = history.context.take().is_some();
-            let had_scoped =
-                !history.profiles.is_empty() || history.global_baseline.take().is_some();
             history.profiles.clear();
             history.global_baseline = None;
-            if history.baseline.take().is_none() && !had_context && !had_scoped {
-                return Ok(());
-            }
         }
     }
     save_bounded(dir, &mut history, policy)
@@ -491,7 +395,6 @@ pub(crate) fn create_manual_snapshot(state: &crate::state::State) -> Result<bool
         protected: false,
         snapshot: Some(snapshot),
         snapshot_note: Some("Manual configuration snapshot".into()),
-        profile_transition: None,
         changed_keys: Vec::new(),
     });
     save_bounded(
@@ -540,7 +443,6 @@ pub(crate) fn record_cache_update(
             protected: false,
             snapshot: None,
             snapshot_note: Some("Cache updated".into()),
-            profile_transition: None,
             changed_keys,
         });
     }
@@ -610,7 +512,6 @@ pub(crate) fn restore_snapshot(
         protected: false,
         snapshot: Some(snapshot),
         snapshot_note: Some(note.to_owned()),
-        profile_transition: None,
         changed_keys: Vec::new(),
     };
     let mut backup_entry = make_entry(backup, "Backup before restore");
@@ -807,7 +708,6 @@ mod retention_tests {
             protected: locked,
             snapshot: None,
             snapshot_note: None,
-            profile_transition: None,
             changed_keys: Vec::new(),
         }
     }
@@ -899,7 +799,6 @@ mod restore_transaction_tests {
             protected: false,
             snapshot: None,
             snapshot_note: note.map(str::to_owned),
-            profile_transition: None,
             changed_keys: Vec::new(),
         }
     }
