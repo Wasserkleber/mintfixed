@@ -22,6 +22,8 @@ pub(in crate::gui) struct HistoryWindow {
     protection_request: Option<(usize, Entry)>,
     recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     recovery_notice: Option<String>,
+    storage_notice: Option<String>,
+    recovery_progress: Option<(std::sync::Arc<std::sync::atomic::AtomicUsize>, usize, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     search: String,
     reversible_only: bool,
     category: Category,
@@ -121,15 +123,26 @@ impl HistoryWindow {
         self.recovery = Some(receiver);
         self.recovery_notice = None;
         self.feedback = None;
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let count = requests.len();
+        self.recovery_progress = Some((progress.clone(), count, cancelled.clone()));
         tokio::spawn(async move {
-            let count = requests.len();
             let result = async {
                 for (spec, hash) in requests {
-                    store.recover_historical_mod(&spec, &hash).await
+                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("Recovery cancelled; already verified files remain cached".into());
+                    }
+                    store
+                        .recover_historical_mod(&spec, &hash)
+                        .await
                         .map_err(|error| format!("{}: {error}", spec.url))?;
+                    progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    ctx.request_repaint();
                 }
                 Ok(count)
-            }.await;
+            }
+            .await;
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -234,10 +247,50 @@ impl HistoryWindow {
                 "Recording is disabled in Settings.",
             );
         }
+        if self.scope == HistoryScope::Profile && ui.add_enabled(
+            !busy && self.loading.is_none() && self.error.is_none()
+                && self.pending.is_none() && self.pending_snapshot.is_none(),
+            crate::gui::mint_text_button("Create snapshot"),
+        ).on_hover_text("Save the current configuration without installing mods. No file versions are inferred.").clicked()
+        {
+            match installation_history::create_manual_snapshot(state) {
+                Ok(true) => {
+                    self.recovery_notice = Some("Configuration snapshot created".into());
+                    self.refresh(&state.dirs.data_dir);
+                }
+                Ok(false) => self.recovery_notice = Some("Configuration already recorded".into()),
+                Err(error) => self.feedback = Some(error),
+            }
+        }
+        if ui.add_enabled(!busy, crate::gui::mint_text_button("Storage usage"))
+            .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
+            .clicked()
+        {
+            self.storage_notice = Some(match state.store.cache_disk_usage() {
+                Ok((count, bytes)) => {
+                    let history_bytes = std::fs::metadata(state.dirs.data_dir.join("installation_history.json")).map_or(0, |metadata| metadata.len());
+                    format!("{count} shared cache files: {:.2} GiB; history: {:.2} MiB",
+                        bytes as f64 / 1073741824.0, history_bytes as f64 / 1048576.0)
+                }
+                Err(error) => format!("Could not measure cache storage: {error}"),
+            });
+        }
+        if let Some(notice) = &self.storage_notice {
+            ui.label(notice);
+        }
         if self.recovery_busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Verifying historical files...");
+                if let Some((progress, total, cancelled)) = &self.recovery_progress {
+                    let done = progress.load(std::sync::atomic::Ordering::Relaxed);
+                    ui.label(format!("Historical files: {done}/{total}"));
+                    if ui.add_enabled(
+                        !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                        crate::gui::mint_text_button("Cancel"),
+                    ).on_hover_text("Stop after the current file finishes").clicked() {
+                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
             });
         }
         if let Some(message) = &self.recovery_notice {

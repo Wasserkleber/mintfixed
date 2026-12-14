@@ -1203,3 +1203,20 @@ fn group_version_revert_pins_slug_and_preserves_original_group() {
     assert_eq!(data.groups["default"].mods[0].spec.url, spec);
     assert!(apply_edit(&mut data, &edit).is_err());
 }
+
+#[test]
+fn restoration_preview_distinguishes_membership_edits_and_reordering() {
+    let (mut data, _) = fixture();
+    let snapshot = Snapshot::capture_data(&data).unwrap();
+    let profile = data.profiles.get_mut("default").unwrap();
+    profile.mods.remove(0);
+    if let ModOrGroup::Individual(mc) = &mut profile.mods[0] {
+        mc.enabled = false;
+    }
+    profile.mods.push(ModOrGroup::Individual(mod_config("c", "c.pak", true)));
+    let preview = snapshot.preview(&data).unwrap();
+    assert_eq!(preview.added, ["a.pak"]);
+    assert_eq!(preview.removed, ["c.pak"]);
+    assert_eq!(preview.changed, ["b.pak"]);
+    assert!(!preview.reordered);
+}

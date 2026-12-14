@@ -467,10 +467,19 @@ impl RevertAction {
         }
     }
 
+    pub(in crate::state::installation_history) fn cached_after_spec(&self) -> Option<String> {
+        let guard = self.cache_guard.as_ref()?;
+        let source = self.historical_spec()?.split('#').next()?;
+        Some(format!("{source}#{}/{}", guard.current.0, guard.current.1))
+    }
+
     pub(crate) fn recovery_request(&self) -> Option<(crate::providers::ModSpecification, String)> {
         let guard = self.cache_guard.as_ref()?;
         let url = self.historical_spec()?;
-        Some((crate::providers::ModSpecification::new(url.to_owned()), guard.old_hash.clone()))
+        Some((
+            crate::providers::ModSpecification::new(url.to_owned()),
+            guard.old_hash.clone(),
+        ))
     }
 
     pub(crate) fn copies_group(&self) -> bool {

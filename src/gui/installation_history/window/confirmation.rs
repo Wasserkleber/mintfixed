@@ -12,6 +12,33 @@ impl HistoryWindow {
                 ui.colored_label(ui.visuals().warn_fg_color, "This replaces the active profile's current mod list, settings, and ordering.");
                 ui.label("A backup of the current configuration is mandatory. Changed or deleted groups are restored as independent copies if their historical definitions are available.");
                 ui.label("Global Bitfix, DLLs and Crash Reporter are unchanged.");
+                match entry.restore_preview(state) {
+                    Ok(preview) => {
+                        ui.label(format!("{} added, {} removed, {} changed, {} groups copied",
+                            preview.added.len(), preview.removed.len(), preview.changed.len(), preview.groups_to_copy.len()));
+                        if preview.reordered {
+                            ui.label("Existing entries will be reordered.");
+                        }
+                        if let Some(count) = preview.recorded_files {
+                            ui.label(format!("{count} recorded files in this snapshot"));
+                        }
+                        ui.collapsing("View changes", |ui| {
+                            egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                                for (label, rows) in [
+                                    ("Add", &preview.added),
+                                    ("Remove", &preview.removed),
+                                    ("Change", &preview.changed),
+                                    ("Copy group", &preview.groups_to_copy),
+                                ] {
+                                    for row in rows {
+                                        ui.label(format!("{label}: {row}"));
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    Err(error) => { ui.colored_label(ui.visuals().error_fg_color, error); }
+                }
                 ui.label("Restore configuration keeps floating versions. Restore recorded files pins the exact cached mod.io files, verifies local files, and creates independent copies of shared groups if necessary. Recover files downloads missing or corrupted mod.io versions and checks their recorded SHA-256. Restoration remains blocked until all required files can be verified.");
                 ui.colored_label(ui.visuals().warn_fg_color, "Older mod versions may be incompatible with the current game. Historical downloads cannot always be recovered.");
                 ui.label("This does not install mods. Review the restored configuration before installing.");

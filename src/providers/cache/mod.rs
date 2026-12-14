@@ -262,6 +262,25 @@ impl BlobCache {
         Ok(BlobRef(hash))
     }
 
+    pub(super) fn disk_usage(&self) -> std::io::Result<(u64, u64)> {
+        let mut bytes = 0_u64;
+        let mut count = 0_u64;
+        for entry in std::fs::read_dir(&self.path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.len() != 64 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let metadata = entry.metadata()?;
+            if entry.file_type()?.is_file() {
+                count += 1;
+                bytes = bytes.saturating_add(metadata.len());
+            }
+        }
+        Ok((count, bytes))
+    }
+
     pub(super) fn hash_of(&self, blob: &BlobRef) -> Option<String> {
         (blob.0.len() == 64 && blob.0.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| self.get_path(blob))

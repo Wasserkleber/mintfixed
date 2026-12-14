@@ -344,6 +344,16 @@ pub(crate) fn historical_specs(
             );
         }
         for change in &entry.changes {
+            if let Change::Updated { after, .. } = change
+                && modio::pinned_file(after).is_some()
+            {
+                pins.insert(after.clone());
+            }
+            if let Change::Reversible(action) = change
+                && let Some(source) = action.cached_after_spec()
+            {
+                pins.insert(source);
+            }
             let source = match change {
                 Change::Updated { before, .. } => Some(before.as_str()),
                 Change::Reversible(action) => action.historical_spec(),
@@ -364,6 +374,52 @@ pub(crate) fn historical_specs(
         }
     }
     Ok(pins.into_iter().map(ModSpecification::new).collect())
+}
+
+/// A manual snapshot saves the current profile configuration, not an
+/// unverified installation or a guess at which files are installed.
+pub(crate) fn create_manual_snapshot(state: &crate::state::State) -> Result<bool, String> {
+    let dir = &state.dirs.data_dir;
+    let snapshot = reversal::Snapshot::capture(state)
+        .and_then(|snapshot| snapshot.configuration_backup())
+        .ok_or("Current profile contains a source that cannot be safely recorded")?;
+    let profile = state.mod_data.try_get_active_profile().ok_or("Active profile is missing")?;
+    let id = profile_key(&profile.id);
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_NAME))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| error.to_string())?;
+    let mut history = read_history(dir)?;
+    if history.entries.iter().rev()
+        .find(|entry| entry.profile_id.as_ref() == Some(&id) && entry.has_snapshot())
+        .and_then(|entry| entry.snapshot.as_ref())
+        .and_then(|snapshot| snapshot.configuration_backup())
+        .as_ref() == Some(&snapshot)
+    {
+        return Ok(false);
+    }
+    history.entries.push(Entry {
+        unix_seconds: SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        mintfixed_version: mint_lib::built_info::version().to_owned(),
+        changes: Vec::new(),
+        profile_id: Some(id),
+        global: false,
+        protected: false,
+        snapshot: Some(snapshot),
+        snapshot_note: Some("Manual configuration snapshot".into()),
+        profile_transition: None,
+        changed_keys: Vec::new(),
+    });
+    save_bounded(dir, &mut history, state.config.installation_history_retention)?;
+    Ok(true)
 }
 
 /// Record a cache update without changing the last verified installation.
@@ -477,9 +533,10 @@ pub(crate) fn restore_snapshot(
         profile_transition: None,
         changed_keys: Vec::new(),
     };
-    history
-        .entries
-        .push(make_entry(backup, "Backup before restore"));
+    let mut backup_entry = make_entry(backup, "Backup before restore");
+    // A crash between the two saves leaves this locked backup available.
+    backup_entry.protected = true;
+    history.entries.push(backup_entry);
     // Encode both states before committing either. Never prune the mandatory
     // backup or the restoration record in order to satisfy the limit.
     let mut backup_history = history.clone();
@@ -496,7 +553,13 @@ pub(crate) fn restore_snapshot(
     // Use the same retained records in the pre-restore file; a failed restore
     // must not introduce a record claiming restoration succeeded.
     backup_history.entries = history.entries[..history.entries.len() - 1].to_vec();
+    if let Some(backup) = backup_history.entries.last_mut() {
+        backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
+    }
     let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
+    if backup_bytes.len() > policy.byte_limit() {
+        return Err("History storage limit reached; cannot create mandatory backup".into());
+    }
     write_history_bytes(&dir, &backup_bytes)?;
     let previous = std::mem::replace(&mut **state.mod_data, restored);
     if let Err(error) = state.mod_data.save() {

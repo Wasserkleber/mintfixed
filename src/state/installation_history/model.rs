@@ -221,7 +221,24 @@ pub(crate) struct Entry {
     pub(super) changed_keys: Vec<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct RestorePreview {
+    pub(crate) added: Vec<String>,
+    pub(crate) removed: Vec<String>,
+    pub(crate) changed: Vec<String>,
+    pub(crate) groups_to_copy: Vec<String>,
+    pub(crate) reordered: bool,
+    pub(crate) recorded_files: Option<usize>,
+}
+
 impl Entry {
+    pub(crate) fn restore_preview(
+        &self,
+        state: &crate::state::State,
+    ) -> Result<RestorePreview, String> {
+        self.snapshot.as_ref().ok_or("No restorable snapshot")?.preview(&state.mod_data)
+    }
+
     pub(crate) fn has_snapshot(&self) -> bool {
         self.snapshot.is_some()
     }
@@ -249,12 +266,20 @@ impl Entry {
             if modio::pinned_file(&file.label).is_none() {
                 return Err("Snapshot contains a mod.io source without an exact file ID".into());
             }
-            let hash = file.blob_hash.ok_or("Historical file hash was not recorded")?;
-            if requests.insert(file.label, hash.clone()).is_some_and(|old| old != hash) {
+            let hash = file
+                .blob_hash
+                .ok_or("Historical file hash was not recorded")?;
+            if requests
+                .insert(file.label, hash.clone())
+                .is_some_and(|old| old != hash)
+            {
                 return Err("Snapshot contains conflicting historical file hashes".into());
             }
         }
-        Ok(requests.into_iter().map(|(url, hash)| (ModSpecification::new(url), hash)).collect())
+        Ok(requests
+            .into_iter()
+            .map(|(url, hash)| (ModSpecification::new(url), hash))
+            .collect())
     }
 
     pub(crate) fn same_snapshot(&self, other: &Self) -> bool {

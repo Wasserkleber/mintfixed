@@ -83,7 +83,8 @@ impl ModStore {
         if !self.verify_cached_modio_blob(spec, Some(expected_hash)) {
             return Err("Recovered file could not be verified".into());
         }
-        self.save_cache_metadata().map_err(|error| error.to_string())
+        self.save_cache_metadata()
+            .map_err(|error| error.to_string())
     }
 
     pub async fn fetch_mod(
