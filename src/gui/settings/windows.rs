@@ -222,7 +222,7 @@ impl App {
             }
             let wide = page && ui.available_width() >= 820.0;
             let mut draw_section = |ui: &mut Ui, section: SettingsSection| {
-                settings_section(ui, section, scope == MainTab::Mods, |ui, rows| match section {
+                settings_section(ui, section, scope, |ui, rows| match section {
                     SettingsSection::Paths => {
                         let path_width = ui.spacing().text_edit_width;
                         if includes_settings(scope, MainTab::Mods) {
@@ -569,19 +569,17 @@ impl App {
                             config.save().unwrap();
                         }
                         rows.end_row(ui);
-                        if includes_settings(scope, MainTab::Mods) {
-                            ui.label("Archive unused mods:");
-                            let config = &mut self.state.config;
-                            if ui
-                                .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
-                                .on_disabled_hover_text("Wait for the current operation to finish.")
-                                .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
-                                .changed()
-                            {
-                                config.save().unwrap();
-                            }
-                            rows.end_row(ui);
+                        ui.label("Archive unused mods:");
+                        let config = &mut self.state.config;
+                        if ui
+                            .add_enabled(!operation_busy, toggle_switch(&mut config.archive_unused_on_update))
+                            .on_disabled_hover_text("Wait for the current operation to finish.")
+                            .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
+                            .changed()
+                        {
+                            config.save().unwrap();
                         }
+                        rows.end_row(ui);
                     }
                     SettingsSection::Updates => {
                         ui.label("Release settings:");
@@ -638,10 +636,14 @@ impl App {
                     }
                     SettingsSection::Storage => {
                         ui.horizontal(|ui| {
-                            ui.colored_label(
-                                widget_style::section_heading_color(ui.visuals()),
-                                section_title(section),
-                            );
+                            if page {
+                                ui.colored_label(
+                                    widget_style::section_heading_color(ui.visuals()),
+                                    section_title(section),
+                                );
+                            } else {
+                                ui.label("Storage usage:");
+                            }
                             if ui
                                 .add_enabled(!operation_busy, mint_text_button("Measure"))
                                 .on_hover_text("Measure shared downloaded mod blobs and history metadata; does not delete anything.")
@@ -978,9 +980,10 @@ fn move_local_mods_button(ui: &mut Ui, window: &WindowSettings, can_consolidate:
 fn settings_section(
     ui: &mut Ui,
     section: SettingsSection,
-    compact: bool,
+    scope: MainTab,
     add_contents: impl FnOnce(&mut Ui, &mut SettingsRows),
 ) {
+    let compact = scope == MainTab::Mods;
     egui::Frame::new()
         .fill(widget_style::blend(
             ui.visuals().panel_fill,
@@ -997,19 +1000,15 @@ fn settings_section(
                 add_contents(ui, &mut rows);
                 return;
             }
-            if compact {
-                ui.label(
-                    RichText::new(section_title(section))
-                        .strong()
-                        .color(widget_style::heading_color(ui.visuals())),
-                );
-            } else {
+            // The popup title already identifies the settings context.
+            // Keep section labels only on the full Settings page.
+            if scope == MainTab::Settings {
                 ui.colored_label(
                     widget_style::section_heading_color(ui.visuals()),
                     section_title(section),
                 );
+                ui.add_space(2.0);
             }
-            ui.add_space(2.0);
             let width = ui.available_width();
             ui.spacing_mut().text_edit_width = if compact {
                 200.0
