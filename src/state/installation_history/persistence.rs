@@ -1,5 +1,15 @@
 use super::*;
 
+// Serialize read-modify-write transactions within this process. Atomic
+// replacement still protects readers from partially written history files.
+static HISTORY_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_history_writer() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    HISTORY_WRITER
+        .lock()
+        .map_err(|_| "History writer lock poisoned".to_owned())
+}
+
 fn history_now() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -202,19 +212,11 @@ pub(in crate::state) fn record_with_context_policy(
     policy: HistoryRetention,
     data: Option<&crate::state::ModData_v0_1_0>,
 ) -> Result<(), String> {
+    let _writer = lock_history_writer()?;
     if selection.is_none() && !dir.join(FILE_NAME).exists() {
         return Ok(());
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    // Independent lock file survives atomic JSON replacement.
-    lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
     let pruned = data.is_some_and(|data| prune_deleted_profiles(&mut history, data));
     match selection {
@@ -280,18 +282,11 @@ fn record_dll_history_inner(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = &state.dirs.data_dir;
+    let _writer = lock_history_writer()?;
     if !state.config.installation_history_enabled && !dir.join(FILE_NAME).exists() {
         return Ok(());
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
     let policy = state.config.installation_history_retention;
     let pruned = prune_deleted_profiles(&mut history, &state.mod_data);
@@ -485,14 +480,7 @@ pub(crate) fn record_cache_update(
         return Ok(false);
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock().map_err(|error| error.to_string())?;
+    let _writer = lock_history_writer()?;
     let mut history = read_history(dir)?;
     prune_deleted_profiles(&mut history, data);
     let now = SystemTime::now()
@@ -526,14 +514,7 @@ pub(crate) fn restore_snapshot(
     expected: &Entry,
 ) -> Result<(), String> {
     let dir = state.dirs.data_dir.clone();
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock().map_err(|error| error.to_string())?;
+    let _writer = lock_history_writer()?;
     let mut history = read_history(&dir)?;
     let entry = history
         .entries
@@ -758,14 +739,7 @@ pub(crate) fn revert_change(
     action: &RevertAction,
 ) -> Result<Option<String>, String> {
     let dir = state.dirs.data_dir.clone();
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(LOCK_NAME))
-        .map_err(|error| error.to_string())?;
-    lock.try_lock().map_err(|error| error.to_string())?;
+    let _writer = lock_history_writer()?;
     let mut history = read_history(&dir)?;
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

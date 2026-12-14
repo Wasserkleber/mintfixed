@@ -254,21 +254,46 @@ fn stale_snapshot_index_cannot_restore_a_different_record() {
 }
 
 #[test]
-fn history_lock_contention_never_mutates_configuration() {
+fn history_restore_does_not_create_lock_file() {
     let (_dir, mut state) = fixture();
     set_mods(&mut state, &[OLD]);
     install_record(&state, vec![]);
     let entries = load(&state.dirs.data_dir).unwrap();
     set_mods(&mut state, &[NEW]);
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(state.dirs.data_dir.join(LOCK_NAME))
-        .unwrap();
-    lock.try_lock().unwrap();
-    assert!(restore_snapshot(&mut state, 0, &entries[0]).is_err());
-    assert_eq!(profile_urls(&state), [NEW]);
-    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 1);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    assert_eq!(profile_urls(&state), [OLD]);
+    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 3);
+    assert!(
+        !state
+            .dirs
+            .data_dir
+            .join("installation_history.lock")
+            .exists()
+    );
+}
+
+#[test]
+fn concurrent_history_writers_preserve_both_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        let path = dir.path();
+        for profile in ["first", "second"] {
+            scope.spawn(move || {
+                record_with_context_policy(
+                    path,
+                    Some(("test", vec![])),
+                    Some(Context::new(Some(profile), vec![], false)),
+                    HistoryRetention::default(),
+                    None,
+                )
+                .unwrap();
+            });
+        }
+    });
+    let history = read_history(dir.path()).unwrap();
+    assert!(history.profiles.contains_key(&profile_key("first")));
+    assert!(history.profiles.contains_key(&profile_key("second")));
+    assert!(!dir.path().join("installation_history.lock").exists());
 }
 
 #[test]

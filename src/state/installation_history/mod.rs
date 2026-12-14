@@ -1,7 +1,7 @@
 //! Bounded local change history of verified installation selections.
 use std::{
     collections::HashMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{ErrorKind, Read},
     path::Path,
     time::SystemTime,
@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(crate) const FILE_NAME: &str = "installation_history.json";
-const LOCK_NAME: &str = "installation_history.lock";
 #[cfg(test)]
 const MAX_ENTRIES: usize = 50;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
