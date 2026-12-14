@@ -135,7 +135,7 @@ impl App {
                         if error == EXPIRED_MODIO_TOKEN_MESSAGE {
                             ui.hyperlink_to(
                                 "Generate a new mod.io token",
-                                "https://mod.io/me/access",
+                                "https://mod.io/me/access#token",
                             );
                         }
                     }
