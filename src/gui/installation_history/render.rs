@@ -125,6 +125,13 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
                 egui::Color32::from_rgb(0, 112, 110)
             }
         }
+        "Initial configuration" => {
+            if dark {
+                egui::Color32::from_rgb(219, 205, 132)
+            } else {
+                egui::Color32::from_rgb(124, 101, 24)
+            }
+        }
         "Pre-restore snapshot" => {
             if dark {
                 egui::Color32::from_rgb(197, 171, 219)

@@ -222,6 +222,7 @@ fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
             ("Snapshot restored", Some("Snapshot restored"))
         }
         "Shared groups restored" => (note, Some("Snapshot restored")),
+        "Initial configuration" => (note, Some("Initial configuration")),
         "Backup before restore" => ("Pre-restore snapshot", Some("Pre-restore snapshot")),
         "Backup before restore (completion not recorded)" => {
             ("Pre-restore snapshot (incomplete)", Some("Pre-restore snapshot"))
@@ -421,7 +422,7 @@ mod snapshot_title_tests {
         );
         assert_eq!(
             snapshot_note_title("Initial configuration"),
-            ("Initial configuration", None)
+            ("Initial configuration", Some("Initial configuration"))
         );
     }
 
