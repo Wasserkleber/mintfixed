@@ -23,7 +23,11 @@ pub(in crate::gui) struct HistoryWindow {
     recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     recovery_notice: Option<String>,
     storage_notice: Option<String>,
-    recovery_progress: Option<(std::sync::Arc<std::sync::atomic::AtomicUsize>, usize, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    recovery_progress: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        usize,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    )>,
     search: String,
     reversible_only: bool,
     category: Category,
@@ -131,7 +135,9 @@ impl HistoryWindow {
             let result = async {
                 for (spec, hash) in requests {
                     if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                        return Err("Recovery cancelled; already verified files remain cached".into());
+                        return Err(
+                            "Recovery cancelled; already verified files remain cached".into()
+                        );
                     }
                     store
                         .recover_historical_mod(&spec, &hash)
@@ -284,10 +290,14 @@ impl HistoryWindow {
                 if let Some((progress, total, cancelled)) = &self.recovery_progress {
                     let done = progress.load(std::sync::atomic::Ordering::Relaxed);
                     ui.label(format!("Historical files: {done}/{total}"));
-                    if ui.add_enabled(
-                        !cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                        crate::gui::mint_text_button("Cancel"),
-                    ).on_hover_text("Stop after the current file finishes").clicked() {
+                    if ui
+                        .add_enabled(
+                            !cancelled.load(std::sync::atomic::Ordering::Relaxed),
+                            crate::gui::mint_text_button("Cancel"),
+                        )
+                        .on_hover_text("Stop after the current file finishes")
+                        .clicked()
+                    {
                         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }

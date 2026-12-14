@@ -21,6 +21,9 @@ impl HistoryWindow {
                         }
                         if let Some(count) = preview.recorded_files {
                             ui.label(format!("{count} recorded files in this snapshot"));
+                            if let Ok((total, missing)) = entry.historical_file_counts(&state.store) {
+                                ui.label(format!("{} of {total} mod.io files cached (integrity checked on restore)", total - missing));
+                            }
                         }
                         ui.collapsing("View changes", |ui| {
                             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {

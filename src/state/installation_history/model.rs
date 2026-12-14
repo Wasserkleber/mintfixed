@@ -236,7 +236,10 @@ impl Entry {
         &self,
         state: &crate::state::State,
     ) -> Result<RestorePreview, String> {
-        self.snapshot.as_ref().ok_or("No restorable snapshot")?.preview(&state.mod_data)
+        self.snapshot
+            .as_ref()
+            .ok_or("No restorable snapshot")?
+            .preview(&state.mod_data)
     }
 
     pub(crate) fn has_snapshot(&self) -> bool {
@@ -247,6 +250,17 @@ impl Entry {
         self.snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.has_recorded_files())
+    }
+
+    pub(crate) fn historical_file_counts(
+        &self,
+        store: &crate::providers::ModStore,
+    ) -> Result<(usize, usize), String> {
+        let requests = self.recovery_requests()?;
+        let missing = requests.iter().filter(|(spec, hash)| {
+            store.cached_modio_blob_hash(spec).as_ref() != Some(hash)
+        }).count();
+        Ok((requests.len(), missing))
     }
 
     pub(crate) fn recovery_requests(

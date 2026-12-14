@@ -1213,7 +1213,9 @@ fn restoration_preview_distinguishes_membership_edits_and_reordering() {
     if let ModOrGroup::Individual(mc) = &mut profile.mods[0] {
         mc.enabled = false;
     }
-    profile.mods.push(ModOrGroup::Individual(mod_config("c", "c.pak", true)));
+    profile
+        .mods
+        .push(ModOrGroup::Individual(mod_config("c", "c.pak", true)));
     let preview = snapshot.preview(&data).unwrap();
     assert_eq!(preview.added, ["a.pak"]);
     assert_eq!(preview.removed, ["c.pak"]);

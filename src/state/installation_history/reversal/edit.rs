@@ -467,6 +467,34 @@ impl RevertAction {
         }
     }
 
+    /// Identify an automatic installed-file transition without interpreting
+    /// the human-readable summary or conflating an explicit source edit.
+    pub(in crate::state::installation_history) fn installed_update_pair(
+        &self,
+        installed: &[SelectedMod],
+    ) -> Option<(&str, &str, String)> {
+        let Edit::Field {
+            target,
+            field,
+            spec_key: Some(key),
+            expected_version: Some(version),
+            ..
+        } = &self.edit else {
+            return None;
+        };
+        if field != "spec" || target.group_id.is_some() {
+            return None;
+        }
+        let mut files = installed.iter().filter(|file| {
+            &file.config_key == key && &file.version == version && !file.lua
+        });
+        let file = files.next()?;
+        if files.next().is_some() || !modio_pin(&file.label) {
+            return None;
+        }
+        Some((&target.id, self.historical_spec()?, file.label.clone()))
+    }
+
     pub(in crate::state::installation_history) fn cached_after_spec(&self) -> Option<String> {
         let guard = self.cache_guard.as_ref()?;
         let source = self.historical_spec()?.split('#').next()?;

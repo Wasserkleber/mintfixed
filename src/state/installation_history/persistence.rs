@@ -132,8 +132,14 @@ fn scoped_entry(
     );
     // A real captured first installation is a restorable configuration.
     // Unknown/legacy baselines still do not invent entries.
-    if changes.is_empty() && (previous.is_some() || snapshot.is_none()) {
-        return None;
+    if changes.is_empty() {
+        let previous_snapshot = previous.and_then(|previous| {
+            previous.context.reversal.as_ref()?.configuration_backup()
+                .map(|snapshot| snapshot.with_files(previous.mods.clone()))
+        });
+        if snapshot.is_none() || snapshot == previous_snapshot {
+            return None;
+        }
     }
     let snapshot_note = previous
         .is_none()
@@ -153,6 +159,52 @@ fn scoped_entry(
         profile_transition: None,
         changed_keys,
     })
+}
+
+/// Cache metadata and verified installation are separate events. Avoid
+/// reporting the identical version transition twice, but never suppress an
+/// explicit source edit or a uniquely available reversal.
+fn remove_duplicate_cache_updates(entry: &mut Entry, history: &[Entry], installed: &[SelectedMod]) {
+    use crate::providers::modio;
+    let recent: Vec<_> = history.iter().rev()
+        .filter(|old| !old.global && old.profile_id == entry.profile_id)
+        .take_while(|old| !matches!(old.snapshot_note.as_deref(),
+            None | Some("Initial configuration" | "Installed cached updates")))
+        .filter(|old| old.snapshot_note.as_deref() == Some("Cache updated"))
+        .flat_map(|old| old.changes.iter())
+        .collect();
+    let same_pair = |a: &str, b: &str| {
+        modio::pinned_file(a).is_some()
+            && modio::pinned_file(a) == modio::pinned_file(b)
+            && config_key(a) == config_key(b)
+    };
+    let before_count = entry.changes.len();
+    entry.changes.retain(|change| {
+        let (row, before, after) = match change {
+            Change::Updated { before, after } => (None, before.as_str(), after.clone()),
+            Change::Reversible(action) => {
+                let Some((row, before, after)) = action.installed_update_pair(installed) else {
+                    return true;
+                };
+                (Some(row), before, after)
+            }
+            _ => return true,
+        };
+        !recent.iter().any(|old| match old {
+            Change::Updated { before: a, after: b } if row.is_none() => {
+                same_pair(before, a) && same_pair(&after, b)
+            }
+            Change::Reversible(action) if action.reverted_at.is_none() => {
+                row.is_none_or(|id| action.changed_id() == Some(id))
+                    && action.historical_spec().is_some_and(|a| same_pair(before, a))
+                    && action.cached_after_spec().is_some_and(|b| same_pair(&after, &b))
+            }
+            _ => false,
+        })
+    });
+    if before_count != entry.changes.len() && entry.changes.is_empty() {
+        entry.snapshot_note = Some("Installed cached updates".into());
+    }
 }
 
 pub(crate) fn load(dir: &Path) -> Result<Vec<Entry>, String> {
@@ -207,8 +259,9 @@ pub(in crate::state) fn record_with_context_policy(
             {
                 return Ok(());
             }
-            if let Some(entry) = scoped_entry(previous, &profile, version, Some(id.clone()), false)
+            if let Some(mut entry) = scoped_entry(previous, &profile, version, Some(id.clone()), false)
             {
+                remove_duplicate_cache_updates(&mut entry, &history.entries, &profile.mods);
                 history.entries.push(entry);
             }
             if let Some(entry) = scoped_entry(previous_global, &global, version, None, true) {
@@ -381,9 +434,12 @@ pub(crate) fn historical_specs(
 pub(crate) fn create_manual_snapshot(state: &crate::state::State) -> Result<bool, String> {
     let dir = &state.dirs.data_dir;
     let snapshot = reversal::Snapshot::capture(state)
-        .and_then(|snapshot| snapshot.configuration_backup())
+        .and_then(|snapshot| snapshot.complete_configuration_backup())
         .ok_or("Current profile contains a source that cannot be safely recorded")?;
-    let profile = state.mod_data.try_get_active_profile().ok_or("Active profile is missing")?;
+    let profile = state
+        .mod_data
+        .try_get_active_profile()
+        .ok_or("Active profile is missing")?;
     let id = profile_key(&profile.id);
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let lock = OpenOptions::new()
@@ -395,11 +451,15 @@ pub(crate) fn create_manual_snapshot(state: &crate::state::State) -> Result<bool
         .map_err(|error| error.to_string())?;
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
-    if history.entries.iter().rev()
+    if history
+        .entries
+        .iter()
+        .rev()
         .find(|entry| entry.profile_id.as_ref() == Some(&id) && entry.has_snapshot())
         .and_then(|entry| entry.snapshot.as_ref())
         .and_then(|snapshot| snapshot.configuration_backup())
-        .as_ref() == Some(&snapshot)
+        .as_ref()
+        == Some(&snapshot)
     {
         return Ok(false);
     }
@@ -418,7 +478,11 @@ pub(crate) fn create_manual_snapshot(state: &crate::state::State) -> Result<bool
         profile_transition: None,
         changed_keys: Vec::new(),
     });
-    save_bounded(dir, &mut history, state.config.installation_history_retention)?;
+    save_bounded(
+        dir,
+        &mut history,
+        state.config.installation_history_retention,
+    )?;
     Ok(true)
 }
 
@@ -501,7 +565,7 @@ pub(crate) fn restore_snapshot(
         .clone()
         .ok_or("This entry has no restorable configuration")?;
     let backup = reversal::Snapshot::capture(state)
-        .and_then(|snapshot| snapshot.configuration_backup())
+        .and_then(|snapshot| snapshot.complete_configuration_backup())
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
     let mut restored = (**state.mod_data).clone();
     snapshot.restore_configuration(&mut restored)?;
@@ -537,9 +601,6 @@ pub(crate) fn restore_snapshot(
     // A crash between the two saves leaves this locked backup available.
     backup_entry.protected = true;
     history.entries.push(backup_entry);
-    // Encode both states before committing either. Never prune the mandatory
-    // backup or the restoration record in order to satisfy the limit.
-    let mut backup_history = history.clone();
     history.entries.push(make_entry(
         restored_snapshot,
         if exact_files {
@@ -549,17 +610,7 @@ pub(crate) fn restore_snapshot(
         },
     ));
     let policy = state.config.installation_history_retention;
-    let restored_bytes = bounded_bytes(&mut history, policy, 2)?;
-    // Use the same retained records in the pre-restore file; a failed restore
-    // must not introduce a record claiming restoration succeeded.
-    backup_history.entries = history.entries[..history.entries.len() - 1].to_vec();
-    if let Some(backup) = backup_history.entries.last_mut() {
-        backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
-    }
-    let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
-    if backup_bytes.len() > policy.byte_limit() {
-        return Err("History storage limit reached; cannot create mandatory backup".into());
-    }
+    let (backup_bytes, restored_bytes) = prepare_restore_records(&mut history, policy)?;
     write_history_bytes(&dir, &backup_bytes)?;
     let previous = std::mem::replace(&mut **state.mod_data, restored);
     if let Err(error) = state.mod_data.save() {
@@ -579,6 +630,24 @@ pub(crate) fn restore_snapshot(
         ));
     }
     Ok(())
+}
+
+/// Generate pre-commit and success records from the same retained history.
+/// The pre-commit record never states that configuration restoration succeeded.
+fn prepare_restore_records(
+    history: &mut History,
+    policy: HistoryRetention,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let restored_bytes = bounded_bytes(history, policy, 2)?;
+    let mut backup_history = history.clone();
+    backup_history.entries.pop().ok_or("Missing restoration record")?;
+    let backup = backup_history.entries.last_mut().ok_or("Missing mandatory backup")?;
+    backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
+    let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
+    if backup_bytes.len() > policy.byte_limit() {
+        return Err("History storage limit reached; cannot create mandatory backup".into());
+    }
+    Ok((backup_bytes, restored_bytes))
 }
 
 /// Update a snapshot lock without changing its identity or pruning records.
@@ -782,5 +851,60 @@ mod retention_tests {
         };
         assert!(bounded_bytes(&mut history, policy, 1).is_err());
         assert!(history.entries[0].protected);
+    }
+}
+
+#[cfg(test)]
+mod restore_transaction_tests {
+    use super::*;
+
+    fn entry(note: Option<&str>, changes: Vec<Change>) -> Entry {
+        Entry {
+            unix_seconds: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+            mintfixed_version: "test".into(),
+            changes,
+            profile_id: Some("profile".into()),
+            global: false,
+            protected: false,
+            snapshot: None,
+            snapshot_note: note.map(str::to_owned),
+            profile_transition: None,
+            changed_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn precommit_record_survives_restart_without_claiming_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::default();
+        let mut backup = entry(Some("Backup before restore"), vec![]);
+        backup.protected = true;
+        history.entries = vec![backup, entry(Some("Restored configuration"), vec![])];
+        let (before, after) = prepare_restore_records(&mut history, HistoryRetention::default()).unwrap();
+        write_history_bytes(dir.path(), &before).unwrap();
+        let reopened = read_history(dir.path()).unwrap();
+        assert_eq!(reopened.entries.len(), 1);
+        assert!(reopened.entries[0].protected);
+        assert_eq!(reopened.entries[0].snapshot_note.as_deref(), Some("Backup before restore (completion not recorded)"));
+        write_history_bytes(dir.path(), &after).unwrap();
+        let reopened = read_history(dir.path()).unwrap();
+        assert_eq!(reopened.entries.len(), 2);
+        assert_eq!(reopened.entries[1].snapshot_note.as_deref(), Some("Restored configuration"));
+    }
+
+    #[test]
+    fn install_deduplicates_only_exact_recent_cache_transition() {
+        let old = "https://mod.io/g/drg/m/example#12/1";
+        let new = "https://mod.io/g/drg/m/example#12/2";
+        let update = Change::Updated { before: old.into(), after: new.into() };
+        let cache = entry(Some("Cache updated"), vec![update.clone()]);
+        let mut installed = entry(None, vec![update.clone(), Change::Added("other".into())]);
+        remove_duplicate_cache_updates(&mut installed, std::slice::from_ref(&cache), &[]);
+        assert_eq!(installed.changes, [Change::Added("other".into())]);
+
+        let mut installed = entry(None, vec![update.clone()]);
+        let completed = entry(None, vec![update.clone()]);
+        remove_duplicate_cache_updates(&mut installed, &[cache, completed], &[]);
+        assert_eq!(installed.changes, [update]);
     }
 }

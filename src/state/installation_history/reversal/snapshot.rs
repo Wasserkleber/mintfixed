@@ -259,6 +259,18 @@ impl Snapshot {
 
     /// Compare top-level rows by persistent identity. Group definition changes
     /// are counted separately from the attachment's own enabled/priority state.
+    pub(in crate::state::installation_history) fn complete_configuration_backup(&self) -> Option<Self> {
+        let backup = self.configuration_backup()?;
+        if backup.rows.iter().any(|row| row.group_id.as_ref().is_some_and(|id| {
+            !backup.group_catalog.as_ref().is_some_and(|groups| {
+                groups.iter().any(|group| &group.id == id && group.definition.is_some())
+            })
+        })) {
+            return None;
+        }
+        Some(backup)
+    }
+
     pub(in crate::state::installation_history) fn preview(
         &self,
         data: &ModData_v0_1_0,
@@ -267,13 +279,23 @@ impl Snapshot {
         if self.profile != current.profile {
             return Err("Switch to the original profile first".into());
         }
-        let old = current.rows.iter().map(|row| (&row.id, row)).collect::<std::collections::BTreeMap<_, _>>();
-        let target = self.rows.iter().map(|row| (&row.id, row)).collect::<std::collections::BTreeMap<_, _>>();
+        let old = current
+            .rows
+            .iter()
+            .map(|row| (&row.id, row))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let target = self
+            .rows
+            .iter()
+            .map(|row| (&row.id, row))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mut result = super::super::model::RestorePreview::default();
         for row in &self.rows {
             match old.get(&row.id) {
                 None => result.added.push(row.label.clone()),
-                Some(previous) if previous.value != row.value || previous.group_id != row.group_id => {
+                Some(previous)
+                    if previous.value != row.value || previous.group_id != row.group_id =>
+                {
                     result.changed.push(row.label.clone());
                 }
                 _ => {}
@@ -284,12 +306,25 @@ impl Snapshot {
                 result.removed.push(row.label.clone());
             }
         }
-        let current_order: Vec<_> = current.rows.iter().filter(|row| target.contains_key(&row.id)).map(|row| &row.id).collect();
-        let target_order: Vec<_> = self.rows.iter().filter(|row| old.contains_key(&row.id)).map(|row| &row.id).collect();
+        let current_order: Vec<_> = current
+            .rows
+            .iter()
+            .filter(|row| target.contains_key(&row.id))
+            .map(|row| &row.id)
+            .collect();
+        let target_order: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| old.contains_key(&row.id))
+            .map(|row| &row.id)
+            .collect();
         result.reordered = current_order != target_order;
         if let Some(groups) = &self.group_catalog {
             for group in groups {
-                let current_group = data.groups.values().find(|candidate| candidate.id == group.id);
+                let current_group = data
+                    .groups
+                    .values()
+                    .find(|candidate| candidate.id == group.id);
                 if current_group.is_none_or(|candidate| {
                     group_mods_digest(candidate).ok() != Some(group.mods_digest)
                 }) {
