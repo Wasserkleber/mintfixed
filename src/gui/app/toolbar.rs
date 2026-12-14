@@ -277,7 +277,9 @@ impl App {
             let mut archived = Ok(0);
             if self.state.config.archive_unused_on_update {
                 let mut referenced = crate::mod_identity::all_specs(&self.state.mod_data);
-                match crate::state::installation_history::historical_specs(&self.state.dirs.data_dir) {
+                match crate::state::installation_history::historical_specs(
+                    &self.state.dirs.data_dir,
+                ) {
                     Ok(pins) => {
                         referenced.extend(pins);
                         archived = self.state.store.archive_unreferenced(&referenced);

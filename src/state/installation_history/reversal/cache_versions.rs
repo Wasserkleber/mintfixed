@@ -13,7 +13,12 @@ pub(crate) struct CacheVersionCapture {
 }
 
 fn pinned_url(spec: &ModSpecification, pair: (u32, u32)) -> String {
-    let slug = spec.url.split('#').next().unwrap_or(&spec.url).trim_end_matches('/');
+    let slug = spec
+        .url
+        .split('#')
+        .next()
+        .unwrap_or(&spec.url)
+        .trim_end_matches('/');
     format!("{slug}#{}/{}", pair.0, pair.1)
 }
 
@@ -64,9 +69,16 @@ impl CacheVersionCapture {
         captures: Vec<Self>,
         store: &ModStore,
     ) -> std::collections::BTreeMap<String, Vec<(Change, String)>> {
+        Self::changes_with(captures, |spec| store.cached_modio_file(spec))
+    }
+
+    fn changes_with(
+        captures: Vec<Self>,
+        resolve: impl Fn(&ModSpecification) -> Option<(u32, u32)>,
+    ) -> std::collections::BTreeMap<String, Vec<(Change, String)>> {
         let mut result = std::collections::BTreeMap::<String, Vec<(Change, String)>>::new();
         for capture in captures {
-            let Some(after) = store.cached_modio_file(&capture.spec) else {
+            let Some(after) = resolve(&capture.spec) else {
                 continue;
             };
             if after == capture.before || after.0 != capture.before.0 {
@@ -90,19 +102,18 @@ impl CacheVersionCapture {
                         spec_key: Some(key.clone()),
                         expected_version: None,
                     };
-                    let mut action = candidate(
-                        Kind::Updated,
-                        format!("Updated: {old} to {new}"),
-                        edit,
-                    )
-                    .action;
+                    let mut action =
+                        candidate(Kind::Updated, format!("Updated: {old} to {new}"), edit).action;
                     action.cache_guard = Some(CacheGuard {
                         current: after,
                         old_hash,
                     });
                     Change::Reversible(Box::new(action))
                 }
-                _ => Change::Updated { before: old, after: new },
+                _ => Change::Updated {
+                    before: old,
+                    after: new,
+                },
             };
             let changes = result.entry(profile_key(&capture.profile)).or_default();
             if !changes.iter().any(|(existing, _)| existing == &change) {
@@ -110,5 +121,53 @@ impl CacheVersionCapture {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn capture(profile: &str, row: Option<&str>, cached: bool) -> CacheVersionCapture {
+        CacheVersionCapture {
+            profile: profile.into(),
+            row: row.map(str::to_owned),
+            spec: ModSpecification::new("https://mod.io/g/drg/m/example#12".into()),
+            before: (12, 1),
+            old_hash: cached.then(|| "a".repeat(64)),
+        }
+    }
+
+    #[test]
+    fn cache_updates_are_scoped_and_only_cached_individual_files_are_revertible() {
+        let changes = CacheVersionCapture::changes_with(
+            vec![
+                capture("one", Some("row"), true),
+                capture("two", None, true),
+                capture("three", Some("row"), false),
+            ],
+            |_| Some((12, 2)),
+        );
+        let one = &changes[&profile_key("one")];
+        let Change::Reversible(action) = &one[0].0 else {
+            panic!("expected cache version revert");
+        };
+        assert_eq!(
+            action.historical_spec(),
+            Some("https://mod.io/g/drg/m/example#12/1")
+        );
+        assert_eq!(action.cache_guard.as_ref().unwrap().current, (12, 2));
+        for profile in ["two", "three"] {
+            assert!(matches!(
+                changes[&profile_key(profile)][0].0,
+                Change::Updated { .. }
+            ));
+        }
+        for result in [Some((12, 1)), Some((99, 2)), None] {
+            assert!(
+                CacheVersionCapture::changes_with(vec![capture("one", Some("row"), true)], |_| result)
+                    .is_empty()
+            );
+        }
     }
 }

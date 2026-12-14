@@ -441,7 +441,10 @@ impl RevertAction {
             }
             let old = self.historical_spec().ok_or("Missing original file ID")?;
             let old = crate::providers::ModSpecification::new(old.to_owned());
-            if !state.store.verify_cached_modio_blob(&old, Some(&guard.old_hash)) {
+            if !state
+                .store
+                .verify_cached_modio_blob(&old, Some(&guard.old_hash))
+            {
                 return Err("Original cached file is missing or corrupted".into());
             }
         }
@@ -460,9 +463,16 @@ impl RevertAction {
             _ => None,
         };
         if let Some(spec) = restore_spec
-            && matches!(&self.edit, Edit::Field { expected_version: Some(_), .. })
+            && matches!(
+                &self.edit,
+                Edit::Field {
+                    expected_version: Some(_),
+                    ..
+                }
+            )
             && !state.store.verify_cached_modio_blob(
-                &crate::providers::ModSpecification::new(spec.to_owned()), None,
+                &crate::providers::ModSpecification::new(spec.to_owned()),
+                None,
             )
         {
             return Err("Original cached file is missing or corrupted".into());

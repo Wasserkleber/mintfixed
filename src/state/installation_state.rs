@@ -627,7 +627,9 @@ fn persist_with_history(
                         entry.local_digest,
                     )
                     .with_blob_hash(entry.resolved.as_ref().and_then(|resolved| {
-                        state.store.cached_modio_blob_hash(&ModSpecification::new(resolved.clone()))
+                        state
+                            .store
+                            .cached_modio_blob_hash(&ModSpecification::new(resolved.clone()))
                     }));
                     if crate::bitfix::is_patch_spec(&spec) {
                         // The verifier already hashes installed Lua files. Compare that digest,

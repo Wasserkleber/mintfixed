@@ -27,14 +27,15 @@ impl HistoryWindow {
             });
         let (cancel, confirm, exact) = modal.inner;
         if confirm || exact {
-            self.feedback = match installation_history::restore_snapshot(state, index, &entry, exact) {
-                Ok(()) => {
-                    self.refresh(&state.dirs.data_dir);
-                    ctx.request_repaint();
-                    None
-                }
-                Err(error) => Some(error),
-            };
+            self.feedback =
+                match installation_history::restore_snapshot(state, index, &entry, exact) {
+                    Ok(()) => {
+                        self.refresh(&state.dirs.data_dir);
+                        ctx.request_repaint();
+                        None
+                    }
+                    Err(error) => Some(error),
+                };
             self.pending_snapshot = None;
         } else if cancel || modal.should_close() {
             self.pending_snapshot = None;

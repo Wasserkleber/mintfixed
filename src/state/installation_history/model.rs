@@ -225,7 +225,9 @@ impl Entry {
     }
 
     pub(crate) fn has_recorded_files(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| snapshot.has_recorded_files())
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.has_recorded_files())
     }
 
     pub(crate) fn same_snapshot(&self, other: &Self) -> bool {

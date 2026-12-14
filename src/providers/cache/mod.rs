@@ -305,6 +305,21 @@ mod cache_initialization_tests {
     use crate::providers::{http::HttpProviderCache, modio::ModioCache};
 
     #[test]
+    fn historical_blob_verification_rejects_missing_or_modified_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = BlobCache::new(dir.path());
+        let blob = cache.write(b"old mod contents").unwrap();
+        let hash = cache.hash_of(&blob).unwrap();
+        assert!(cache.verify(&blob, Some(&hash)));
+        assert!(!cache.verify(&blob, Some("wrong")));
+        let path = cache.get_path(&blob).unwrap();
+        fs::write(&path, b"changed contents").unwrap();
+        assert!(!cache.verify(&blob, Some(&hash)));
+        fs::remove_file(path).unwrap();
+        assert!(!cache.verify(&blob, Some(&hash)));
+    }
+
+    #[test]
     fn missing_and_existing_typed_entries() {
         let mut cache = VersionAnnotatedCache::default();
         assert!(cache.needs_initialization::<HttpProviderCache>("http"));

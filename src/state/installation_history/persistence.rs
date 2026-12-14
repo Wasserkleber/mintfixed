@@ -288,13 +288,20 @@ fn save_bounded(dir: &Path, history: &mut History) -> Result<(), String> {
 }
 
 /// Keep exact historical file mappings alive during opt-in cache archiving.
-pub(crate) fn historical_specs(dir: &Path) -> Result<Vec<crate::providers::ModSpecification>, String> {
+pub(crate) fn historical_specs(
+    dir: &Path,
+) -> Result<Vec<crate::providers::ModSpecification>, String> {
     use crate::providers::{ModSpecification, modio};
     let history = read_history(dir)?;
     let mut pins = std::collections::BTreeSet::new();
     for entry in &history.entries {
         if let Some(snapshot) = &entry.snapshot {
-            pins.extend(snapshot.historical_specs().filter(|source| modio::pinned_file(source).is_some()).map(str::to_owned));
+            pins.extend(
+                snapshot
+                    .historical_specs()
+                    .filter(|source| modio::pinned_file(source).is_some())
+                    .map(str::to_owned),
+            );
         }
         for change in &entry.changes {
             let source = match change {
@@ -363,8 +370,8 @@ pub(crate) fn record_cache_update(
     Ok(true)
 }
 
-/// Restore only the recorded profile configuration. It deliberately does not
-/// claim to restore historical bytes or silently alter the shared group catalog.
+/// Restore a profile configuration, optionally pinning verified historical files.
+/// Shared group version changes create copies rather than modifying other profiles.
 pub(crate) fn restore_snapshot(
     state: &mut crate::state::State,
     index: usize,
@@ -415,7 +422,7 @@ pub(crate) fn restore_snapshot(
         .unwrap_or_default()
         .as_secs();
     let profile_id = entry.profile_id.clone();
-    let version = entry.mintfixed_version.clone();
+    let version = mint_lib::built_info::version().to_owned();
     let make_entry = |snapshot, note: &str| Entry {
         unix_seconds: now,
         mintfixed_version: version.clone(),
@@ -431,12 +438,14 @@ pub(crate) fn restore_snapshot(
         .entries
         .push(make_entry(backup, "Backup before restore"));
     let backup_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
-    history
-        .entries
-        .push(make_entry(
-            restored_snapshot,
-            if exact_files { "Restored recorded files" } else { "Restored configuration" },
-        ));
+    history.entries.push(make_entry(
+        restored_snapshot,
+        if exact_files {
+            "Restored recorded files"
+        } else {
+            "Restored configuration"
+        },
+    ));
     let restored_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
     if restored_bytes.len() > MAX_BYTES {
         return Err("History storage limit reached; cannot create mandatory backup".into());

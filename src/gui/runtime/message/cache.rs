@@ -21,7 +21,8 @@ impl UpdateCache {
         let tx = app.tx.clone();
         let ctx = ctx.clone();
         let store = app.state.store.clone();
-        let history_capture = crate::state::installation_history::CacheVersionCapture::capture(&app.state);
+        let history_capture =
+            crate::state::installation_history::CacheVersionCapture::capture(&app.state);
         let referenced = crate::mod_identity::all_specs(&app.state.mod_data);
         let strict = app.state.config.strict_cache_update;
         let mut retry_metadata = Vec::new();
@@ -158,7 +159,9 @@ impl UpdateCache {
                     self.history_capture,
                     &app.state.store,
                 ) {
-                    Ok(true) => app.installation_history.refresh_if_open(&app.state.dirs.data_dir),
+                    Ok(true) => app
+                        .installation_history
+                        .refresh_if_open(&app.state.dirs.data_dir),
                     Ok(false) => {}
                     Err(error) => warn!(%error, "Could not record cache update history"),
                 }

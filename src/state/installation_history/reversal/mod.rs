@@ -11,8 +11,8 @@ mod groups;
 mod snapshot;
 
 pub(super) use attribution::build_delta;
-pub(crate) use cache_versions::CacheVersionCapture;
 use attribution::{attachment_members, member_index, member_key, suppress_group_diagnostics};
+pub(crate) use cache_versions::CacheVersionCapture;
 use candidates::*;
 pub(crate) use edit::RevertAction;
 use edit::*;

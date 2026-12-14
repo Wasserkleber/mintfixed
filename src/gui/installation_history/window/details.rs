@@ -55,9 +55,7 @@ impl HistoryWindow {
                         && self.loading.is_none(),
                     crate::gui::mint_text_button("Restore configuration"),
                 )
-                .on_hover_text(
-                    "Choose whether to restore configuration or recorded mod files",
-                )
+                .on_hover_text("Choose whether to restore configuration or recorded mod files")
                 .clicked()
         {
             self.pending_snapshot = Some((index, entry.clone()));
