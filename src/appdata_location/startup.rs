@@ -7,7 +7,7 @@ use crate::Dirs;
 
 use super::Location;
 use super::cleanup::{finish_source_cleanup, recover_cleanup};
-use super::identity::{cleanup_legacy_file, read_identities};
+use super::identity::{cleanup_legacy_file, read_identities, recover_missing_identity};
 use super::journal::{Destination, load_at, record_error, save};
 use super::migration::{execute, prepare_transaction};
 use super::paths::{
@@ -135,6 +135,12 @@ pub(super) fn activate_at(dirs: &mut Dirs, anchor: &Path) -> io::Result<()> {
     let expected = journal_ids
         .as_ref()
         .or_else(|| location.active.as_ref().map(|active| &active.ids));
+    if location.transaction.is_none()
+        && location.pending.is_none()
+        && let Some(active) = &location.active
+    {
+        recover_missing_identity(&active.root, &paths, &active.ids)?;
+    }
     let ids = read_identities(&paths, expected)?;
     if let Some(transaction) = location.transaction.clone() {
         if transaction.committed {
