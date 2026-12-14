@@ -119,13 +119,18 @@ impl HistoryWindow {
                             ..Default::default()
                         },
                     );
-                    let summary = if matches == entry.changes.len() {
-                        change_count(matches)
-                    } else {
-                        format!("{matches} of {} changes", entry.changes.len())
+                    let summary =
+                        snapshot_change_summary(entry.changes.len(), matches, historical_kind);
+                    let age = age_label(entry.unix_seconds);
+                    let subtitle = match &summary {
+                        Some(summary) => format!("{age} · {summary}"),
+                        None => age,
                     };
+                    let tooltip_summary = summary
+                        .as_ref()
+                        .map_or_else(String::new, |summary| format!("\n{summary}"));
                     label.append(
-                        &format!("{} · {summary}", age_label(entry.unix_seconds)),
+                        &subtitle,
                         0.0,
                         egui::TextFormat {
                             font_id,
@@ -147,7 +152,7 @@ impl HistoryWindow {
                                         label,
                                     )
                                     .on_hover_text(format!(
-                                        "{}\n{}\n{summary}\n{}",
+                                        "{}\n{}{tooltip_summary}\n{}",
                                         tooltip_title,
                                         snapshot_timestamp(entry.unix_seconds),
                                         entry.mintfixed_version
@@ -201,15 +206,25 @@ fn snapshot_category(kind: &str) -> &'static str {
     }
 }
 
+fn snapshot_change_summary(total: usize, matches: usize, kind: Option<&str>) -> Option<String> {
+    if total == 0 && kind == Some("Pre-restore snapshot") {
+        None
+    } else if matches == total {
+        Some(change_count(matches))
+    } else {
+        Some(format!("{matches} of {total} changes"))
+    }
+}
+
 fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
     match note {
         "Restored configuration" | "Restored configuration (recorded versions)" => {
             ("Snapshot restored", Some("Snapshot restored"))
         }
         "Shared groups restored" => (note, Some("Snapshot restored")),
-        "Backup before restore" => ("Restore backup", Some("Restore backup")),
+        "Backup before restore" => ("Pre-restore snapshot", Some("Pre-restore snapshot")),
         "Backup before restore (completion not recorded)" => {
-            ("Restore backup (incomplete)", Some("Restore backup"))
+            ("Pre-restore snapshot (incomplete)", Some("Pre-restore snapshot"))
         }
         _ => (note, None),
     }
@@ -398,15 +413,32 @@ mod snapshot_title_tests {
         );
         assert_eq!(
             snapshot_note_title("Backup before restore"),
-            ("Restore backup", Some("Restore backup"))
+            ("Pre-restore snapshot", Some("Pre-restore snapshot"))
         );
         assert_eq!(
             snapshot_note_title("Backup before restore (completion not recorded)"),
-            ("Restore backup (incomplete)", Some("Restore backup"))
+            ("Pre-restore snapshot (incomplete)", Some("Pre-restore snapshot"))
         );
         assert_eq!(
             snapshot_note_title("Initial configuration"),
             ("Initial configuration", None)
+        );
+    }
+
+    #[test]
+    fn backup_subtitle_omits_only_empty_change_counts() {
+        assert_eq!(
+            snapshot_change_summary(0, 0, Some("Pre-restore snapshot")),
+            None
+        );
+        assert_eq!(snapshot_change_summary(0, 0, None), Some("0 changes".into()));
+        assert_eq!(
+            snapshot_change_summary(1, 1, Some("Pre-restore snapshot")),
+            Some("1 change".into())
+        );
+        assert_eq!(
+            snapshot_change_summary(2, 1, None),
+            Some("1 of 2 changes".into())
         );
     }
 
