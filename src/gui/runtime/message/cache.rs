@@ -158,6 +158,7 @@ impl UpdateCache {
                     &app.state.dirs.data_dir,
                     self.history_capture,
                     &app.state.store,
+                    app.state.config.installation_history_retention,
                 ) {
                     Ok(true) => app
                         .installation_history

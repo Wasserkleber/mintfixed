@@ -263,18 +263,24 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
                 return Err("Switch to the original profile first".into());
             }
             let rows = &data.profiles[&name].mods;
-            let mut matching = rows.iter().enumerate().filter(|(_, row)| {
-                matches!(row, ModOrGroup::Group { id, .. } if id == attachment)
-            });
-            let (index, row) = matching.next().ok_or("Original group attachment is missing")?;
+            let mut matching = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| matches!(row, ModOrGroup::Group { id, .. } if id == attachment));
+            let (index, row) = matching
+                .next()
+                .ok_or("Original group attachment is missing")?;
             if matching.next().is_some() {
                 return Err("Duplicate group attachment identity".into());
             }
             let ModOrGroup::Group { group_name, .. } = row else {
                 return Err("Group attachment changed".into());
             };
-            let mut copy = data.groups.get(group_name)
-                .ok_or("Original group is missing")?.clone();
+            let mut copy = data
+                .groups
+                .get(group_name)
+                .ok_or("Original group is missing")?
+                .clone();
             if &copy.id != group {
                 return Err("Original group was replaced".into());
             }
@@ -290,9 +296,8 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
                 return Err("Group member changed again".into());
             }
             mc.spec = crate::providers::ModSpecification::new(before.clone());
-            let (new_name, copy) = independent_group(group_name, copy, |name| {
-                data.groups.contains_key(name)
-            });
+            let (new_name, copy) =
+                independent_group(group_name, copy, |name| data.groups.contains_key(name));
             data.groups.insert(new_name.clone(), copy);
             if let ModOrGroup::Group { group_name, .. } =
                 &mut data.profiles.get_mut(&name).unwrap().mods[index]

@@ -213,14 +213,19 @@ impl Snapshot {
                     let group: crate::state::ModGroup =
                         serde_json::from_value(definition).map_err(|error| error.to_string())?;
                     if group.id != *id || group_mods_digest(&group)? != expected.mods_digest {
-                        return Err("Historical group definition does not match its fingerprint".into());
+                        return Err(
+                            "Historical group definition does not match its fingerprint".into()
+                        );
                     }
                     for mc in &group.mods {
                         if !safe_spec(&mc.spec.url) {
                             return Err("Historical group contains an unsafe source".into());
                         }
                         if !mc.spec.url.contains("://") && !Path::new(&mc.spec.url).is_file() {
-                            return Err(format!("Local source is missing: {}", mod_label(&mc.spec.url)));
+                            return Err(format!(
+                                "Local source is missing: {}",
+                                mod_label(&mc.spec.url)
+                            ));
                         }
                     }
                     let (name, group) = independent_group(&expected.name, group, |name| {
@@ -284,9 +289,14 @@ impl Snapshot {
                     .iter()
                     .filter_map(|row| row.value.as_ref().and_then(row_spec)),
             )
-            .chain(self.group_catalog.iter().flatten().filter_map(|group| {
-                group.definition.as_ref()?.get("mods")?.as_array()
-            }).flatten().filter_map(row_spec))
+            .chain(
+                self.group_catalog
+                    .iter()
+                    .flatten()
+                    .filter_map(|group| group.definition.as_ref()?.get("mods")?.as_array())
+                    .flatten()
+                    .filter_map(row_spec),
+            )
     }
 
     pub(in crate::state::installation_history) fn restore_recorded_files(

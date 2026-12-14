@@ -43,6 +43,7 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
                         changes,
                         profile_id: None,
                         global: false,
+                        protected: false,
                         snapshot: None,
                         snapshot_note: None,
                         profile_transition: None,
@@ -146,6 +147,7 @@ fn scoped_entry(
         changes,
         profile_id,
         global,
+        protected: false,
         snapshot,
         snapshot_note,
         profile_transition: None,
@@ -160,10 +162,20 @@ pub(crate) fn load(dir: &Path) -> Result<Vec<Entry>, String> {
 // Pass None for a verified installation while recording is disabled. Break the
 // comparison chain so re-enabling does not attribute unrecorded changes to a
 // later installation. Never record the disabled selection itself.
+#[cfg(test)]
 pub(in crate::state) fn record_with_context(
     dir: &Path,
     selection: Option<(&str, Vec<SelectedMod>)>,
     context: Option<Context>,
+) -> Result<(), String> {
+    record_with_context_policy(dir, selection, context, HistoryRetention::default())
+}
+
+pub(in crate::state) fn record_with_context_policy(
+    dir: &Path,
+    selection: Option<(&str, Vec<SelectedMod>)>,
+    context: Option<Context>,
+    policy: HistoryRetention,
 ) -> Result<(), String> {
     if selection.is_none() && !dir.join(FILE_NAME).exists() {
         return Ok(());
@@ -236,6 +248,7 @@ pub(in crate::state) fn record_with_context(
                         changes,
                         profile_id: None,
                         global: false,
+                        protected: false,
                         snapshot: None,
                         snapshot_note: None,
                         profile_transition,
@@ -257,34 +270,59 @@ pub(in crate::state) fn record_with_context(
             }
         }
     }
-    save_bounded(dir, &mut history)
+    save_bounded(dir, &mut history, policy)
 }
 
-fn save_bounded(dir: &Path, history: &mut History) -> Result<(), String> {
+fn save_bounded(dir: &Path, history: &mut History, policy: HistoryRetention) -> Result<(), String> {
+    let bytes = bounded_bytes(history, policy, 1)?;
+    write_history_bytes(dir, &bytes)
+}
+
+fn bounded_bytes(
+    history: &mut History,
+    policy: HistoryRetention,
+    keep_tail: usize,
+) -> Result<Vec<u8>, String> {
+    let policy = policy.normalized();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let cutoff = now.saturating_sub(u64::from(policy.days) * 86400);
     // Keep an independent bounded event window for each scope.
     let mut counts = HashMap::new();
     history.entries.reverse();
+    let mut position = 0;
     history.entries.retain(|entry| {
+        position += 1;
+        if entry.protected || position <= keep_tail {
+            if !entry.protected {
+                *counts.entry((entry.profile_id.clone(), entry.global)).or_insert(0) += 1;
+            }
+            return true;
+        }
+        if policy.days != 0 && entry.unix_seconds < cutoff {
+            return false;
+        }
         let count = counts
             .entry((entry.profile_id.clone(), entry.global))
             .or_insert(0);
         *count += 1;
-        *count <= MAX_ENTRIES
+        *count <= policy.records_per_scope as usize
     });
     history.entries.reverse();
-    let bytes = loop {
-        let bytes = serde_json::to_vec_pretty(history).map_err(|error| error.to_string())?;
-        if bytes.len() <= MAX_BYTES {
-            break bytes;
+    loop {
+        let bytes = serde_json::to_vec(history).map_err(|error| error.to_string())?;
+        if bytes.len() <= policy.byte_limit() {
+            return Ok(bytes);
         }
-        if history.entries.len() <= 1 {
-            return Err(
-                "Installation history baseline or latest changes exceed storage limit".into(),
-            );
-        }
-        history.entries.remove(0);
-    };
-    write_history_bytes(dir, &bytes)
+        let removable = history.entries.len().saturating_sub(keep_tail);
+        let index = history.entries[..removable]
+            .iter()
+            .position(|entry| !entry.protected)
+            .ok_or("Protected snapshots or current history exceed the storage limit; increase the limit or unlock a snapshot")?;
+        history.entries.remove(index);
+    }
 }
 
 /// Keep exact historical file mappings alive during opt-in cache archiving.
@@ -331,6 +369,7 @@ pub(crate) fn record_cache_update(
     dir: &Path,
     captures: Vec<CacheVersionCapture>,
     store: &crate::providers::ModStore,
+    policy: HistoryRetention,
 ) -> Result<bool, String> {
     let changes = CacheVersionCapture::changes(captures, store);
     if changes.is_empty() {
@@ -360,13 +399,14 @@ pub(crate) fn record_cache_update(
             changes,
             profile_id: Some(profile),
             global: false,
+            protected: false,
             snapshot: None,
             snapshot_note: Some("Cache updated".into()),
             profile_transition: None,
             changed_keys,
         });
     }
-    save_bounded(dir, &mut history)?;
+    save_bounded(dir, &mut history, policy)?;
     Ok(true)
 }
 
@@ -429,6 +469,7 @@ pub(crate) fn restore_snapshot(
         changes: Vec::new(),
         profile_id: profile_id.clone(),
         global: false,
+        protected: false,
         snapshot: Some(snapshot),
         snapshot_note: Some(note.to_owned()),
         profile_transition: None,
@@ -437,7 +478,9 @@ pub(crate) fn restore_snapshot(
     history
         .entries
         .push(make_entry(backup, "Backup before restore"));
-    let backup_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
+    // Encode both states before committing either. Never prune the mandatory
+    // backup or the restoration record in order to satisfy the limit.
+    let mut backup_history = history.clone();
     history.entries.push(make_entry(
         restored_snapshot,
         if exact_files {
@@ -446,10 +489,12 @@ pub(crate) fn restore_snapshot(
             "Restored configuration"
         },
     ));
-    let restored_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
-    if restored_bytes.len() > MAX_BYTES {
-        return Err("History storage limit reached; cannot create mandatory backup".into());
-    }
+    let policy = state.config.installation_history_retention;
+    let restored_bytes = bounded_bytes(&mut history, policy, 2)?;
+    // Use the same retained records in the pre-restore file; a failed restore
+    // must not introduce a record claiming restoration succeeded.
+    backup_history.entries = history.entries[..history.entries.len() - 1].to_vec();
+    let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
     write_history_bytes(&dir, &backup_bytes)?;
     let previous = std::mem::replace(&mut **state.mod_data, restored);
     if let Err(error) = state.mod_data.save() {
@@ -469,6 +514,38 @@ pub(crate) fn restore_snapshot(
         ));
     }
     Ok(())
+}
+
+/// Update a snapshot lock without changing its identity or pruning records.
+pub(crate) fn set_snapshot_protected(
+    dir: &Path,
+    index: usize,
+    expected: &Entry,
+) -> Result<(), String> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_NAME))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| error.to_string())?;
+    let mut history = read_history(dir)?;
+    let entry = history.entries.get_mut(index).filter(|entry| {
+        entry.unix_seconds == expected.unix_seconds
+            && entry.profile_id == expected.profile_id
+            && entry.global == expected.global
+            && entry.changes == expected.changes
+            && entry.protected == expected.protected
+            && entry.same_snapshot(expected)
+            && entry.has_snapshot()
+    }).ok_or("History changed; refresh and select the snapshot again")?;
+    entry.protected = !entry.protected;
+    let bytes = serde_json::to_vec(&history).map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_BYTES {
+        return Err("History exceeds its maximum supported size".into());
+    }
+    write_history_bytes(dir, &bytes)
 }
 
 /// The size check and the write use the same serialized bytes.
@@ -533,7 +610,7 @@ pub(crate) fn revert_change(
         .unwrap_or_default()
         .as_secs();
     mark_reverted(&mut history, location, action, now)?;
-    let bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(&history).map_err(|error| error.to_string())?;
     if bytes.len() > MAX_BYTES {
         return Err("Installation history is full; cannot save the reverted status".into());
     }
@@ -554,4 +631,79 @@ pub(crate) fn revert_change(
         ));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    fn entry(timestamp: u64, locked: bool, profile: &str) -> Entry {
+        Entry {
+            unix_seconds: timestamp,
+            mintfixed_version: "test".into(),
+            changes: Vec::new(),
+            profile_id: Some(profile.into()),
+            global: false,
+            protected: locked,
+            snapshot: None,
+            snapshot_note: None,
+            profile_transition: None,
+            changed_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn protected_records_survive_count_and_age_limits() {
+        let mut history = History::default();
+        history.entries = vec![
+            entry(1, true, "one"),
+            entry(2, false, "one"),
+            entry(3, false, "two"),
+            entry(4, false, "one"),
+        ];
+        let policy = HistoryRetention {
+            records_per_scope: 1,
+            days: 1,
+            history_mib: 4,
+        };
+        bounded_bytes(&mut history, policy, 1).unwrap();
+        assert_eq!(
+            history.entries.iter().map(|e| e.unix_seconds).collect::<Vec<_>>(),
+            vec![1, 4]
+        );
+    }
+
+    #[test]
+    fn count_limit_applies_independently_per_scope() {
+        let mut history = History::default();
+        history.entries = vec![
+            entry(1, false, "one"),
+            entry(2, false, "two"),
+            entry(3, false, "one"),
+            entry(4, false, "two"),
+        ];
+        let policy = HistoryRetention {
+            records_per_scope: 1,
+            ..Default::default()
+        };
+        bounded_bytes(&mut history, policy, 1).unwrap();
+        assert_eq!(
+            history.entries.iter().map(|e| e.unix_seconds).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn protected_snapshot_is_not_deleted_to_satisfy_byte_limit() {
+        let mut history = History::default();
+        let mut protected = entry(1, true, "one");
+        protected.snapshot_note = Some("a".repeat(4 * 1024 * 1024));
+        history.entries = vec![protected, entry(2, false, "one")];
+        let policy = HistoryRetention {
+            history_mib: 4,
+            ..Default::default()
+        };
+        assert!(bounded_bytes(&mut history, policy, 1).is_err());
+        assert!(history.entries[0].protected);
+    }
 }

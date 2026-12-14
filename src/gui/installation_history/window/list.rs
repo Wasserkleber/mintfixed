@@ -76,7 +76,10 @@ impl HistoryWindow {
                     let font_id = egui::TextStyle::Button.resolve(ui.style());
                     let mut label = egui::text::LayoutJob::default();
                     label.wrap.max_rows = 2;
-                    let (title, title_kind) = entry_snapshot_title(entry);
+                    let (mut title, title_kind) = entry_snapshot_title(entry);
+                    if entry.protected {
+                        title = format!("[Locked] {title}");
+                    }
                     let title_color = if title_kind == Some("Profile switched") {
                         change_color(ui, "Profile switched")
                     } else if active {

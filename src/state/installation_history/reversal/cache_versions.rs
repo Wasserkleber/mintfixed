@@ -31,7 +31,8 @@ impl CacheVersionCapture {
         }
         let mut captures = Vec::new();
         for profile in state.mod_data.profiles.values() {
-            let mut add = |mc: &crate::state::ModConfig, group: Option<(String, String, String)>| {
+            let mut add = |mc: &crate::state::ModConfig,
+                           group: Option<(String, String, String)>| {
                 if !safe_spec(&mc.spec.url)
                     || !modio::is_valid_modio_url(&mc.spec.url)
                     || modio::pinned_file(&mc.spec.url).is_some()
@@ -127,7 +128,8 @@ impl CacheVersionCapture {
                         Kind::Updated,
                         format!("Updated: {old} to {new} (group {name})"),
                         edit,
-                    ).action;
+                    )
+                    .action;
                     action.cache_guard = Some(CacheGuard {
                         current: after,
                         old_hash,
@@ -156,7 +158,9 @@ mod tests {
         CacheVersionCapture {
             profile: profile.into(),
             row: row.map(str::to_owned),
-            group: row.is_none().then(|| ("attachment".into(), "group".into(), "Group".into())),
+            group: row
+                .is_none()
+                .then(|| ("attachment".into(), "group".into(), "Group".into())),
             member: "member".into(),
             spec: ModSpecification::new("https://mod.io/g/drg/m/example#12".into()),
             before: (12, 1),

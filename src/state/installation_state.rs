@@ -680,10 +680,11 @@ fn persist_with_history(
         } else {
             (None, None)
         };
-        if let Err(error) = super::installation_history::record_with_context(
+        if let Err(error) = super::installation_history::record_with_context_policy(
             &state.dirs.data_dir,
             selection,
             context,
+            state.config.installation_history_retention,
         ) {
             tracing::warn!(%error, "Could not save installation history");
         }

@@ -19,6 +19,7 @@ pub(in crate::gui) struct HistoryWindow {
     feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
     pending_snapshot: Option<(usize, Entry)>,
+    protection_request: Option<(usize, Entry)>,
     search: String,
     reversible_only: bool,
     category: Category,
@@ -227,6 +228,14 @@ impl HistoryWindow {
             self.refresh_requested = false;
             self.refresh(&state.dirs.data_dir);
             ctx.request_repaint();
+        }
+        if let Some((index, entry)) = self.protection_request.take() {
+            if !busy {
+                match installation_history::set_snapshot_protected(&state.dirs.data_dir, index, &entry) {
+                    Ok(()) => self.refresh(&state.dirs.data_dir),
+                    Err(error) => self.feedback = Some(error),
+                }
+            }
         }
         self.confirm_pending(&ctx, state, busy);
         self.confirm_snapshot(&ctx, state, busy);

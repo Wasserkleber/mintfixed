@@ -12,8 +12,10 @@ use sha2::{Digest, Sha256};
 
 const FILE_NAME: &str = "installation_history.json";
 const LOCK_NAME: &str = "installation_history.lock";
+#[cfg(test)]
 const MAX_ENTRIES: usize = 50;
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BYTES: usize = 128 * 1024 * 1024;
+use crate::state::HistoryRetention;
 const SCHEMA: u32 = 5;
 
 mod diff;
@@ -24,9 +26,12 @@ mod reversal;
 
 pub(crate) use model::{Change, Entry, profile_key};
 pub(super) use model::{ConfiguredMod, Context, SelectedMod};
+#[cfg(test)]
 pub(super) use persistence::record_with_context;
+pub(super) use persistence::record_with_context_policy;
 pub(crate) use persistence::{
     historical_specs, load, record_cache_update, restore_snapshot, revert_change,
+    set_snapshot_protected,
 };
 pub(crate) use recency::{RecentChanges, recent_changes};
 pub(crate) use reversal::{CacheVersionCapture, RevertAction};

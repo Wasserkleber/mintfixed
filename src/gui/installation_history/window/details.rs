@@ -60,6 +60,14 @@ impl HistoryWindow {
         {
             self.pending_snapshot = Some((index, entry.clone()));
         }
+        if entry.has_snapshot()
+            && ui.add_enabled(
+                !busy && self.loading.is_none() && self.pending_snapshot.is_none() && self.pending.is_none(),
+                crate::gui::mint_text_button(if entry.protected { "Unlock snapshot" } else { "Lock snapshot" }),
+            ).on_hover_text("Locked snapshots and their historical file references are protected from automatic history retention.").clicked()
+        {
+            self.protection_request = Some((index, entry.clone()));
+        }
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())
             .max(0.0);
