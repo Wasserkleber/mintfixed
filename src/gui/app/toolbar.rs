@@ -276,8 +276,16 @@ impl App {
             // (ModProvider::update_cache). Archiving them first is the opt-in setting.
             let mut archived = Ok(0);
             if self.state.config.archive_unused_on_update {
-                let referenced = crate::mod_identity::all_specs(&self.state.mod_data);
-                archived = self.state.store.archive_unreferenced(&referenced);
+                let mut referenced = crate::mod_identity::all_specs(&self.state.mod_data);
+                match crate::state::installation_history::historical_specs(&self.state.dirs.data_dir) {
+                    Ok(pins) => {
+                        referenced.extend(pins);
+                        archived = self.state.store.archive_unreferenced(&referenced);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Skipping cache archive: historical references could not be read");
+                    }
+                }
             }
             match archived {
                 Ok(archived) => {

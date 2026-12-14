@@ -252,7 +252,10 @@ fn profiles_have_independent_baselines_and_global_changes_are_recorded_once() {
     assert_eq!(entries[1].changes, [Change::BitfixChanged(true)]);
     assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 2);
     assert_eq!(recent_changes(dir.path(), "a").unwrap().rank("", "c"), None);
-    assert_eq!(recent_changes(dir.path(), "b").unwrap().rank("", "c"), Some(0));
+    assert_eq!(
+        recent_changes(dir.path(), "b").unwrap().rank("", "c"),
+        Some(0)
+    );
 }
 
 #[test]

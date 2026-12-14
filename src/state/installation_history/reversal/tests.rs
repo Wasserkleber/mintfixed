@@ -224,6 +224,7 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
         affected_mods: None,
         affected_keys: Vec::new(),
         group_digest: None,
+        cache_guard: None,
     };
     let mut history = History::default();
     for unix_seconds in [10, 20] {

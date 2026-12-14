@@ -55,6 +55,12 @@ pub(super) enum Edit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CacheGuard {
+    pub(super) current: (u32, u32),
+    pub(super) old_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RevertAction {
     pub(crate) summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +74,8 @@ pub(crate) struct RevertAction {
     pub(in crate::state::installation_history) affected_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) group_digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cache_guard: Option<CacheGuard>,
     pub(super) edit: Edit,
 }
 
@@ -383,6 +391,16 @@ impl RevertAction {
         }
     }
 
+    pub(in crate::state::installation_history) fn historical_spec(&self) -> Option<&str> {
+        match &self.edit {
+            Edit::Field { field, before, .. } if field == "spec" => {
+                before.get("url")?.as_str().filter(|url| modio_pin(url))
+            }
+            Edit::Restore { value, .. } => row_spec(value).filter(|url| modio_pin(url)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn apply(&self, state: &mut State) -> Result<(), String> {
         if self.reverted_at.is_some() {
             return Err("This change has already been reverted".into());
@@ -407,6 +425,24 @@ impl RevertAction {
                 .collect();
             if matching.len() != 1 || &matching[0].version != version {
                 return Err("Installed version changed again or is ambiguous".into());
+            }
+        }
+        if let Some(guard) = &self.cache_guard {
+            let Edit::Field { after, .. } = &self.edit else {
+                return Err("Invalid cache version action".into());
+            };
+            let current = after
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or("Missing current mod source")?;
+            let current = crate::providers::ModSpecification::new(current.to_owned());
+            if state.store.cached_modio_file(&current) != Some(guard.current) {
+                return Err("Cached version changed again; select a newer history entry".into());
+            }
+            let old = self.historical_spec().ok_or("Missing original file ID")?;
+            let old = crate::providers::ModSpecification::new(old.to_owned());
+            if !state.store.verify_cached_modio_blob(&old, Some(&guard.old_hash)) {
+                return Err("Original cached file is missing or corrupted".into());
             }
         }
         if let Some(expected) = &self.group_digest {

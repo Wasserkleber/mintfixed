@@ -72,7 +72,9 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
         if let (Some(mods), Some(context)) = (history.baseline.take(), history.context.take())
             && let Some(id) = context.profile.clone()
         {
-            history.profiles.insert(id, scoped_baseline(&mods, &context, false));
+            history
+                .profiles
+                .insert(id, scoped_baseline(&mods, &context, false));
             history.global_baseline = Some(scoped_baseline(&mods, &context, true));
         }
         history.schema = SCHEMA;
@@ -131,7 +133,9 @@ fn scoped_entry(
     if changes.is_empty() && (previous.is_some() || snapshot.is_none()) {
         return None;
     }
-    let snapshot_note = previous.is_none().then(|| "Initial configuration".to_owned());
+    let snapshot_note = previous
+        .is_none()
+        .then(|| "Initial configuration".to_owned());
     Some(Entry {
         unix_seconds: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -175,9 +179,7 @@ pub(in crate::state) fn record_with_context(
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
     match selection {
-        Some((version, mods))
-            if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() =>
-        {
+        Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
             let context = context.as_ref().expect("verified context");
             let id = context.profile.clone().expect("verified profile");
             let profile = scoped_baseline(&mods, context, false);
@@ -192,7 +194,8 @@ pub(in crate::state) fn record_with_context(
             {
                 return Ok(());
             }
-            if let Some(entry) = scoped_entry(previous, &profile, version, Some(id.clone()), false) {
+            if let Some(entry) = scoped_entry(previous, &profile, version, Some(id.clone()), false)
+            {
                 history.entries.push(entry);
             }
             if let Some(entry) = scoped_entry(previous_global, &global, version, None, true) {
@@ -253,6 +256,10 @@ pub(in crate::state) fn record_with_context(
             }
         }
     }
+    save_bounded(dir, &mut history)
+}
+
+fn save_bounded(dir: &Path, history: &mut History) -> Result<(), String> {
     // Keep an independent bounded event window for each scope.
     let mut counts = HashMap::new();
     history.entries.reverse();
@@ -265,7 +272,7 @@ pub(in crate::state) fn record_with_context(
     });
     history.entries.reverse();
     let bytes = loop {
-        let bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec_pretty(history).map_err(|error| error.to_string())?;
         if bytes.len() <= MAX_BYTES {
             break bytes;
         }
@@ -277,6 +284,79 @@ pub(in crate::state) fn record_with_context(
         history.entries.remove(0);
     };
     write_history_bytes(dir, &bytes)
+}
+
+/// Keep exact historical file mappings alive during opt-in cache archiving.
+pub(crate) fn historical_specs(dir: &Path) -> Result<Vec<crate::providers::ModSpecification>, String> {
+    use crate::providers::{ModSpecification, modio};
+    let history = read_history(dir)?;
+    let mut pins = std::collections::BTreeSet::new();
+    for entry in &history.entries {
+        for change in &entry.changes {
+            let source = match change {
+                Change::Updated { before, .. } => Some(before.as_str()),
+                Change::Reversible(action) => action.historical_spec(),
+                _ => None,
+            };
+            if let Some(source) = source
+                && modio::pinned_file(source).is_some()
+            {
+                pins.insert(source.to_owned());
+            }
+        }
+    }
+    for baseline in history.profiles.values() {
+        for selected in &baseline.mods {
+            if modio::pinned_file(&selected.label).is_some() {
+                pins.insert(selected.label.clone());
+            }
+        }
+    }
+    Ok(pins.into_iter().map(ModSpecification::new).collect())
+}
+
+/// Record a cache update without changing the last verified installation.
+pub(crate) fn record_cache_update(
+    dir: &Path,
+    captures: Vec<CacheVersionCapture>,
+    store: &crate::providers::ModStore,
+) -> Result<bool, String> {
+    let changes = CacheVersionCapture::changes(captures, store);
+    if changes.is_empty() {
+        return Ok(false);
+    }
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_NAME))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| error.to_string())?;
+    let mut history = read_history(dir)?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    for (profile, changes) in changes {
+        let (changes, mut changed_keys): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+        changed_keys.sort();
+        changed_keys.dedup();
+        history.entries.push(Entry {
+            unix_seconds: now,
+            mintfixed_version: mint_lib::built_info::version().to_owned(),
+            changes,
+            profile_id: Some(profile),
+            global: false,
+            snapshot: None,
+            snapshot_note: Some("Cache updated".into()),
+            profile_transition: None,
+            changed_keys,
+        });
+    }
+    save_bounded(dir, &mut history)?;
+    Ok(true)
 }
 
 /// Restore only the recorded profile configuration. It deliberately does not
@@ -296,13 +376,20 @@ pub(crate) fn restore_snapshot(
         .map_err(|error| error.to_string())?;
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(&dir)?;
-    let entry = history.entries.get(index)
-        .filter(|entry| entry.unix_seconds == expected.unix_seconds
-            && entry.profile_id == expected.profile_id
-            && entry.same_snapshot(expected)
-            && !entry.global)
+    let entry = history
+        .entries
+        .get(index)
+        .filter(|entry| {
+            entry.unix_seconds == expected.unix_seconds
+                && entry.profile_id == expected.profile_id
+                && entry.same_snapshot(expected)
+                && !entry.global
+        })
         .ok_or("History changed; refresh and select the snapshot again")?;
-    let snapshot = entry.snapshot.clone().ok_or("This entry has no restorable configuration")?;
+    let snapshot = entry
+        .snapshot
+        .clone()
+        .ok_or("This entry has no restorable configuration")?;
     let backup = reversal::Snapshot::capture(state)
         .and_then(|snapshot| snapshot.configuration_backup())
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
@@ -326,9 +413,13 @@ pub(crate) fn restore_snapshot(
         profile_transition: None,
         changed_keys: Vec::new(),
     };
-    history.entries.push(make_entry(backup, "Backup before restore"));
+    history
+        .entries
+        .push(make_entry(backup, "Backup before restore"));
     let backup_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
-    history.entries.push(make_entry(snapshot, "Restored configuration"));
+    history
+        .entries
+        .push(make_entry(snapshot, "Restored configuration"));
     let restored_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
     if restored_bytes.len() > MAX_BYTES {
         return Err("History storage limit reached; cannot create mandatory backup".into());
@@ -343,9 +434,13 @@ pub(crate) fn restore_snapshot(
         let restored = std::mem::replace(&mut **state.mod_data, previous);
         if let Err(rollback) = state.mod_data.save() {
             **state.mod_data = restored;
-            return Err(format!("Configuration restored, but recording it failed: {error}; rollback failed: {rollback}"));
+            return Err(format!(
+                "Configuration restored, but recording it failed: {error}; rollback failed: {rollback}"
+            ));
         }
-        return Err(format!("Could not record restoration; configuration rolled back: {error}"));
+        return Err(format!(
+            "Could not record restoration; configuration rolled back: {error}"
+        ));
     }
     Ok(())
 }

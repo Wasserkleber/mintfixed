@@ -47,10 +47,18 @@ impl HistoryWindow {
             return;
         };
         if entry.has_snapshot()
-            && ui.add_enabled(
-                !busy && self.pending.is_none() && self.pending_snapshot.is_none() && self.loading.is_none(),
-                crate::gui::mint_text_button("Restore configuration"),
-            ).on_hover_text("Restore this profile's saved configuration, not historical mod file contents").clicked()
+            && ui
+                .add_enabled(
+                    !busy
+                        && self.pending.is_none()
+                        && self.pending_snapshot.is_none()
+                        && self.loading.is_none(),
+                    crate::gui::mint_text_button("Restore configuration"),
+                )
+                .on_hover_text(
+                    "Restore this profile's saved configuration, not historical mod file contents",
+                )
+                .clicked()
         {
             self.pending_snapshot = Some((index, entry.clone()));
         }

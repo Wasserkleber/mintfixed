@@ -26,6 +26,7 @@ pub(super) fn candidate(kind: Kind, summary: String, edit: Edit) -> Candidate {
             affected_mods: None,
             affected_keys: Vec::new(),
             group_digest: None,
+            cache_guard: None,
         },
     }
 }

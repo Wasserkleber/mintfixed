@@ -146,7 +146,10 @@ impl Snapshot {
         backup.members.clear();
         if let Some(catalog) = &mut backup.group_catalog {
             catalog.retain(|group| {
-                backup.rows.iter().any(|row| row.group_id.as_ref() == Some(&group.id))
+                backup
+                    .rows
+                    .iter()
+                    .any(|row| row.group_id.as_ref() == Some(&group.id))
             });
             for group in catalog {
                 group.members.clear();
@@ -159,7 +162,9 @@ impl Snapshot {
         &self,
         data: &mut ModData_v0_1_0,
     ) -> Result<(), String> {
-        let active = data.try_get_active_profile().ok_or("Active profile is missing")?;
+        let active = data
+            .try_get_active_profile()
+            .ok_or("Active profile is missing")?;
         if active.id != self.profile {
             return Err("Switch to the original profile first".into());
         }
@@ -169,18 +174,27 @@ impl Snapshot {
             if !seen.insert(&row.id) {
                 return Err("Snapshot contains duplicate row identities".into());
             }
-            let mut value = row.value.clone().ok_or("Snapshot contains a redacted source")?;
+            let mut value = row
+                .value
+                .clone()
+                .ok_or("Snapshot contains a redacted source")?;
             if row_id(&value) != Some(row.id.as_str()) {
                 return Err("Snapshot row identity is invalid".into());
             }
             if let Some(id) = &row.group_id {
                 let mut groups = data.groups.iter().filter(|(_, group)| &group.id == id);
-                let (name, group) = groups.next().ok_or("Original shared group no longer exists")?;
-                let expected = self.group_catalog.as_ref()
+                let (name, group) = groups
+                    .next()
+                    .ok_or("Original shared group no longer exists")?;
+                let expected = self
+                    .group_catalog
+                    .as_ref()
                     .and_then(|catalog| catalog.iter().find(|group| &group.id == id))
                     .ok_or("Snapshot lacks the original shared group fingerprint")?;
                 if groups.next().is_some() || group_mods_digest(group)? != expected.mods_digest {
-                    return Err(format!("Shared group {name} has changed; restore it manually first"));
+                    return Err(format!(
+                        "Shared group {name} has changed; restore it manually first"
+                    ));
                 }
                 if value.get("group_name").and_then(Value::as_str).is_none() {
                     return Err("Invalid group attachment in snapshot".into());

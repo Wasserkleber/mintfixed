@@ -119,13 +119,19 @@ impl HistoryWindow {
 
     fn entry_matches(&self, entry: &Entry, query: &str) -> bool {
         self.entry_visible(entry)
-            && (entry.changes.iter().any(|change| self.matching(change, query))
+            && (entry
+                .changes
+                .iter()
+                .any(|change| self.matching(change, query))
                 || (entry.changes.is_empty()
                     && entry.has_snapshot()
                     && self.category == Category::All
                     && !self.reversible_only
                     && (query.is_empty()
-                        || entry.snapshot_note.as_ref().is_some_and(|note| note.to_lowercase().contains(query)))))
+                        || entry
+                            .snapshot_note
+                            .as_ref()
+                            .is_some_and(|note| note.to_lowercase().contains(query)))))
     }
 
     fn select(&mut self, selected: Option<usize>) {
@@ -182,13 +188,12 @@ impl HistoryWindow {
         let selected_visible = self
             .selected
             .and_then(|index| self.entries.get(index))
-            .is_some_and(|entry| {
-                self.entry_matches(entry, &query)
-            });
+            .is_some_and(|entry| self.entry_matches(entry, &query));
         if !selected_visible {
-            let selected = self.entries.iter().rposition(|entry| {
-                self.entry_matches(entry, &query)
-            });
+            let selected = self
+                .entries
+                .iter()
+                .rposition(|entry| self.entry_matches(entry, &query));
             self.select(selected);
         }
         let height = ui.available_height().max(0.0);
