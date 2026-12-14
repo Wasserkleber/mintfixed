@@ -208,8 +208,11 @@ fn retention_is_bounded() {
 #[test]
 fn obsolete_snapshot_arrays_are_discarded() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join(FILE_NAME), br#"[{"mods":["a","b"]},{"mods":["a","c"]}]"#)
-        .unwrap();
+    fs::write(
+        dir.path().join(FILE_NAME),
+        br#"[{"mods":["a","b"]},{"mods":["a","c"]}]"#,
+    )
+    .unwrap();
     assert!(load(dir.path()).unwrap().is_empty());
     save(dir.path(), &["a", "c"]);
     assert!(load(dir.path()).unwrap().is_empty());
@@ -223,10 +226,10 @@ fn unscoped_development_entries_are_removed_but_scoped_history_survives() {
     save(dir.path(), &["b"]);
     let path = dir.path().join(FILE_NAME);
     let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    raw["entries"].as_array_mut().unwrap().insert(
-        0,
-        serde_json::json!({"changes": ["ProfileSwitched"]}),
-    );
+    raw["entries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, serde_json::json!({"changes": ["ProfileSwitched"]}));
     fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
     assert_eq!(load(dir.path()).unwrap().len(), 1);
     save(dir.path(), &["c"]);
@@ -317,4 +320,3 @@ fn disabling_history_invalidates_all_profile_baselines() {
     }
     assert!(load(dir.path()).unwrap().is_empty());
 }
-

@@ -157,7 +157,11 @@ impl App {
             .on_hover_text(settings_title(scope))
             .clicked()
         {
-            if self.settings_window.as_ref().is_some_and(|window| window.scope == scope) {
+            if self
+                .settings_window
+                .as_ref()
+                .is_some_and(|window| window.scope == scope)
+            {
                 self.settings_window = None;
             } else {
                 self.settings_window = Some(WindowSettings::new(&self.state, scope));
@@ -193,14 +197,17 @@ impl App {
         let can_consolidate = super::consolidation::can_start(self);
         let moving = self.consolidation.is_some();
         let operation_busy = self.install_operation_busy();
+        let diagnostics_busy = self.diagnostics_busy();
         let provider_busy = self.provider_check_busy();
         let scope = window.scope;
         let page = scope == MainTab::Settings;
         let mut open = true;
         let mut try_save = false;
         let draw = |ui: &mut Ui| {
-                    if moving || self.pak_fix_downloading() { ui.disable(); }
-                    egui::Grid::new("grid").num_columns(2).striped(true).show(ui, |ui| {
+            if moving || self.pak_fix_downloading() {
+                ui.disable();
+            }
+            egui::Grid::new("grid").num_columns(2).striped(true).show(ui, |ui| {
                         if includes_settings(scope, MainTab::Mods) {
                             ui.label("DRG pak").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                             ui.horizontal(|ui| {
@@ -411,7 +418,7 @@ impl App {
 
                         if includes_settings(scope, MainTab::Mods) || scope == MainTab::Diagnostics {
                             #[cfg(windows)]
-                            {
+                            if includes_settings(scope, MainTab::Diagnostics) {
                                 ui.label("Show startup console:");
                                 let config = &mut self.state.config;
                                 if ui
@@ -546,26 +553,47 @@ impl App {
                         }
                         if scope == MainTab::CrashReporter {
                             ui.label("Bundled Crash Reporter:");
-                            self.crash_reporter_enable_control(ui, operation_busy);
+                            self.crash_reporter_enable_control(ui, diagnostics_busy);
                             ui.end_row();
                             ui.label("Static Blueprint analysis:");
-                            self.crash_reporter_static_analysis_control(ui, operation_busy, false);
+                            self.crash_reporter_static_analysis_control(ui, diagnostics_busy, false);
                             ui.end_row();
                         }
                     });
 
-                    ui.with_layout(egui::Layout::right_to_left(Align::TOP), |ui| {
-
-                        if let Some(error) = &window.drg_pak_path_err {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                    });
-
+            ui.with_layout(egui::Layout::right_to_left(Align::TOP), |ui| {
+                if let Some(error) = &window.drg_pak_path_err {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            });
         };
         if page {
             Self::navigation_page_panel(ctx).show(ctx, |ui| {
-                ui.heading(RichText::new("Settings").color(widget_style::heading_color(ui.visuals())));
-                ui.separator();
+                egui::Frame::new()
+                    .fill(widget_style::blend(
+                        ui.visuals().panel_fill,
+                        ui.visuals().text_color(),
+                        10,
+                    ))
+                    .corner_radius(4_u8)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Image::new(egui::include_image!(
+                                    "../../../assets/icons/settings.svg"
+                                ))
+                                .fit_to_exact_size(egui::vec2(16.0, 16.0))
+                                .tint(ui.visuals().text_color()),
+                            );
+                            ui.heading(
+                                RichText::new("Settings")
+                                    .color(widget_style::heading_color(ui.visuals())),
+                            );
+                        });
+                    });
+                ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
                 egui::ScrollArea::vertical().show(ui, draw);
             });
         } else {
@@ -574,35 +602,35 @@ impl App {
                 .resizable(false)
                 .show(ctx, draw);
         }
-            if try_save && !moving && !operation_busy {
-                let folder_text = window.local_mod_folder.trim();
-                let folder_result: std::io::Result<Option<PathBuf>> = if folder_text.is_empty() {
-                    Ok(None)
-                } else {
-                    std::fs::canonicalize(folder_text).and_then(|path| {
-                        if path.is_dir() {
-                            Ok(Some(path))
-                        } else {
-                            Err(std::io::Error::other("Local mods path is not a folder"))
-                        }
-                    })
-                };
-                if let Err(error) = &folder_result {
-                    window.local_mod_folder_err = Some(error.to_string());
-                } else {
-                    if let Err(e) = is_drg_pak(&window.drg_pak_path) {
-                        window.drg_pak_path_err = Some(e.to_string());
+        if try_save && !moving && !operation_busy {
+            let folder_text = window.local_mod_folder.trim();
+            let folder_result: std::io::Result<Option<PathBuf>> = if folder_text.is_empty() {
+                Ok(None)
+            } else {
+                std::fs::canonicalize(folder_text).and_then(|path| {
+                    if path.is_dir() {
+                        Ok(Some(path))
                     } else {
-                        self.state.config.drg_pak_path =
-                            Some(PathBuf::from(window.drg_pak_path.clone()));
-                        self.state.config.local_mod_folder = folder_result.ok().flatten();
-                        rescan_folder = true;
-                        self.state.config.save().unwrap();
-                        self.status_state.last_action =
-                            Some(LastAction::success("DRG and local mod paths saved".into()));
+                        Err(std::io::Error::other("Local mods path is not a folder"))
                     }
+                })
+            };
+            if let Err(error) = &folder_result {
+                window.local_mod_folder_err = Some(error.to_string());
+            } else {
+                if let Err(e) = is_drg_pak(&window.drg_pak_path) {
+                    window.drg_pak_path_err = Some(e.to_string());
+                } else {
+                    self.state.config.drg_pak_path =
+                        Some(PathBuf::from(window.drg_pak_path.clone()));
+                    self.state.config.local_mod_folder = folder_result.ok().flatten();
+                    rescan_folder = true;
+                    self.state.config.save().unwrap();
+                    self.status_state.last_action =
+                        Some(LastAction::success("DRG and local mod paths saved".into()));
                 }
             }
+        }
         // Folder selection is independent of the DRG pak Save button.
         // Save immediately for valid paths (or clearing the field), and on Browse.
         if !moving
@@ -660,14 +688,27 @@ mod settings_scope_tests {
 
     #[test]
     fn settings_page_includes_all_existing_setting_sections() {
-        for section in [MainTab::Mods, MainTab::Diagnostics, MainTab::History, MainTab::Help] {
+        for section in [
+            MainTab::Mods,
+            MainTab::Diagnostics,
+            MainTab::History,
+            MainTab::Help,
+        ] {
             assert!(includes_settings(MainTab::Settings, section));
         }
     }
 
     #[test]
     fn contextual_settings_do_not_include_unrelated_sections() {
-        for scope in [MainTab::Mods, MainTab::History, MainTab::Diagnostics, MainTab::Bitfix, MainTab::CrashReporter, MainTab::NativeMods, MainTab::Help] {
+        for scope in [
+            MainTab::Mods,
+            MainTab::History,
+            MainTab::Diagnostics,
+            MainTab::Bitfix,
+            MainTab::CrashReporter,
+            MainTab::NativeMods,
+            MainTab::Help,
+        ] {
             assert!(includes_settings(scope, scope));
             assert!(!includes_settings(scope, MainTab::Settings));
             assert_ne!(settings_title(scope), "Settings");

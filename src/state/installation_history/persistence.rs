@@ -29,9 +29,8 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
         .ok_or("Invalid installation history entries")?;
     // Earlier schema 5 development builds could still write unscoped entries.
     // Remove only those records, preserving profile and global history.
-    entries.retain(|entry| {
-        entry["global"].as_bool() == Some(true) || entry["profile_id"].is_string()
-    });
+    entries
+        .retain(|entry| entry["global"].as_bool() == Some(true) || entry["profile_id"].is_string());
     let history = serde_json::from_value(value).map_err(|error| error.to_string())?;
     Ok(history)
 }

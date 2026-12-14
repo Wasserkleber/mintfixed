@@ -463,7 +463,10 @@ impl App {
             .text_style_height(&egui::TextStyle::Heading)
             .max(ui.spacing().interact_size.y)
             .max(22.0);
-        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
                 self.crash_reporter_enable_control(ui, busy);
                 let enabled = self.state.config.bundled_crash_reporter;
                 let color = if !enabled {
@@ -474,42 +477,68 @@ impl App {
                     egui::Color32::from_rgb(36, 100, 66)
                 };
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                let label_width = ["Enabled", "Disabled"].into_iter()
-                    .map(|label| ui.painter().layout_no_wrap(label.to_owned(), font.clone(), color).size().x)
-                    .fold(0.0_f32, f32::max).ceil();
-                ui.add_sized(egui::vec2(label_width, ui.spacing().interact_size.y),
-                    egui::Label::new(egui::RichText::new(if enabled { "Enabled" } else { "Disabled" }).color(color))
-                        .halign(egui::Align::Max));
+                let label_width = ["Enabled", "Disabled"]
+                    .into_iter()
+                    .map(|label| {
+                        ui.painter()
+                            .layout_no_wrap(label.to_owned(), font.clone(), color)
+                            .size()
+                            .x
+                    })
+                    .fold(0.0_f32, f32::max)
+                    .ceil();
+                ui.add_sized(
+                    egui::vec2(label_width, ui.spacing().interact_size.y),
+                    egui::Label::new(
+                        egui::RichText::new(if enabled { "Enabled" } else { "Disabled" })
+                            .color(color),
+                    )
+                    .halign(egui::Align::Max),
+                );
                 ui.add_space(8.0);
                 ui.separator();
                 self.crash_reporter_static_analysis_control(ui, busy, true);
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     // Paint the small crash glyph at the current DPI, as in Bitfix.
-                    let (icon_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(16.0, 16.0), egui::Sense::hover(),
-                    );
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                     if ui.is_rect_visible(icon_rect) {
                         let scale = ui.ctx().pixels_per_point();
                         let physical_width = (1.25 * scale).round().max(1.0);
                         let offset = (physical_width % 2.0) * 0.5;
                         let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-                        let point = |x: f32, y: f32| egui::pos2(
-                            snap(icon_rect.left() + x),
-                            snap(icon_rect.top() + y),
-                        );
-                        let stroke = egui::Stroke::new(physical_width / scale, ui.visuals().text_color());
+                        let point = |x: f32, y: f32| {
+                            egui::pos2(snap(icon_rect.left() + x), snap(icon_rect.top() + y))
+                        };
+                        let stroke =
+                            egui::Stroke::new(physical_width / scale, ui.visuals().text_color());
                         let painter = ui.painter();
                         // Monitor outline, fracture and stand, simplified for 16 px.
-                        painter.add(egui::Shape::line(vec![
-                            point(2.5, 2.0), point(13.5, 2.0), point(14.5, 3.0),
-                            point(14.5, 11.0), point(13.5, 12.0), point(2.5, 12.0),
-                            point(1.5, 11.0), point(1.5, 3.0), point(2.5, 2.0),
-                        ], stroke));
-                        painter.add(egui::Shape::line(vec![
-                            point(8.0, 2.0), point(6.5, 5.5), point(9.0, 6.5),
-                            point(7.0, 9.0), point(8.5, 12.0),
-                        ], stroke));
+                        painter.add(egui::Shape::line(
+                            vec![
+                                point(2.5, 2.0),
+                                point(13.5, 2.0),
+                                point(14.5, 3.0),
+                                point(14.5, 11.0),
+                                point(13.5, 12.0),
+                                point(2.5, 12.0),
+                                point(1.5, 11.0),
+                                point(1.5, 3.0),
+                                point(2.5, 2.0),
+                            ],
+                            stroke,
+                        ));
+                        painter.add(egui::Shape::line(
+                            vec![
+                                point(8.0, 2.0),
+                                point(6.5, 5.5),
+                                point(9.0, 6.5),
+                                point(7.0, 9.0),
+                                point(8.5, 12.0),
+                            ],
+                            stroke,
+                        ));
                         painter.line_segment([point(8.0, 12.0), point(8.0, 14.5)], stroke);
                         painter.line_segment([point(5.0, 14.5), point(11.0, 14.5)], stroke);
                     }
@@ -520,14 +549,23 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let title_color = crate::gui::widget_style::heading_color(ui.visuals());
                             ui.heading(egui::RichText::new("Crash Reporter").color(title_color));
-                            let version_color = crate::gui::widget_style::secondary_text_color(ui.visuals());
-                            ui.add(egui::Label::new(egui::RichText::new(
-                                format!("v{}", crate::crash_reporter::version()),
-                            ).color(version_color)).truncate());
+                            let version_color =
+                                crate::gui::widget_style::secondary_text_color(ui.visuals());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "v{}",
+                                        crate::crash_reporter::version()
+                                    ))
+                                    .color(version_color),
+                                )
+                                .truncate(),
+                            );
                         },
                     );
                 });
-        });
+            },
+        );
     }
 
     pub(in crate::gui) fn crash_reporter_static_analysis_control(
