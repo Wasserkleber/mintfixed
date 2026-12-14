@@ -122,10 +122,6 @@ impl HistoryWindow {
                     egui::RichText::new("Restore snapshot?")
                         .color(crate::gui::widget_style::heading_color(ui.visuals())),
                 );
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Replaces the active profile. A backup is created automatically.",
-                );
                 ui.add_space(4.0);
                 match &preview {
                     Ok(preview) => {
@@ -227,12 +223,6 @@ impl HistoryWindow {
                         .clicked();
                 if let Some(error) = &self.snapshot_restore_error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                if entry.has_recorded_files() {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "Older recorded versions may be incompatible with the game.",
-                    );
                 }
                 ui.separator();
                 let buttons = ui.horizontal_wrapped(|ui| {
