@@ -1,7 +1,14 @@
 use super::*;
 
 impl HistoryWindow {
-    pub(super) fn details_ui(&mut self, ui: &mut egui::Ui, height: f32, busy: bool, query: &str) {
+    pub(super) fn details_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        busy: bool,
+        query: &str,
+        current_snapshot: Option<usize>,
+    ) {
         let top = ui.cursor().top();
         let entry = self
             .selected
@@ -73,6 +80,8 @@ impl HistoryWindow {
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())
             .max(0.0);
+        let change_query =
+            super::list::snapshot_query(entry, query, current_snapshot == Some(index));
         let mut requested = None;
         // Keep the scrollbar outside the History row action hit targets.
         let previous_scroll_style = ui.spacing().scroll;
@@ -96,7 +105,7 @@ impl HistoryWindow {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut visible = 0;
                 for (change_index, change) in entry.changes.iter().enumerate() {
-                    if !self.matching(change, query) {
+                    if !self.matching(change, change_query) {
                         continue;
                     }
                     let frame = crate::gui::mod_list_style::row_frame(

@@ -10,11 +10,11 @@ pub(super) fn matches_filter(change: &Change, query: &str, reversible_only: bool
         return true;
     }
     let (kind, detail) = change_display(change);
-    format!("{kind}: {detail}").to_lowercase().contains(query)
-        || format!("{kind}: {}", compact_history_detail(&detail))
-            .to_lowercase()
-            .contains(query)
-        || group_affected_mods(change).is_some_and(|mods| affected_matches(mods, query))
+    let compact = compact_history_detail(&detail);
+    [&detail, &compact].into_iter().any(|name| {
+        format!("{kind}: {name}").to_lowercase().contains(query)
+            || format!("{kind} {name}").to_lowercase().contains(query)
+    }) || group_affected_mods(change).is_some_and(|mods| affected_matches(mods, query))
 }
 
 pub(super) fn affected_matches(mods: &[String], query: &str) -> bool {
@@ -34,6 +34,12 @@ mod compact_search_tests {
         let change = Change::AddedToList(source.into());
         assert!(matches_filter(&change, "unified ui", false));
         assert!(matches_filter(&change, "added: unified ui", false));
+        assert!(matches_filter(&change, "added unified ui", false));
+        assert!(matches_filter(
+            &Change::RemovedFromList("https://mod.io/g/drg/m/preset-framework".into()),
+            "removed preset framework",
+            false
+        ));
         assert!(matches_filter(&change, "5688789", false));
         assert!(affected_matches(&[source.to_owned()], "unified ui"));
         assert!(!matches_filter(&change, "unified ui", true));

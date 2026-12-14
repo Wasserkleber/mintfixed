@@ -200,23 +200,24 @@ impl HistoryWindow {
         }
     }
 
-    fn entry_matches(&self, entry: &Entry, query: &str) -> bool {
-        self.entry_visible(entry)
-            && (entry
-                .changes
-                .iter()
-                .any(|change| self.matching(change, query))
-                || (entry.changes.is_empty()
-                    && (entry.has_snapshot()
-                        || entry.snapshot_note.as_deref()
-                            == Some("Reverted configuration change"))
-                    && self.category == Category::All
-                    && !self.reversible_only
-                    && (query.is_empty()
-                        || entry
-                            .snapshot_note
-                            .as_ref()
-                            .is_some_and(|note| note.to_lowercase().contains(query)))))
+    fn entry_matches(&self, index: usize, query: &str, current_snapshot: Option<usize>) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        if !self.entry_visible(entry) {
+            return false;
+        }
+        let query = list::snapshot_query(entry, query, current_snapshot == Some(index));
+        entry
+            .changes
+            .iter()
+            .any(|change| self.matching(change, query))
+            || (entry.changes.is_empty()
+                && (entry.has_snapshot()
+                    || entry.snapshot_note.as_deref() == Some("Reverted configuration change"))
+                && self.category == Category::All
+                && !self.reversible_only
+                && query.is_empty())
     }
 
     fn select(&mut self, selected: Option<usize>) {
@@ -234,19 +235,17 @@ impl HistoryWindow {
         self.select(selected);
     }
 
-    fn synchronize_selection(&mut self, query: &str) {
+    fn synchronize_selection(&mut self, query: &str, current_snapshot: Option<usize>) {
         if self.selection_cleared_by_user {
             return;
         }
         let selected_visible = self
             .selected
-            .and_then(|index| self.entries.get(index))
-            .is_some_and(|entry| self.entry_matches(entry, query));
+            .is_some_and(|index| self.entry_matches(index, query, current_snapshot));
         if !selected_visible {
-            let selected = self
-                .entries
-                .iter()
-                .rposition(|entry| self.entry_matches(entry, query));
+            let selected = (0..self.entries.len())
+                .rev()
+                .find(|&index| self.entry_matches(index, query, current_snapshot));
             self.select(selected);
         }
     }
@@ -327,12 +326,12 @@ impl HistoryWindow {
         }
         let busy = busy || self.error.is_some();
         let query = self.search.trim().to_lowercase();
-        self.synchronize_selection(&query);
         let current_snapshot = if self.scope == HistoryScope::Profile && self.error.is_none() {
             Entry::current_snapshot_index(&self.entries, &state.mod_data)
         } else {
             None
         };
+        self.synchronize_selection(&query, current_snapshot);
         let height = ui.available_height().max(0.0);
         // Match Crash Reporter's wide master/detail layout and narrow stacked fallback.
         if ui.available_width() >= 700.0 {
@@ -352,13 +351,19 @@ impl HistoryWindow {
                 ui.add(egui::Separator::default().spacing(1.0));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.x = original_spacing;
-                    self.details_ui(ui, height, busy, &query);
+                    self.details_ui(ui, height, busy, &query, current_snapshot);
                 });
             });
         } else {
             self.list_ui(ui, (height * 0.30).max(50.0), &query, current_snapshot);
             ui.separator();
-            self.details_ui(ui, ui.available_height().max(0.0), busy, &query);
+            self.details_ui(
+                ui,
+                ui.available_height().max(0.0),
+                busy,
+                &query,
+                current_snapshot,
+            );
         }
         if self.refresh_requested {
             self.refresh_requested = false;
@@ -399,27 +404,81 @@ mod scope_tests {
             entries,
             ..Default::default()
         };
-        window.synchronize_selection("");
+        window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(1));
         window.click_snapshot(0);
-        window.synchronize_selection("");
+        window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(0));
         window.click_snapshot(0);
         let generation = window.selection_generation;
         for _ in 0..3 {
-            window.synchronize_selection("");
+            window.synchronize_selection("", None);
             assert_eq!(window.selected, None);
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         sender.send(Ok(window.entries.clone())).unwrap();
         window.loading = Some(receiver);
         window.poll_refresh(&egui::Context::default());
-        window.synchronize_selection("");
+        window.synchronize_selection("", None);
         assert_eq!(window.selected, None);
         assert_eq!(window.selection_generation, generation);
         window.click_snapshot(1);
-        window.synchronize_selection("");
+        window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(1));
+    }
+
+    fn search_entry(note: Option<&str>, changes: serde_json::Value) -> Entry {
+        serde_json::from_value(serde_json::json!({
+            "unix_seconds": 1,
+            "mintfixed_version": "test",
+            "changes": changes,
+            "profile_id": "profile",
+            "snapshot_note": note,
+            "snapshot": {
+                "profile": "profile",
+                "rows": [],
+                "lua": [],
+                "members": []
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn snapshot_search_matches_displayed_titles_and_original_notes() {
+        let mut window = HistoryWindow {
+            active_profile_id: Some("profile".into()),
+            entries: vec![
+                search_entry(Some("Backup before restore"), serde_json::json!([])),
+                search_entry(
+                    Some("Restored configuration (recorded versions)"),
+                    serde_json::json!([{"RemovedFromList": "https://mod.io/g/drg/m/preset-framework"}]),
+                ),
+            ],
+            ..Default::default()
+        };
+        assert!(window.entry_matches(0, "pre-restore snapshot", Some(1)));
+        assert!(window.entry_matches(0, "backup before restore", Some(1)));
+        assert!(window.entry_matches(1, "snapshot restored", Some(1)));
+        assert!(window.entry_matches(1, "current configuration", Some(1)));
+        assert!(!window.entry_matches(0, "current configuration", Some(1)));
+        assert!(!window.entry_matches(1, "current configuration", None));
+        assert!(window.entry_matches(1, "removed preset framework", Some(1)));
+        assert!(!window.entry_matches(0, "preset framework", Some(1)));
+        window.synchronize_selection("pre-restore snapshot", Some(1));
+        assert_eq!(window.selected, Some(0));
+        window.synchronize_selection("current configuration", Some(1));
+        assert_eq!(window.selected, Some(1));
+
+        window.category = Category::Membership;
+        assert!(window.entry_matches(1, "snapshot restored", Some(1)));
+        assert!(!window.entry_matches(0, "pre-restore snapshot", Some(1)));
+        window.category = Category::Updated;
+        assert!(!window.entry_matches(1, "snapshot restored", Some(1)));
+        window.category = Category::All;
+        window.reversible_only = true;
+        assert!(!window.entry_matches(1, "current configuration", Some(1)));
+        assert!(!window.entry_matches(0, "pre-restore snapshot", Some(1)));
     }
 
     #[test]

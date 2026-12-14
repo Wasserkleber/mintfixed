@@ -54,17 +54,16 @@ impl HistoryWindow {
             .show(ui, |ui| {
                 let mut count = 0;
                 for (index, entry) in self.entries.iter().enumerate().rev() {
-                    if !self.entry_visible(entry) {
+                    if !self.entry_matches(index, query, current_snapshot) {
                         continue;
                     }
+                    let change_query =
+                        snapshot_query(entry, query, current_snapshot == Some(index));
                     let matches = entry
                         .changes
                         .iter()
-                        .filter(|change| self.matching(change, query))
+                        .filter(|change| self.matching(change, change_query))
                         .count();
-                    if matches == 0 && !self.entry_matches(entry, query) {
-                        continue;
-                    }
                     let visual_index = count;
                     count += 1;
                     let active = self.selected == Some(index);
@@ -228,6 +227,23 @@ fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
             ("Pre-restore snapshot (incomplete)", Some("Pre-restore snapshot"))
         }
         _ => (note, None),
+    }
+}
+
+// A snapshot-title match selects the event, not an individual change.
+// Category and revertible filters still apply to every change in that event.
+pub(super) fn snapshot_query<'a>(entry: &Entry, query: &'a str, current: bool) -> &'a str {
+    if query.is_empty()
+        || (current && "current configuration".contains(query))
+        || entry_snapshot_title(entry).0.to_lowercase().contains(query)
+        || entry
+            .snapshot_note
+            .as_ref()
+            .is_some_and(|note| note.to_lowercase().contains(query))
+    {
+        ""
+    } else {
+        query
     }
 }
 
