@@ -40,7 +40,11 @@ fn preview_changes(ui: &mut egui::Ui, preview: &installation_history::RestorePre
             let tint = preview.group_tints.get(group).map(String::as_str);
             let color = crate::gui::mod_list_style::group_header_text_color(ui, tint)
                 .unwrap_or_else(|| ui.visuals().text_color());
-            ui.label(egui::RichText::new(group).strong().color(color));
+            ui.label(
+                egui::RichText::new(format!("(group) {group}"))
+                    .strong()
+                    .color(color),
+            );
             ui.indent(("restore-preview-group", group), |ui| {
                 for change in changes {
                     preview_change_row(ui, change.kind, &change.detail);
@@ -169,7 +173,12 @@ impl HistoryWindow {
                                                 format!("{} mods differ from the snapshot", notice.changed.len()),
                                             );
                                             if ui.push_id("snapshot-version-disclosure", |ui| {
-                                                group_disclosure(ui, "View version changes".into(), self.snapshot_versions_expanded)
+                                                group_disclosure_with_style(
+                                                    ui,
+                                                    "View version changes".into(),
+                                                    self.snapshot_versions_expanded,
+                                                    egui::TextStyle::Body,
+                                                )
                                             }).inner.clicked() {
                                                 self.snapshot_versions_expanded = !self.snapshot_versions_expanded;
                                             }
@@ -202,7 +211,12 @@ impl HistoryWindow {
                         });
                         if !preview.changes.is_empty() {
                             if ui.push_id("snapshot-configuration-disclosure", |ui| {
-                                group_disclosure(ui, "View changes".into(), self.snapshot_changes_expanded)
+                                group_disclosure_with_style(
+                                    ui,
+                                    "View changes".into(),
+                                    self.snapshot_changes_expanded,
+                                    egui::TextStyle::Body,
+                                )
                             }).inner.clicked() {
                                 self.snapshot_changes_expanded = !self.snapshot_changes_expanded;
                             }

@@ -538,6 +538,11 @@ pub(crate) fn restore_snapshot(
     snapshot.restore_configuration(&mut restored)?;
     let after = reversal::Snapshot::capture_data(&restored)
         .ok_or("Restored profile could not be captured")?;
+    // Compare the simulated result, not historical file selections. A no-op
+    // restore still succeeds so the caller can start a normal installation.
+    if before.matches_configuration(&after) {
+        return Ok(());
+    }
     let restored_snapshot = after
         .configuration_backup()
         .ok_or("Restored profile could not be captured")?;

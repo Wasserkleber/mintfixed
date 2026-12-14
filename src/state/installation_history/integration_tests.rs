@@ -149,6 +149,33 @@ fn installed_snapshot_round_trip_restores_configuration_after_restart() {
 }
 
 #[test]
+fn identical_snapshot_restore_leaves_history_unchanged_but_allows_installation() {
+    let (dir, mut state) = fixture();
+    state.store = cache_store(&dir.path().join("cache-fixture"), 2);
+    set_mods(&mut state, &[SOURCE]);
+    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    state.mod_data.save().unwrap();
+    install_record(&state, vec![cached_selection(OLD, b"old version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let path = state.dirs.data_dir.join(FILE_NAME);
+    let history = fs::read(&path).unwrap();
+    let configuration = serde_json::to_value(&**state.mod_data).unwrap();
+    for _ in 0..2 {
+        restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), history);
+        assert_eq!(
+            serde_json::to_value(&**state.mod_data).unwrap(),
+            configuration
+        );
+    }
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[1].has_recorded_files());
+}
+
+#[test]
 fn restore_backup_itself_can_be_restored() {
     let (_dir, mut state) = fixture();
     set_mods(&mut state, &[OLD]);
