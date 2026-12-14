@@ -29,7 +29,7 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 ### Installation history
 
 - Profile-specific snapshots and reversible mod changes.
-- Restore configurations or reinstall recorded mod versions.
+- Restore configurations with saved version preferences and notices for changed mod versions.
 - Separate Bitfix and read-only DLL history, with configurable retention.
 
 ### Crash diagnostics & compatibility

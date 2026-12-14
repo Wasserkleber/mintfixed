@@ -130,7 +130,7 @@ fn installed_snapshot_round_trip_restores_configuration_after_restart() {
 
     let mut state = state_at(dir.path());
     let entries = load(&state.dirs.data_dir).unwrap();
-    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     assert_eq!(profile_urls(&state), original);
     drop(state);
 
@@ -155,9 +155,9 @@ fn restore_backup_itself_can_be_restored() {
     install_record(&state, vec![]);
     set_mods(&mut state, &[NEW]);
     let entries = load(&state.dirs.data_dir).unwrap();
-    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
-    restore_snapshot(&mut state, 1, &entries[1], false).unwrap();
+    restore_snapshot(&mut state, 1, &entries[1]).unwrap();
     assert_eq!(profile_urls(&state), [NEW]);
     assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 5);
 }
@@ -173,7 +173,7 @@ fn restoration_backup_is_retained_until_a_later_history_write() {
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
     set_mods(&mut state, &[NEW]);
-    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(
@@ -199,7 +199,7 @@ fn snapshot_cannot_restore_into_different_profile_even_with_same_mods() {
     set_mods(&mut state, &[SOURCE]);
     let before = serde_json::to_value(&**state.mod_data).unwrap();
     let history = fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap();
-    assert!(restore_snapshot(&mut state, 0, &entries[0], false).is_err());
+    assert!(restore_snapshot(&mut state, 0, &entries[0]).is_err());
     assert_eq!(serde_json::to_value(&**state.mod_data).unwrap(), before);
     assert_eq!(
         fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(),
@@ -217,7 +217,7 @@ fn renamed_profile_keeps_snapshot_identity() {
     state.mod_data.profiles.insert("renamed".into(), profile);
     state.mod_data.active_profile = "renamed".into();
     set_mods(&mut state, &[NEW]);
-    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     assert_eq!(state.mod_data.active_profile, "renamed");
     assert_eq!(profile_urls(&state), [OLD]);
 }
@@ -233,7 +233,7 @@ fn deleted_and_recreated_profile_does_not_inherit_snapshot() {
         .profiles
         .insert("default".into(), Default::default());
     set_mods(&mut state, &[NEW]);
-    assert!(restore_snapshot(&mut state, 0, &entries[0], false).is_err());
+    assert!(restore_snapshot(&mut state, 0, &entries[0]).is_err());
     assert_eq!(profile_urls(&state), [NEW]);
 }
 
@@ -249,7 +249,7 @@ fn stale_snapshot_index_cannot_restore_a_different_record() {
     let old = load(&state.dirs.data_dir).unwrap();
     set_mods(&mut state, &[NEW]);
     install_record(&state, vec![]);
-    assert!(restore_snapshot(&mut state, 0, &old[0], false).is_err());
+    assert!(restore_snapshot(&mut state, 0, &old[0]).is_err());
     assert_eq!(profile_urls(&state), [NEW]);
 }
 
@@ -266,28 +266,28 @@ fn history_lock_contention_never_mutates_configuration() {
         .open(state.dirs.data_dir.join(LOCK_NAME))
         .unwrap();
     lock.try_lock().unwrap();
-    assert!(restore_snapshot(&mut state, 0, &entries[0], false).is_err());
+    assert!(restore_snapshot(&mut state, 0, &entries[0]).is_err());
     assert_eq!(profile_urls(&state), [NEW]);
     assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 1);
 }
 
 #[test]
-fn configuration_backup_cannot_claim_exact_file_restoration() {
+fn restored_configuration_does_not_claim_verified_files() {
     let (_dir, mut state) = fixture();
     set_mods(&mut state, &[OLD]);
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
     set_mods(&mut state, &[NEW]);
-    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
     assert!(!entries[1].has_recorded_files());
-    assert!(restore_snapshot(&mut state, 1, &entries[1], true).is_err());
-    assert_eq!(profile_urls(&state), [OLD]);
-    assert_eq!(load(&state.dirs.data_dir).unwrap().len(), 3);
+    assert!(!entries[2].has_recorded_files());
+    restore_snapshot(&mut state, 1, &entries[1]).unwrap();
+    assert_eq!(profile_urls(&state), [NEW]);
 }
 
 #[test]
-fn local_exact_restore_survives_restart_and_rejects_changed_bytes() {
+fn local_restore_notifies_changed_bytes_and_preserves_source() {
     let (dir, mut state) = fixture();
     let file = dir.path().join("mod.pak");
     fs::write(&file, b"recorded bytes").unwrap();
@@ -304,10 +304,11 @@ fn local_exact_restore_survives_restart_and_rejects_changed_bytes() {
     let entries = load(&state.dirs.data_dir).unwrap();
     set_mods(&mut state, &[NEW]);
     fs::write(&file, b"changed bytes").unwrap();
-    assert!(restore_snapshot(&mut state, 0, &entries[0], true).is_err());
-    assert_eq!(profile_urls(&state), [NEW]);
-    fs::write(&file, b"recorded bytes").unwrap();
-    restore_snapshot(&mut state, 0, &entries[0], true).unwrap();
+    let notice = entries[0]
+        .snapshot_version_notice(&state.store, &mut (**state.mod_data).clone())
+        .unwrap();
+    assert_eq!(notice.changed, ["mod.pak: local file changed"]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     drop(state);
     let state = state_at(dir.path());
     assert_eq!(profile_urls(&state), [url]);
@@ -449,7 +450,7 @@ fn cache_update_install_creates_snapshot_without_duplicate_version_change() {
 }
 
 #[test]
-fn exact_restore_pins_cached_file_without_installing() {
+fn snapshot_restore_preserves_latest_and_reports_cached_version_change() {
     let (dir, mut state) = fixture();
     state.store = cache_store(&dir.path().join("cache-fixture"), 2);
     set_mods(&mut state, &[SOURCE]);
@@ -457,25 +458,20 @@ fn exact_restore_pins_cached_file_without_installing() {
     set_mods(&mut state, &[NEW]);
     install_record(&state, vec![cached_selection(NEW, b"new version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
-    let before_count = entries.len();
+    let notice = entries[0]
+        .snapshot_version_notice(&state.store, &mut (**state.mod_data).clone())
+        .unwrap();
+    assert_eq!(notice.changed.len(), 1);
+    assert_eq!(notice.unknown, 0);
+    assert!(notice.changed[0].contains("file 1 to file 2"));
     let profile = profile_key(&state.mod_data.get_active_profile().id);
-    restore_snapshot(&mut state, 0, &entries[0], true).unwrap();
-    assert_eq!(profile_urls(&state), [OLD]);
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    assert_eq!(profile_urls(&state), [SOURCE]);
     let history = read_history(&state.dirs.data_dir).unwrap();
-    assert_eq!(history.entries.len(), before_count + 2);
-    let restored = history.entries.last().unwrap();
-    assert!(restored.has_recorded_files());
-    assert_eq!(
-        restored.snapshot_note.as_deref(),
-        Some("Restored configuration (recorded versions)")
-    );
-    // Failed or cancelled installations must leave the verified baseline
-    // unchanged. Only a later successful install changes it.
+    assert!(!history.entries.last().unwrap().has_recorded_files());
     assert_eq!(history.profiles[&profile].mods[0].label, NEW);
-    install_record(&state, vec![cached_selection(OLD, b"old version")]);
-    let history = read_history(&state.dirs.data_dir).unwrap();
-    assert_eq!(history.profiles[&profile].mods[0].label, OLD);
-    assert!(history.entries.len() > before_count + 2);
+    install_record(&state, vec![cached_selection(NEW, b"new version")]);
+    assert_eq!(profile_urls(&state), [SOURCE]);
 }
 
 #[test]
@@ -489,7 +485,7 @@ fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
     }
     state.mod_data.save().unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
-    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
     let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
     assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
     let entries = load(&state.dirs.data_dir).unwrap();
@@ -706,10 +702,12 @@ fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
         .iter()
         .position(|entry| entry.profile_id.as_deref() == Some(active_id.as_str()))
         .unwrap();
-    restore_snapshot(&mut state, index, &entries[index], true).unwrap();
+    // Change the shared definition after recording the snapshot.
+    state.mod_data.groups.get_mut("default").unwrap().mods[0].spec = spec(NEW);
+    restore_snapshot(&mut state, index, &entries[index]).unwrap();
     assert_eq!(state.mod_data.groups.len(), 1);
     assert_eq!(state.mod_data.groups["default"].id, group_id);
-    assert_eq!(state.mod_data.groups["default"].mods[0].spec.url, OLD);
+    assert_eq!(state.mod_data.groups["default"].mods[0].spec.url, SOURCE);
     let history = read_history(&state.dirs.data_dir).unwrap();
     // Only the active profile was restored. The other profile's shared
     // configuration changed, but its last verified installation did not.

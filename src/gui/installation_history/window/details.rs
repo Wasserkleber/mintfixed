@@ -42,7 +42,7 @@ impl HistoryWindow {
                                 .clicked()
                         {
                             self.pending_snapshot = Some((index, entry.clone()));
-                            self.snapshot_cache_check = None;
+                            self.snapshot_version_check = None;
                             self.snapshot_restore_error = None;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

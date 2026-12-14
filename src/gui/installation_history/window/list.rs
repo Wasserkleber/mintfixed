@@ -105,6 +105,10 @@ impl HistoryWindow {
                     }
                     if let Some(note) = entry.snapshot_note.as_deref()
                         && note != historical_title
+                        && !matches!(
+                            note,
+                            "Restored configuration" | "Restored configuration (recorded versions)"
+                        )
                     {
                         tooltip_title.push('\n');
                         tooltip_title.push_str(note);

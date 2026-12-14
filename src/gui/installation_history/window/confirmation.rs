@@ -1,23 +1,21 @@
 use super::*;
 
-type CacheCounts = Result<(usize, usize), String>;
+type VersionCheck = Result<crate::state::installation_history::SnapshotVersionNotice, String>;
 
-pub(super) enum SnapshotCacheCheck {
-    Checking(std::sync::mpsc::Receiver<CacheCounts>),
-    Finished(CacheCounts),
+pub(super) enum SnapshotVersionCheck {
+    Checking(std::sync::mpsc::Receiver<VersionCheck>),
+    Finished(VersionCheck),
 }
 
-// Start installation only after a successful restore. Backups without a
-// recorded file selection still restore their configuration.
+// Start installation only after a successful configuration restore.
 fn apply_snapshot_choice(
     confirm: bool,
-    exact: bool,
-    restore: impl FnOnce(bool) -> Result<(), String>,
+    restore: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
     if !confirm {
         return Ok(false);
     }
-    restore(exact)?;
+    restore()?;
     Ok(true)
 }
 
@@ -51,36 +49,36 @@ fn snapshot_summary_row(ui: &mut egui::Ui, label: &str, value: &str, help: &str)
 }
 
 impl HistoryWindow {
-    fn check_snapshot_cache(&mut self, ctx: &egui::Context, state: &State, entry: &Entry) {
+    fn check_snapshot_versions(&mut self, ctx: &egui::Context, state: &State, entry: &Entry) {
         if !entry.has_recorded_files() {
             return;
         }
-        if self.snapshot_cache_check.is_none() {
+        if self.snapshot_version_check.is_none() {
             let store = state.store.clone();
             let mut data = (**state.mod_data).clone();
             let entry = entry.clone();
             let repaint = ctx.clone();
             let (sender, receiver) = std::sync::mpsc::channel();
-            self.snapshot_cache_check = Some(
+            self.snapshot_version_check = Some(
                 match std::thread::Builder::new()
-                    .name("mintfixed-history-cache-check".into())
+                    .name("mintfixed-history-version-check".into())
                     .spawn(move || {
-                        let _ = sender.send(entry.historical_file_counts(&store, &mut data));
+                        let _ = sender.send(entry.snapshot_version_notice(&store, &mut data));
                         repaint.request_repaint();
                     }) {
-                    Ok(_) => SnapshotCacheCheck::Checking(receiver),
-                    Err(error) => SnapshotCacheCheck::Finished(Err(error.to_string())),
+                    Ok(_) => SnapshotVersionCheck::Checking(receiver),
+                    Err(error) => SnapshotVersionCheck::Finished(Err(error.to_string())),
                 },
             );
         }
-        if let Some(SnapshotCacheCheck::Checking(receiver)) = &self.snapshot_cache_check {
+        if let Some(SnapshotVersionCheck::Checking(receiver)) = &self.snapshot_version_check {
             match receiver.try_recv() {
                 Ok(result) => {
-                    self.snapshot_cache_check = Some(SnapshotCacheCheck::Finished(result));
+                    self.snapshot_version_check = Some(SnapshotVersionCheck::Finished(result));
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.snapshot_cache_check = Some(SnapshotCacheCheck::Finished(Err(
-                        "Recorded file verification stopped unexpectedly".into(),
+                    self.snapshot_version_check = Some(SnapshotVersionCheck::Finished(Err(
+                        "Version comparison stopped unexpectedly".into(),
                     )));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -97,22 +95,20 @@ impl HistoryWindow {
         busy: bool,
     ) -> bool {
         let Some((index, entry)) = self.pending_snapshot.clone() else {
-            self.snapshot_cache_check = None;
+            self.snapshot_version_check = None;
             self.snapshot_restore_error = None;
             return false;
         };
-        self.check_snapshot_cache(ctx, state, &entry);
+        self.check_snapshot_versions(ctx, state, &entry);
         let preview = entry.restore_preview(state);
-        let cache = match &self.snapshot_cache_check {
-            Some(SnapshotCacheCheck::Finished(result)) => Some(result),
+        let cache = match &self.snapshot_version_check {
+            Some(SnapshotVersionCheck::Finished(result)) => Some(result),
             _ => None,
         };
-        let missing = matches!(cache, Some(Ok((_, missing))) if *missing > 0);
         let can_restore = !busy && self.loading.is_none() && preview.is_ok();
-        let exact = entry.has_recorded_files();
         let can_install = can_restore
             && state.config.drg_pak_path.is_some()
-            && (!exact || matches!(cache, Some(Ok((_, 0)))));
+            && (!entry.has_recorded_files() || cache.is_some());
         let modal = egui::Modal::new(egui::Id::new("mintfixed-history-snapshot-confirm"))
             .show(ctx, |ui| {
                 let width = (ctx.screen_rect().width() - 48.0).clamp(120.0, 440.0);
@@ -141,47 +137,36 @@ impl HistoryWindow {
                                 ),
                                 "Shared group changes also apply to other profiles using those groups.",
                             );
-                            if let Some(count) = preview.recorded_files {
-                                snapshot_summary_row(
-                                    ui,
-                                    "Recorded files",
-                                    &count.to_string(),
-                                    "Historical file selection. Local files must still match their recorded contents.",
-                                );
+                            if entry.has_recorded_files() {
                                 match cache {
-                                    Some(Ok((total, missing))) => {
-                                        ui.horizontal(|ui| {
-                                            ui.weak("mod.io cache").on_hover_text(
-                                                "Historical downloads are verified against their recorded SHA-256.",
+                                    Some(Ok(notice)) => {
+                                        if !notice.changed.is_empty() {
+                                            ui.colored_label(
+                                                ui.visuals().warn_fg_color,
+                                                format!("{} mods differ from the snapshot", notice.changed.len()),
                                             );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if *missing > 0 {
-                                                        ui.colored_label(
-                                                            ui.visuals().warn_fg_color,
-                                                            format!("{missing} missing or damaged"),
-                                                        );
-                                                    } else {
-                                                        ui.label(format!("{total} / {total} verified"));
+                                            ui.collapsing("View version changes", |ui| {
+                                                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                                    for change in &notice.changed {
+                                                        ui.label(change);
                                                     }
-                                                },
-                                            );
-                                        });
+                                                });
+                                            });
+                                        }
+                                        if notice.unknown > 0 {
+                                            ui.weak(format!(
+                                                "Could not compare {} mod versions.",
+                                                notice.unknown
+                                            ));
+                                        }
                                     }
                                     Some(Err(error)) => {
                                         ui.colored_label(ui.visuals().warn_fg_color, error);
                                     }
                                     None => {
                                         ui.horizontal(|ui| {
-                                            ui.weak("mod.io cache");
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label("Checking…");
-                                                    ui.spinner();
-                                                },
-                                            );
+                                            ui.spinner();
+                                            ui.weak("Checking mod versions…");
                                         });
                                     }
                                 }
@@ -216,11 +201,6 @@ impl HistoryWindow {
                         ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                 }
-                let recover = missing
-                    && ui
-                        .add_enabled(can_restore, crate::gui::mint_text_button("Recover files"))
-                        .on_hover_text("Download missing or damaged historical mod.io files and verify their recorded SHA-256. Some versions may no longer be available.")
-                        .clicked();
                 if let Some(error) = &self.snapshot_restore_error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
@@ -228,16 +208,12 @@ impl HistoryWindow {
                 let buttons = ui.horizontal_wrapped(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
                     let action = |ui: &mut egui::Ui| {
-                        let label = if exact {
-                            "Restore & install recorded files"
-                        } else {
-                            "Restore & install"
-                        };
+                        let label = "Restore & install";
                         ui.add_enabled(
                             can_install,
                             crate::gui::widget_style::selection_button(ui, can_install, label),
                         )
-                        .on_disabled_hover_text("Requires a configured DRG installation and verification of any recorded files.")
+                        .on_disabled_hover_text("Requires a configured DRG installation and a completed version comparison.")
                         .clicked()
                     };
                     let confirm = if width >= 380.0 {
@@ -247,39 +223,28 @@ impl HistoryWindow {
                     };
                     (cancel, confirm)
                 }).inner;
-                (buttons, recover)
+                buttons
             });
-        let ((cancel, confirm), recover) = modal.inner;
-        if recover {
-            match entry.recovery_requests() {
-                Ok(requests) => self.start_recovery(ctx, state, requests),
-                Err(error) => self.feedback = Some(error),
+        let (cancel, confirm) = modal.inner;
+        match apply_snapshot_choice(confirm, || {
+            installation_history::restore_snapshot(state, index, &entry)
+        }) {
+            Ok(true) => {
+                self.feedback = None;
+                self.pending_snapshot = None;
+                self.refresh(&state.dirs.data_dir);
+                ctx.request_repaint();
+                return true;
             }
-            self.pending_snapshot = None;
-        } else {
-            match apply_snapshot_choice(confirm, exact, |exact| {
-                installation_history::restore_snapshot(state, index, &entry, exact)
-            }) {
-                Ok(true) => {
-                    self.feedback = None;
+            Ok(false) => {
+                if cancel || modal.should_close() {
                     self.pending_snapshot = None;
-                    self.refresh(&state.dirs.data_dir);
-                    ctx.request_repaint();
-                    return true;
                 }
-                Ok(false) => {
-                    if cancel || modal.should_close() {
-                        self.pending_snapshot = None;
-                    }
-                }
-                Err(error) => {
-                    self.snapshot_restore_error = Some(error);
-                    if exact {
-                        // Files may have changed since the initial verification.
-                        self.snapshot_cache_check = None;
-                    }
-                    ctx.request_repaint();
-                }
+            }
+            Err(error) => {
+                self.snapshot_restore_error = Some(error);
+                self.snapshot_version_check = None;
+                ctx.request_repaint();
             }
         }
         false
@@ -355,26 +320,13 @@ mod snapshot_dialog_tests {
 
     #[test]
     fn snapshot_restore_requests_install_only_after_success() {
+        assert_eq!(apply_snapshot_choice(true, || Ok(())), Ok(true));
         assert_eq!(
-            apply_snapshot_choice(true, true, |exact| {
-                assert!(exact);
-                Ok(())
-            }),
-            Ok(true)
-        );
-        assert_eq!(
-            apply_snapshot_choice(true, false, |exact| {
-                assert!(!exact);
-                Ok(())
-            }),
-            Ok(true)
-        );
-        assert_eq!(
-            apply_snapshot_choice(true, true, |_| Err("restore failed".into())),
+            apply_snapshot_choice(true, || Err("restore failed".into())),
             Err("restore failed".into())
         );
         assert_eq!(
-            apply_snapshot_choice(false, true, |_| panic!("cancel must not restore")),
+            apply_snapshot_choice(false, || panic!("cancel must not restore")),
             Ok(false)
         );
     }

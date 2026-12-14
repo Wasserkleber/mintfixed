@@ -214,7 +214,12 @@ pub(crate) struct RestorePreview {
     pub(crate) changed: Vec<String>,
     pub(crate) groups_to_restore: Vec<String>,
     pub(crate) reordered: bool,
-    pub(crate) recorded_files: Option<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct SnapshotVersionNotice {
+    pub(crate) changed: Vec<String>,
+    pub(crate) unknown: usize,
 }
 
 impl Entry {
@@ -261,54 +266,14 @@ impl Entry {
             .is_some_and(|snapshot| snapshot.has_recorded_files())
     }
 
-    pub(crate) fn historical_file_counts(
+    pub(crate) fn snapshot_version_notice(
         &self,
         store: &crate::providers::ModStore,
         data: &mut crate::state::ModData_v0_1_0,
-    ) -> Result<(usize, usize), String> {
-        self.snapshot
-            .as_ref()
-            .ok_or("No restorable snapshot")?
-            .validate_recorded_selection(data)?;
-        let requests = self.recovery_requests()?;
-        let missing = requests
-            .iter()
-            .filter(|(spec, hash)| !store.verify_cached_modio_blob(spec, Some(hash)))
-            .count();
-        Ok((requests.len(), missing))
-    }
-
-    pub(crate) fn recovery_requests(
-        &self,
-    ) -> Result<Vec<(crate::providers::ModSpecification, String)>, String> {
-        use crate::providers::{ModSpecification, modio};
-        let files = self
-            .snapshot
-            .as_ref()
-            .ok_or("No restorable snapshot")?
-            .recorded_files()?;
-        let mut requests = std::collections::BTreeMap::new();
-        for file in files {
-            if !modio::is_valid_modio_url(&file.label) {
-                continue;
-            }
-            if modio::pinned_file(&file.label).is_none() {
-                return Err("Snapshot contains a mod.io source without an exact file ID".into());
-            }
-            let hash = file
-                .blob_hash
-                .ok_or("Historical file hash was not recorded")?;
-            if requests
-                .insert(file.label, hash.clone())
-                .is_some_and(|old| old != hash)
-            {
-                return Err("Snapshot contains conflicting historical file hashes".into());
-            }
-        }
-        Ok(requests
-            .into_iter()
-            .map(|(url, hash)| (ModSpecification::new(url), hash))
-            .collect())
+    ) -> Result<SnapshotVersionNotice, String> {
+        let snapshot = self.snapshot.as_ref().ok_or("No restorable snapshot")?;
+        snapshot.restore_configuration(data)?;
+        Ok(snapshot.version_notice(data, store))
     }
 
     pub(crate) fn same_snapshot(&self, other: &Self) -> bool {

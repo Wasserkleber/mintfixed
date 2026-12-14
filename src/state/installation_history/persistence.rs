@@ -518,13 +518,12 @@ pub(crate) fn record_cache_update(
     Ok(true)
 }
 
-/// Restore a profile configuration, optionally pinning verified historical files.
+/// Restore a profile configuration without changing its saved version preferences.
 /// Shared group changes also apply to other profiles using those definitions.
 pub(crate) fn restore_snapshot(
     state: &mut crate::state::State,
     index: usize,
     expected: &Entry,
-    exact_files: bool,
 ) -> Result<(), String> {
     let dir = state.dirs.data_dir.clone();
     let lock = OpenOptions::new()
@@ -555,15 +554,9 @@ pub(crate) fn restore_snapshot(
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
     let mut restored = (**state.mod_data).clone();
     snapshot.restore_configuration(&mut restored)?;
-    if exact_files {
-        snapshot.restore_recorded_files(&mut restored, &state.store)?;
-    }
-    let mut restored_snapshot = reversal::Snapshot::capture_data(&restored)
+    let restored_snapshot = reversal::Snapshot::capture_data(&restored)
         .and_then(|snapshot| snapshot.configuration_backup())
         .ok_or("Restored profile could not be captured")?;
-    if exact_files {
-        restored_snapshot = restored_snapshot.with_files(snapshot.recorded_files()?);
-    }
     let (mut changed_keys, row_markers) =
         recency::configuration_change_details(&state.mod_data, &restored);
     // Saving a backup precedes changing the actual configuration.
@@ -628,11 +621,7 @@ pub(crate) fn restore_snapshot(
     ));
     let mut restored_entry = make_entry(
         restored_snapshot,
-        if exact_files {
-            "Restored configuration (recorded versions)"
-        } else {
-            "Restored configuration"
-        },
+        "Restored configuration",
         profile_id.clone(),
     );
     if !changed_keys.is_empty() {

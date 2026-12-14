@@ -35,29 +35,7 @@ fn file(url: &str) -> SelectedMod {
 }
 
 #[test]
-fn exact_restore_rejects_unpinned_missing_and_ambiguous_files_atomically() {
-    let variants = [
-        Vec::new(),
-        vec![file(FLOAT)],
-        vec![SelectedMod::new(FLOAT, Some(OLD), None)],
-        vec![file(OLD), file(NEW)],
-        vec![file(OLD), SelectedMod::new("other.pak", None, None)],
-    ];
-    for files in variants {
-        let mut data = fixture();
-        let before = serde_json::to_value(&data).unwrap();
-        let snapshot = snapshot(&data).with_files(files);
-        assert!(
-            snapshot
-                .restore_recorded_files_with(&mut data, |_, _| true)
-                .is_err()
-        );
-        assert_eq!(serde_json::to_value(&data).unwrap(), before);
-    }
-}
-
-#[test]
-fn exact_restore_leaves_disabled_rows_and_unrelated_bitfix_unchanged() {
+fn restore_leaves_disabled_rows_and_unrelated_bitfix_unchanged() {
     let mut data = fixture();
     data.get_active_profile_mut()
         .mods
@@ -69,9 +47,7 @@ fn exact_restore_leaves_disabled_rows_and_unrelated_bitfix_unchanged() {
     let snapshot = snapshot(&data).with_files(vec![file(OLD)]);
     let disabled = serde_json::to_value(&data.get_active_profile().mods[1]).unwrap();
     let bitfix = serde_json::to_value(&data.bitfix_scripts).unwrap();
-    snapshot
-        .restore_recorded_files_with(&mut data, |_, _| true)
-        .unwrap();
+    snapshot.restore_configuration(&mut data).unwrap();
     assert_eq!(
         serde_json::to_value(&data.get_active_profile().mods[1]).unwrap(),
         disabled
@@ -111,23 +87,6 @@ fn malformed_snapshot_rows_cannot_partially_change_profile() {
         assert!(snapshot.restore_configuration(&mut data).is_err());
         assert_eq!(serde_json::to_value(&data).unwrap(), before);
     }
-}
-
-#[test]
-fn exact_restore_checks_duplicate_file_only_once() {
-    let mut data = fixture();
-    data.get_active_profile_mut()
-        .mods
-        .push(ModOrGroup::Individual(config("second", FLOAT, true)));
-    let snapshot = snapshot(&data).with_files(vec![file(OLD), file(OLD)]);
-    let checks = std::cell::Cell::new(0);
-    snapshot
-        .restore_recorded_files_with(&mut data, |spec, hash| {
-            checks.set(checks.get() + 1);
-            spec.url == OLD && hash == "a".repeat(64)
-        })
-        .unwrap();
-    assert_eq!(checks.get(), 1);
 }
 
 #[test]
@@ -229,7 +188,7 @@ fn deleted_group_name_is_only_changed_on_collision() {
 }
 
 #[test]
-fn exact_restore_updates_shared_group_without_copying_or_changing_overrides() {
+fn restore_preserves_shared_group_version_preferences_and_overrides() {
     let mut data = fixture();
     let mut member = config("member", FLOAT, true);
     let mut overrides = crate::state::MemberOverrides::default();
@@ -252,13 +211,12 @@ fn exact_restore_updates_shared_group_without_copying_or_changing_overrides() {
     data.profiles.insert("other".into(), other);
     let other_before = serde_json::to_value(&data.profiles["other"]).unwrap();
     let target = snapshot(&data).with_files(vec![file(OLD)]);
-    target
-        .restore_recorded_files_with(&mut data, |_, _| true)
-        .unwrap();
+    data.groups.get_mut("default").unwrap().mods[0].spec = ModSpecification::new(NEW.into());
+    target.restore_configuration(&mut data).unwrap();
     assert_eq!(data.groups.len(), 1);
     assert_eq!(data.groups["default"].id, group_id);
     assert_eq!(data.groups["default"].mods[0].id, "member");
-    assert_eq!(data.groups["default"].mods[0].spec.url, OLD);
+    assert_eq!(data.groups["default"].mods[0].spec.url, FLOAT);
     assert_eq!(
         serde_json::to_value(&data.profiles["other"]).unwrap(),
         other_before
@@ -334,33 +292,6 @@ fn disabled_missing_local_sources_do_not_block_configuration_restore() {
     let target = snapshot(&data);
     data.groups.get_mut("default").unwrap().mods.clear();
     target.restore_configuration(&mut data).unwrap();
-}
-
-#[test]
-fn recorded_selection_preview_checks_local_file_digest() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("local.pak");
-    std::fs::write(&path, b"original").unwrap();
-    let source = path.to_str().unwrap();
-    let mut data = fixture();
-    data.get_active_profile_mut().mods =
-        vec![ModOrGroup::Individual(config("local", source, true))];
-    let target = snapshot(&data).with_files(vec![SelectedMod::new(
-        source,
-        None,
-        Some(Sha256::digest(b"original").into()),
-    )]);
-    target
-        .validate_recorded_selection(&mut data.clone())
-        .unwrap();
-    std::fs::write(&path, b"changed").unwrap();
-    assert!(
-        target
-            .validate_recorded_selection(&mut data.clone())
-            .is_err()
-    );
-    std::fs::remove_file(&path).unwrap();
-    assert!(target.validate_recorded_selection(&mut data).is_err());
 }
 
 #[test]

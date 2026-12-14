@@ -391,7 +391,6 @@ impl Snapshot {
                 }
             }
         }
-        result.recorded_files = self.files.as_ref().map(Vec::len);
         Ok(result)
     }
 
@@ -401,14 +400,6 @@ impl Snapshot {
     ) -> Self {
         self.files = Some(files);
         self
-    }
-
-    pub(in crate::state::installation_history) fn recorded_files(
-        &self,
-    ) -> Result<Vec<SelectedMod>, String> {
-        self.files
-            .clone()
-            .ok_or_else(|| "No historical files were recorded".into())
     }
 
     pub(in crate::state::installation_history) fn has_recorded_files(&self) -> bool {
@@ -437,90 +428,84 @@ impl Snapshot {
             )
     }
 
-    pub(in crate::state::installation_history) fn restore_recorded_files(
+    /// Compare the normal cached selection against the historical file IDs.
+    /// This never modifies version preferences or requires old downloads.
+    pub(in crate::state::installation_history) fn version_notice(
         &self,
-        data: &mut ModData_v0_1_0,
+        data: &ModData_v0_1_0,
         store: &crate::providers::ModStore,
-    ) -> Result<(), String> {
-        self.restore_recorded_files_with(data, |spec, hash| {
-            store.verify_cached_modio_blob(spec, Some(hash))
-        })
-    }
-
-    /// Validate the selection, including local file digests, on a disposable
-    /// configuration. The caller separately counts missing mod.io downloads.
-    pub(in crate::state::installation_history) fn validate_recorded_selection(
-        &self,
-        data: &mut ModData_v0_1_0,
-    ) -> Result<(), String> {
-        self.restore_configuration(data)?;
-        self.restore_recorded_files_with(data, |_, _| true)
-    }
-
-    pub(super) fn restore_recorded_files_with(
-        &self,
-        data: &mut ModData_v0_1_0,
-        verify: impl Fn(&crate::providers::ModSpecification, &str) -> bool,
-    ) -> Result<(), String> {
-        let files = self
-            .files
-            .as_ref()
-            .ok_or("No historical file selection was recorded")?;
-        let active = data.active_profile.clone();
-        let mut rows = data
-            .profiles
-            .get(&active)
-            .ok_or("Active profile is missing")?
-            .mods
-            .clone();
-        let mut matched = std::collections::HashSet::new();
-        let mut verified = std::collections::HashSet::new();
-        let mut updated_groups =
-            std::collections::BTreeMap::<String, crate::state::ModGroup>::new();
-        for row in &mut rows {
-            match row {
-                ModOrGroup::Individual(mc) if mc.enabled => {
-                    restore_file(mc, files, &verify, &mut matched, &mut verified)?;
-                }
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                } if *enabled => {
-                    // Multiple attachments can have different member overrides.
-                    // Accumulate their enabled file pins in the same staged group.
-                    let mut group = updated_groups
-                        .remove(group_name)
-                        .or_else(|| data.groups.get(group_name).cloned())
-                        .ok_or("Original shared group no longer exists")?;
-                    for mc in &mut group.mods {
-                        if member_overrides.enabled(mc) {
-                            restore_file(mc, files, &verify, &mut matched, &mut verified)?;
-                        }
-                    }
-                    updated_groups.insert(group_name.clone(), group);
-                }
-                _ => {}
+    ) -> super::super::model::SnapshotVersionNotice {
+        use crate::providers::modio;
+        let mut notice = super::super::model::SnapshotVersionNotice::default();
+        let Some(files) = &self.files else {
+            return notice;
+        };
+        let mut checked = std::collections::BTreeSet::new();
+        data.for_each_enabled_mod(&data.active_profile, |mc| {
+            if crate::bitfix::is_patch_spec(&mc.spec)
+                || !checked.insert(mc.spec.url.clone())
+            {
+                return;
             }
-        }
-        if files.iter().any(|file| !matched.contains(&file.config_key)) {
-            return Err(
-                "Snapshot contains installed sources not represented by the saved profile".into(),
-            );
-        }
-        let mut restored = data.clone();
-        restored.groups.extend(updated_groups);
-        restored
-            .profiles
-            .get_mut(&active)
-            .ok_or("Active profile is missing")?
-            .mods = rows;
-        restored
-            .validate_profile_references(&active)
-            .map_err(|error| error.to_string())?;
-        *data = restored;
-        Ok(())
+            let key = config_key(&mc.spec.url);
+            let mut candidates = files.iter().filter(|file| file.config_key == key);
+            let Some(file) = candidates.next() else {
+                return;
+            };
+            if candidates.any(|other| other != file) {
+                notice.unknown += 1;
+                return;
+            }
+            if modio::is_valid_modio_url(&mc.spec.url) {
+                let Some(before) = modio::pinned_file(&file.label) else {
+                    notice.unknown += 1;
+                    return;
+                };
+                if modio::pinned_file(&mc.spec.url).is_some() {
+                    return;
+                }
+                let Some(after) = store.cached_modio_file(&mc.spec) else {
+                    notice.unknown += 1;
+                    return;
+                };
+                if before != after {
+                    let name = store
+                        .cached_modio_name(after.0)
+                        .unwrap_or_else(|| mod_label(&mc.spec.url));
+                    let version = |id, file| {
+                        store.cached_modio_version_label(id, file)
+                            .unwrap_or_else(|| format!("file {file}"))
+                    };
+                    notice.changed.push(format!(
+                        "{name}: {} to {}",
+                        version(before.0, before.1),
+                        version(after.0, after.1)
+                    ));
+                }
+            } else if !mc.spec.url.contains("://") {
+                // Local sources are not archived by history; report modified bytes.
+                let digest = File::open(&mc.spec.url).and_then(|mut source| {
+                    let mut digest = Sha256::new();
+                    std::io::copy(&mut source, &mut digest)?;
+                    Ok(hex::encode(digest.finalize()))
+                });
+                match digest {
+                    Ok(digest) if digest != file.version => {
+                        notice.changed.push(format!(
+                            "{}: local file changed",
+                            mod_label(&mc.spec.url)
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(_) => notice.unknown += 1,
+                }
+            } else {
+                notice.unknown += 1;
+            }
+        });
+        notice.changed.sort();
+        notice.changed.dedup();
+        notice
     }
 
     pub(in crate::state::installation_history) fn capture(state: &State) -> Option<Self> {
@@ -624,85 +609,3 @@ pub(super) fn available_group_name(original: &str, exists: impl Fn(&str) -> bool
     name
 }
 
-fn restore_file(
-    mc: &mut crate::state::ModConfig,
-    files: &[SelectedMod],
-    verify: &impl Fn(&crate::providers::ModSpecification, &str) -> bool,
-    matched: &mut std::collections::HashSet<String>,
-    verified: &mut std::collections::HashSet<(String, String)>,
-) -> Result<bool, String> {
-    use crate::providers::{ModSpecification, modio};
-    if crate::bitfix::is_patch_spec(&mc.spec) {
-        return Ok(false);
-    }
-    let key = config_key(&mc.spec.url);
-    let mut candidates = files.iter().filter(|file| file.config_key == key);
-    let file = candidates.next().ok_or_else(|| {
-        format!(
-            "No verified historical file for {}",
-            mod_label(&mc.spec.url)
-        )
-    })?;
-    if candidates.any(|other| other != file) {
-        return Err(format!(
-            "Ambiguous historical versions for {}",
-            mod_label(&mc.spec.url)
-        ));
-    }
-    matched.insert(key);
-    if modio::is_valid_modio_url(&mc.spec.url) {
-        if modio::pinned_file(&file.label).is_none()
-            || config_key(&file.label) != config_key(&mc.spec.url)
-        {
-            return Err(format!(
-                "No exact historical file ID for {}",
-                mod_label(&mc.spec.url)
-            ));
-        }
-        let hash = file
-            .blob_hash
-            .as_ref()
-            .ok_or("Historical file hash was not recorded")?;
-        let pin = ModSpecification::new(file.label.clone());
-        if verified.insert((file.label.clone(), hash.clone())) && !verify(&pin, hash) {
-            return Err(format!(
-                "Historical file is missing or corrupted: {}",
-                file.label
-            ));
-        }
-        if mc.spec.url == pin.url {
-            return Ok(false);
-        }
-        mc.spec = pin;
-        return Ok(true);
-    }
-    // Local files cannot be recovered from cache, but an unchanged file can
-    // still satisfy the historical selection.
-    if !mc.spec.url.contains("://") {
-        use std::io::Read;
-        let mut source = File::open(&mc.spec.url).map_err(|_| {
-            format!(
-                "Historical local file is missing: {}",
-                mod_label(&mc.spec.url)
-            )
-        })?;
-        let mut digest = Sha256::new();
-        let mut buffer = [0; 65536];
-        loop {
-            let count = source
-                .read(&mut buffer)
-                .map_err(|error| error.to_string())?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buffer[..count]);
-        }
-        if hex::encode(digest.finalize()) == file.version {
-            return Ok(false);
-        }
-    }
-    Err(format!(
-        "Historical contents cannot be verified: {}",
-        mod_label(&mc.spec.url)
-    ))
-}

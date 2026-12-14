@@ -25,7 +25,7 @@ mod recency;
 mod reversal;
 mod shared_groups;
 
-pub(crate) use model::{Change, Entry, profile_key};
+pub(crate) use model::{Change, Entry, SnapshotVersionNotice, profile_key};
 pub(super) use model::{ConfiguredMod, Context, SelectedMod};
 #[cfg(test)]
 pub(super) use persistence::record_with_context;
