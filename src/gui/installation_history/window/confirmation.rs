@@ -109,9 +109,8 @@ impl HistoryWindow {
         };
         let missing = matches!(cache, Some(Ok((_, missing))) if *missing > 0);
         let can_restore = !busy && self.loading.is_none() && preview.is_ok();
-        let can_exact = can_restore
-            && state.config.drg_pak_path.is_some()
-            && matches!(cache, Some(Ok((_, 0))));
+        let can_exact =
+            can_restore && state.config.drg_pak_path.is_some() && matches!(cache, Some(Ok((_, 0))));
         let modal = egui::Modal::new(egui::Id::new("mintfixed-history-snapshot-confirm"))
             .show(ctx, |ui| {
                 let width = (ctx.screen_rect().width() - 48.0).clamp(120.0, 440.0);

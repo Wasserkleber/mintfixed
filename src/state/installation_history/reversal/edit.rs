@@ -466,14 +466,10 @@ impl RevertAction {
             | Edit::Delete {
                 target,
                 expected: value,
-            }
-                if target.group_id.is_none() =>
-            {
-                Some((
-                    target.id.clone(),
-                    row_spec(value).map(config_key).into_iter().collect(),
-                ))
-            }
+            } if target.group_id.is_none() => Some((
+                target.id.clone(),
+                row_spec(value).map(config_key).into_iter().collect(),
+            )),
             Edit::Move { target, .. } if target.group_id.is_none() => {
                 Some((target.id.clone(), Vec::new()))
             }

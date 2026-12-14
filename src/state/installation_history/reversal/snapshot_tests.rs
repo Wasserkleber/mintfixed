@@ -266,7 +266,8 @@ fn recorded_selection_preview_checks_local_file_digest() {
     std::fs::write(&path, b"original").unwrap();
     let source = path.to_str().unwrap();
     let mut data = fixture();
-    data.get_active_profile_mut().mods = vec![ModOrGroup::Individual(config("local", source, true))];
+    data.get_active_profile_mut().mods =
+        vec![ModOrGroup::Individual(config("local", source, true))];
     let target = snapshot(&data).with_files(vec![SelectedMod::new(
         source,
         None,

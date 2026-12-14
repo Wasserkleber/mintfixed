@@ -174,19 +174,10 @@ pub(in crate::state) fn record_with_context(
     selection: Option<(&str, Vec<SelectedMod>)>,
     context: Option<Context>,
 ) -> Result<(), String> {
-    record_with_context_policy(
-        dir,
-        selection,
-        context,
-        HistoryRetention::default(),
-        None,
-    )
+    record_with_context_policy(dir, selection, context, HistoryRetention::default(), None)
 }
 
-fn prune_deleted_profiles(
-    history: &mut History,
-    data: &crate::state::ModData_v0_1_0,
-) -> bool {
+fn prune_deleted_profiles(history: &mut History, data: &crate::state::ModData_v0_1_0) -> bool {
     let live: std::collections::HashSet<_> = data
         .profiles
         .values()
