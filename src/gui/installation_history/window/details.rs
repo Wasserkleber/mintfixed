@@ -253,7 +253,11 @@ impl HistoryWindow {
                     });
                 }
                 if visible == 0 {
-                    ui.weak("No changes match your filters.");
+                    ui.weak(if entry.changes.is_empty() {
+                        "No changes recorded."
+                    } else {
+                        "No changes match your filters."
+                    });
                 }
             });
         ui.spacing_mut().scroll = previous_scroll_style;

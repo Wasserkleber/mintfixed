@@ -492,10 +492,28 @@ fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
     assert!(entries[1].changed_keys.is_empty());
     assert!(entries[2].changed_keys.contains(&config_key(SOURCE)));
     assert_eq!(entries[2].changed_keys.len(), 2);
+    assert!(entries[2].changes.iter().any(|change| {
+        matches!(change, Change::Reversible(action) if action.summary.starts_with("Enabled:"))
+    }));
     drop(state);
     let state = state_at(dir.path());
     let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
     assert!(recent.rank("", SOURCE) > recent.rank("", "https://mod.io/g/drg/m/other#23"));
+}
+
+#[test]
+fn restore_records_empty_group_attachment_even_without_mod_keys() {
+    let (_dir, mut state) = fixture();
+    state.mod_data.groups.get_mut("default").unwrap().mods.clear();
+    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    install_record(&state, vec![]);
+    state.mod_data.get_active_profile_mut().mods.clear();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0]).unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert!(entries.last().unwrap().changes.iter().any(|change| {
+        matches!(change, Change::Reversible(action) if action.summary.starts_with("Added: Group:"))
+    }));
 }
 
 #[test]

@@ -549,14 +549,19 @@ pub(crate) fn restore_snapshot(
         .snapshot
         .clone()
         .ok_or("This entry has no restorable configuration")?;
-    let backup = reversal::Snapshot::capture(state)
-        .and_then(|snapshot| snapshot.complete_configuration_backup())
+    let before = reversal::Snapshot::capture(state)
+        .ok_or("Current profile cannot be captured")?;
+    let backup = before
+        .complete_configuration_backup()
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
     let mut restored = (**state.mod_data).clone();
     snapshot.restore_configuration(&mut restored)?;
-    let restored_snapshot = reversal::Snapshot::capture_data(&restored)
-        .and_then(|snapshot| snapshot.configuration_backup())
+    let after = reversal::Snapshot::capture_data(&restored)
         .ok_or("Restored profile could not be captured")?;
+    let restored_snapshot = after
+        .configuration_backup()
+        .ok_or("Restored profile could not be captured")?;
+    let mut restore_changes = before.restoration_changes(&after);
     let (mut changed_keys, row_markers) =
         recency::configuration_change_details(&state.mod_data, &restored);
     // Saving a backup precedes changing the actual configuration.
@@ -624,18 +629,29 @@ pub(crate) fn restore_snapshot(
         "Restored configuration",
         profile_id.clone(),
     );
-    if !changed_keys.is_empty() {
-        restored_entry.changes.push(recency::configuration_report(
+    changed_keys.extend(row_markers);
+    if let Some(change) = shared_changes.remove(active) {
+        // The shared-definition comparison covers member version/priority
+        // changes that the structural install delta cannot see.
+        for report in change.changes {
+            if let Change::GroupReport { summary, .. } = &report {
+                restore_changes.retain(|existing| {
+                    !matches!(existing, Change::GroupReport { summary: old, .. } if old == summary)
+                });
+            }
+            restore_changes.push(report);
+        }
+        changed_keys.extend(change.keys);
+    }
+    if restore_changes.is_empty() && !before.matches_configuration(&after) {
+        restore_changes.push(recency::configuration_report(
             &state.mod_data,
             &restored,
             &changed_keys,
-            "Restored configuration",
+            "Updated: Configuration",
         ));
     }
-    changed_keys.extend(row_markers);
-    if let Some(change) = shared_changes.remove(active) {
-        changed_keys.extend(change.keys);
-    }
+    restored_entry.changes = restore_changes;
     changed_keys.sort();
     changed_keys.dedup();
     restored_entry.changed_keys = changed_keys;

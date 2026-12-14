@@ -394,6 +394,93 @@ impl Snapshot {
         Ok(result)
     }
 
+    /// Compare actual profile configurations without claiming any file was installed.
+    pub(in crate::state::installation_history) fn restoration_changes(
+        &self,
+        after: &Self,
+    ) -> Vec<Change> {
+        let context = |snapshot: &Self| {
+            let mut configured = Vec::new();
+            for row in &snapshot.rows {
+                if let Some(spec) = row.value.as_ref().and_then(row_spec) {
+                    configured.push(ConfiguredMod::new(spec, false));
+                }
+            }
+            configured.extend(
+                snapshot
+                    .members
+                    .iter()
+                    .map(|member| ConfiguredMod::new(&member.label, false)),
+            );
+            let mut context = Context::new(Some(&snapshot.profile), configured, false);
+            let mut snapshot = snapshot.clone();
+            snapshot.for_history_scope(false);
+            context.reversal = Some(snapshot);
+            context
+        };
+        let old = context(self);
+        let new = context(after);
+        let (mut changes, _) = build_delta(&[], &[], Some(&old), Some(&new));
+
+        // Some fields and complex permutations have no safe individual reversal.
+        // Keep them inspectable instead of silently reporting zero changes.
+        for row in &after.rows {
+            let Some(previous) = self.rows.iter().find(|old| old.id == row.id) else {
+                continue;
+            };
+            let Some((a, b)) = previous.value.as_ref().zip(row.value.as_ref()) else {
+                continue;
+            };
+            let mut fields = Vec::new();
+            for name in ["required", "description", "member_overrides"] {
+                if a.get(name) != b.get(name) {
+                    fields.push(name.replace('_', " "));
+                }
+            }
+            if previous.group_id != row.group_id {
+                fields.push("group attachment".into());
+            }
+            if !fields.is_empty() {
+                changes.push(Change::GroupReport {
+                    summary: format!("Updated: {} ({})", row.label, fields.join(", ")),
+                    affected_mods: Vec::new(),
+                    affected_keys: Vec::new(),
+                });
+            }
+        }
+        let old_order: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| after.rows.iter().any(|other| other.id == row.id))
+            .map(|row| &row.id)
+            .collect();
+        let new_order: Vec<_> = after
+            .rows
+            .iter()
+            .filter(|row| self.rows.iter().any(|other| other.id == row.id))
+            .map(|row| &row.id)
+            .collect();
+        if old_order != new_order
+            && !changes.iter().any(|change| match change {
+                Change::Reordered { .. } => true,
+                Change::Reversible(action) => action.summary.starts_with("Moved:"),
+                _ => false,
+            })
+        {
+            changes.push(Change::GroupReport {
+                summary: "Reordered: Profile entries".into(),
+                affected_mods: after
+                    .rows
+                    .iter()
+                    .filter(|row| old_order.contains(&&row.id))
+                    .map(|row| row.label.clone())
+                    .collect(),
+                affected_keys: Vec::new(),
+            });
+        }
+        changes
+    }
+
     pub(in crate::state::installation_history) fn with_files(
         mut self,
         files: Vec<SelectedMod>,
