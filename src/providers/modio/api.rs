@@ -396,6 +396,7 @@ mod http_tests {
                 expected,
                 "error ref {error_ref}"
             );
+            assert_eq!(error.is_rejected_modio_token(), status == 401);
             assert!(!crate::providers::modio::is_unavailable_error(&error));
             let ProviderError::DrgModioError {
                 source: DrgModioError::CheckFailed { source },
@@ -410,6 +411,7 @@ mod http_tests {
             }
             .into();
             assert_eq!(fetch_error.is_expired_modio_token(), expected);
+            assert_eq!(fetch_error.is_rejected_modio_token(), status == 401);
             assert_eq!(
                 crate::providers::modio::is_unavailable_error(&fetch_error),
                 status == 404
@@ -422,6 +424,7 @@ mod http_tests {
             };
             let download_error = ProviderError::ModCtxtModioError { source, mod_id: 42 };
             assert_eq!(download_error.is_expired_modio_token(), expected);
+            assert_eq!(download_error.is_rejected_modio_token(), status == 401);
             server.await.unwrap();
         }
     }
