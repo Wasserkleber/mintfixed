@@ -151,10 +151,9 @@ impl HistoryWindow {
                                         label,
                                     )
                                     .on_hover_text(format!(
-                                        "{}\n{}{tooltip_summary}\n{}",
+                                        "{}\n{}{tooltip_summary}",
                                         tooltip_title,
-                                        snapshot_timestamp(entry.unix_seconds),
-                                        entry.mintfixed_version
+                                        snapshot_timestamp(entry.unix_seconds)
                                     ))
                                 },
                             )
