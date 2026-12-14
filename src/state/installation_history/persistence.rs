@@ -259,9 +259,6 @@ fn record_dll_history_inner(
     if !state.config.installation_history_enabled && !dir.join(FILE_NAME).exists() {
         return Ok(());
     }
-    let installation = mint_lib::DRGInstallation::from_pak_path(pak)
-        .map_err(|error| error.to_string())?;
-    let id = format!("dll:{}", crate::native_mods::installation_id(&installation));
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let lock = OpenOptions::new()
         .create(true)
@@ -274,11 +271,15 @@ fn record_dll_history_inner(
     let mut history = read_history(dir)?;
     let policy = state.config.installation_history_retention;
     if !state.config.installation_history_enabled {
-        if history.dll_baselines.remove(&id).is_some() {
+        if !history.dll_baselines.is_empty() {
+            history.dll_baselines.clear();
             save_bounded(dir, &mut history, policy)?;
         }
         return Ok(());
     }
+    let installation =
+        mint_lib::DRGInstallation::from_pak_path(pak).map_err(|error| error.to_string())?;
+    let id = format!("dll:{}", crate::native_mods::installation_id(&installation));
     let files = crate::native_mods::authorized_for_history(&installation, dir)?
         .into_iter()
         .map(|entry| {
@@ -868,5 +869,88 @@ mod restore_transaction_tests {
         let completed = entry(None, vec![update.clone()]);
         remove_duplicate_cache_updates(&mut installed, &[cache, completed], &[]);
         assert_eq!(installed.changes, [update]);
+    }
+}
+
+#[cfg(test)]
+mod dll_history_tests {
+    use super::*;
+    use super::super::model::DllBaseline;
+
+    fn baseline(enabled: bool, files: &[(&str, &str, &str)]) -> DllBaseline {
+        DllBaseline {
+            enabled,
+            files: files
+                .iter()
+                .map(|(key, name, hash)| ((*key).into(), ((*name).into(), (*hash).into())))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn dll_history_records_only_actual_changes_and_never_grants_trust() {
+        let mut history = History::default();
+        let initial = baseline(true, &[("a", "a.dll", "first")]);
+        append_dll_history(&mut history, "dll:game".into(), initial.clone());
+        append_dll_history(&mut history, "dll:game".into(), initial);
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(
+            history.entries[0].changes,
+            [Change::AddedToList("DLL: a.dll".into())]
+        );
+        append_dll_history(
+            &mut history,
+            "dll:game".into(),
+            baseline(true, &[("a", "a.dll", "second"), ("b", "b.dll", "first")]),
+        );
+        assert_eq!(
+            history.entries[1].changes,
+            [
+                Change::Updated {
+                    before: "DLL: a.dll".into(),
+                    after: "DLL: a.dll".into(),
+                },
+                Change::AddedToList("DLL: b.dll".into()),
+            ]
+        );
+        append_dll_history(&mut history, "dll:game".into(), baseline(false, &[]));
+        assert_eq!(
+            history.entries[2].changes,
+            [
+                Change::Disabled("DLL mods (global setting)".into()),
+                Change::RemovedFromList("DLL: a.dll".into()),
+                Change::RemovedFromList("DLL: b.dll".into()),
+            ]
+        );
+        assert!(history.entries.iter().all(|entry| {
+            entry.is_dll_history()
+                && !entry.has_snapshot()
+                && entry.changes.iter().all(|change| !matches!(change, Change::Reversible(_)))
+        }));
+    }
+
+    #[test]
+    fn dll_installations_are_isolated_and_survive_reopening_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::default();
+        append_dll_history(
+            &mut history,
+            "dll:one".into(),
+            baseline(true, &[("a", "a.dll", "hash")]),
+        );
+        append_dll_history(&mut history, "dll:two".into(), baseline(true, &[]));
+        save_bounded(dir.path(), &mut history, HistoryRetention::default()).unwrap();
+        let mut reopened = read_history(dir.path()).unwrap();
+        assert_eq!(reopened.dll_baselines.len(), 2);
+        assert_eq!(reopened.entries.len(), 1);
+        append_dll_history(&mut reopened, "dll:two".into(), baseline(true, &[]));
+        assert_eq!(reopened.entries.len(), 1);
+        append_dll_history(&mut reopened, "dll:one".into(), baseline(true, &[]));
+        assert_eq!(
+            reopened.entries[1].changes,
+            [Change::RemovedFromList("DLL: a.dll".into())]
+        );
+        assert!(reopened.profiles.is_empty());
+        assert!(reopened.global_baseline.is_none());
     }
 }

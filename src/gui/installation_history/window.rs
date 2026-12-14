@@ -343,3 +343,29 @@ mod controls;
 mod details;
 mod list;
 mod selection;
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn dll_history_is_not_mixed_into_bitfix_or_profile_history() {
+        let mut window = HistoryWindow::default();
+        let mut entry: Entry = serde_json::from_value(serde_json::json!({
+            "unix_seconds": 1,
+            "mintfixed_version": "test",
+            "changes": [],
+            "global": true,
+            "profile_id": "dll:game"
+        })).unwrap();
+        assert!(!window.entry_visible(&entry));
+        window.scope = HistoryScope::Global;
+        assert!(!window.entry_visible(&entry));
+        window.scope = HistoryScope::Dlls;
+        assert!(window.entry_visible(&entry));
+        entry.profile_id = None;
+        assert!(!window.entry_visible(&entry));
+        window.scope = HistoryScope::Global;
+        assert!(window.entry_visible(&entry));
+    }
+}

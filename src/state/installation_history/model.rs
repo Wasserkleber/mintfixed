@@ -219,7 +219,11 @@ pub(crate) struct RestorePreview {
 
 impl Entry {
     pub(crate) fn is_dll_history(&self) -> bool {
-        self.global && self.profile_id.as_deref().is_some_and(|id| id.starts_with("dll:"))
+        self.global
+            && self
+                .profile_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("dll:"))
     }
 
     pub(crate) fn restore_preview(

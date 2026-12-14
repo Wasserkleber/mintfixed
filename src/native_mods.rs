@@ -1054,6 +1054,22 @@ mod tests {
     }
 
     #[test]
+    fn history_authorization_does_not_confuse_foreign_or_invalid_pointers_with_empty() {
+        let g = game();
+        assert!(authorized_for_history(&g.installation, &g.data).unwrap().is_empty());
+        let file = g.file("a.dll", b"MZ a");
+        g.publish(std::slice::from_ref(&file)).unwrap();
+        let entries = authorized_for_history(&g.installation, &g.data).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].sha256, file.2);
+        assert!(authorized_for_history(&g.installation, &g.data.join("foreign")).is_err());
+        fs::write(bootstrap_path(&g.installation), b"invalid pointer").unwrap();
+        assert!(authorized_for_history(&g.installation, &g.data).is_err());
+        disable(&g.installation).unwrap();
+        assert!(authorized_for_history(&g.installation, &g.data).unwrap().is_empty());
+    }
+
+    #[test]
     fn publish_installs_and_removes_only_its_own_files() {
         let g = game();
         let a = g.file("a.dll", b"MZ a");
