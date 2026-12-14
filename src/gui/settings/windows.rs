@@ -604,7 +604,7 @@ impl App {
                                 });
                             }
                             if let Some(notice) = &window.history_storage_notice {
-                                ui.label(notice);
+                                ui.add(egui::Label::new(notice).wrap());
                             }
                         });
                         ui.end_row();
@@ -645,6 +645,11 @@ impl App {
                         draw_section(ui, section);
                     }
                 }
+            } else if scope == MainTab::History && ui.available_width() >= 640.0 {
+                ui.columns(2, |columns| {
+                    draw_section(&mut columns[0], SettingsSection::History);
+                    draw_section(&mut columns[1], SettingsSection::Storage);
+                });
             } else {
                 for &section in contextual_sections(scope) {
                     draw_section(ui, section);
@@ -716,7 +721,11 @@ impl App {
             egui::Window::new(settings_title(scope))
                 .open(&mut open)
                 .resizable(false)
-                .default_width(if scope == MainTab::Mods { 620.0 } else { 420.0 })
+                .default_width(match scope {
+                    MainTab::History => 720.0,
+                    MainTab::Mods => 620.0,
+                    _ => 420.0,
+                })
                 .show(ctx, |ui| {
                     let max_height = (ctx.screen_rect().height() - 96.0).max(100.0);
                     egui::ScrollArea::vertical().max_height(max_height).show(ui, draw);
