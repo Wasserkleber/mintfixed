@@ -141,9 +141,10 @@ pub(super) fn differences(
                 .flatten()
             {
                 for (member, key) in &affected {
-                    entry
-                        .keys
-                        .insert(recency::row_marker(key, &format!("group:{attachment}:{member}")));
+                    entry.keys.insert(recency::row_marker(
+                        key,
+                        &format!("group:{attachment}:{member}"),
+                    ));
                 }
             }
         }
@@ -165,11 +166,7 @@ pub(super) fn record_observed(
         return false;
     }
     if let Some(previous) = history.shared_groups.as_ref() {
-        let live: BTreeSet<_> = data
-            .profiles
-            .values()
-            .map(|p| profile_key(&p.id))
-            .collect();
+        let live: BTreeSet<_> = data.profiles.values().map(|p| profile_key(&p.id)).collect();
         for (profile, change) in differences(previous, &current) {
             if profile != active && live.contains(&profile) {
                 history.entries.push(Entry {

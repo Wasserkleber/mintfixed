@@ -324,9 +324,9 @@ impl Snapshot {
                 .group_catalog
                 .as_ref()
                 .and_then(|groups| groups.iter().find(|group| &group.id == id));
-            historical.zip(live).is_some_and(|(a, b)| {
-                a.definition.is_some() && a.mods_digest == b.mods_digest
-            })
+            historical
+                .zip(live)
+                .is_some_and(|(a, b)| a.definition.is_some() && a.mods_digest == b.mods_digest)
         })
     }
 
@@ -475,7 +475,8 @@ impl Snapshot {
             .clone();
         let mut matched = std::collections::HashSet::new();
         let mut verified = std::collections::HashSet::new();
-        let mut updated_groups = std::collections::BTreeMap::<String, crate::state::ModGroup>::new();
+        let mut updated_groups =
+            std::collections::BTreeMap::<String, crate::state::ModGroup>::new();
         for row in &mut rows {
             match row {
                 ModOrGroup::Individual(mc) if mc.enabled => {
@@ -609,7 +610,7 @@ impl Snapshot {
     }
 }
 
-fn available_group_name(original: &str, exists: impl Fn(&str) -> bool) -> String {
+pub(super) fn available_group_name(original: &str, exists: impl Fn(&str) -> bool) -> String {
     if !exists(original) {
         return original.to_owned();
     }

@@ -691,7 +691,10 @@ fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
     let other = shared_profile(&mut state, "other");
     let unrelated = crate::state::ModProfile_v0_1_0::default();
     let unrelated_id = profile_key(&unrelated.id);
-    state.mod_data.profiles.insert("unrelated".into(), unrelated);
+    state
+        .mod_data
+        .profiles
+        .insert("unrelated".into(), unrelated);
     let active = state.mod_data.active_profile.clone();
     state.mod_data.active_profile = "other".into();
     install_record(&state, vec![cached_selection(NEW, b"new version")]);

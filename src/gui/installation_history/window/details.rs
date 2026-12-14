@@ -38,9 +38,7 @@ impl HistoryWindow {
                                         && self.loading.is_none(),
                                     crate::gui::mint_text_button("Restore snapshot"),
                                 )
-                                .on_hover_text(
-                                    "Restore the snapshot and install mods",
-                                )
+                                .on_hover_text("Restore the snapshot and install mods")
                                 .clicked()
                         {
                             self.pending_snapshot = Some((index, entry.clone()));

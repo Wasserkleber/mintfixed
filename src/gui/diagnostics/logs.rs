@@ -102,9 +102,7 @@ fn file_notice(label: &str) -> Option<&'static str> {
         "mintfixed-config.json" | "config.json (shared)" => {
             Some("May contain API credentials. Review and redact before sharing.")
         }
-        "mint_installed.txt (DLLs)" => {
-            Some("Contains local source paths. Review before sharing.")
-        }
+        "mint_installed.txt (DLLs)" => Some("Contains local source paths. Review before sharing."),
         _ => None,
     }
 }

@@ -223,9 +223,10 @@ fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
         "Shared groups restored" => (note, Some("Snapshot restored")),
         "Initial configuration" => (note, Some("Initial configuration")),
         "Backup before restore" => ("Pre-restore snapshot", Some("Pre-restore snapshot")),
-        "Backup before restore (completion not recorded)" => {
-            ("Pre-restore snapshot (incomplete)", Some("Pre-restore snapshot"))
-        }
+        "Backup before restore (completion not recorded)" => (
+            "Pre-restore snapshot (incomplete)",
+            Some("Pre-restore snapshot"),
+        ),
         _ => (note, None),
     }
 }
@@ -434,7 +435,10 @@ mod snapshot_title_tests {
         );
         assert_eq!(
             snapshot_note_title("Backup before restore (completion not recorded)"),
-            ("Pre-restore snapshot (incomplete)", Some("Pre-restore snapshot"))
+            (
+                "Pre-restore snapshot (incomplete)",
+                Some("Pre-restore snapshot")
+            )
         );
         assert_eq!(
             snapshot_note_title("Initial configuration"),
@@ -448,7 +452,10 @@ mod snapshot_title_tests {
             snapshot_change_summary(0, 0, Some("Pre-restore snapshot")),
             None
         );
-        assert_eq!(snapshot_change_summary(0, 0, None), Some("0 changes".into()));
+        assert_eq!(
+            snapshot_change_summary(0, 0, None),
+            Some("0 changes".into())
+        );
         assert_eq!(
             snapshot_change_summary(1, 1, Some("Pre-restore snapshot")),
             Some("1 change".into())
