@@ -232,6 +232,31 @@ impl Entry {
             .is_some_and(|snapshot| snapshot.has_recorded_files())
     }
 
+    pub(crate) fn recovery_requests(
+        &self,
+    ) -> Result<Vec<(crate::providers::ModSpecification, String)>, String> {
+        use crate::providers::{ModSpecification, modio};
+        let files = self
+            .snapshot
+            .as_ref()
+            .ok_or("No restorable snapshot")?
+            .recorded_files()?;
+        let mut requests = std::collections::BTreeMap::new();
+        for file in files {
+            if !modio::is_valid_modio_url(&file.label) {
+                continue;
+            }
+            if modio::pinned_file(&file.label).is_none() {
+                return Err("Snapshot contains a mod.io source without an exact file ID".into());
+            }
+            let hash = file.blob_hash.ok_or("Historical file hash was not recorded")?;
+            if requests.insert(file.label, hash.clone()).is_some_and(|old| old != hash) {
+                return Err("Snapshot contains conflicting historical file hashes".into());
+            }
+        }
+        Ok(requests.into_iter().map(|(url, hash)| (ModSpecification::new(url), hash)).collect())
+    }
+
     pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
         self.snapshot == other.snapshot && self.snapshot_note == other.snapshot_note
     }

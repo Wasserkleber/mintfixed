@@ -62,6 +62,16 @@ pub trait ModProvider: Send + Sync {
         blob_cache: &BlobCache,
         tx: Option<Sender<FetchProgress>>,
     ) -> Result<PathBuf, ProviderError>;
+    /// Recover an exact historical file, accepting only the recorded content hash.
+    async fn recover_historical_mod(
+        &self,
+        _spec: &ModSpecification,
+        _expected_hash: &str,
+        _cache: ProviderCache,
+        _blob_cache: &BlobCache,
+    ) -> Result<(), String> {
+        Err("This provider does not support verified historical downloads".into())
+    }
     /// Refresh cached metadata, as `update` says.
     async fn update_cache(
         &self,

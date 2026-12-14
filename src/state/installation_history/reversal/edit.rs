@@ -467,6 +467,12 @@ impl RevertAction {
         }
     }
 
+    pub(crate) fn recovery_request(&self) -> Option<(crate::providers::ModSpecification, String)> {
+        let guard = self.cache_guard.as_ref()?;
+        let url = self.historical_spec()?;
+        Some((crate::providers::ModSpecification::new(url.to_owned()), guard.old_hash.clone()))
+    }
+
     pub(crate) fn copies_group(&self) -> bool {
         matches!(&self.edit, Edit::GroupVersion { .. })
     }

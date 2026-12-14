@@ -102,6 +102,26 @@ impl<M: DrgModio + Send + Sync> ModProvider for ModioProvider<M> {
         self.fetch_mod_impl(res, _update, cache, blob_cache, tx)
             .await
     }
+    async fn recover_historical_mod(
+        &self,
+        spec: &ModSpecification,
+        expected_hash: &str,
+        cache: ProviderCache,
+        blob_cache: &BlobCache,
+    ) -> Result<(), String> {
+        let resolution = ModResolution::resolvable(spec.url.clone().into());
+        self.fetch_mod_verified_impl(
+            &resolution,
+            cache,
+            blob_cache,
+            None,
+            Some(expected_hash),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    }
+
     async fn update_cache(
         &self,
         cache: ProviderCache,

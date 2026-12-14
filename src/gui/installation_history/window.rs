@@ -20,6 +20,8 @@ pub(in crate::gui) struct HistoryWindow {
     pending: Option<((usize, usize, u64), RevertAction)>,
     pending_snapshot: Option<(usize, Entry)>,
     protection_request: Option<(usize, Entry)>,
+    recovery: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
+    recovery_notice: Option<String>,
     search: String,
     reversible_only: bool,
     category: Category,
@@ -100,6 +102,66 @@ impl HistoryWindow {
         }
     }
 
+    pub(in crate::gui) fn recovery_busy(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    fn start_recovery(
+        &mut self,
+        ctx: &egui::Context,
+        state: &State,
+        requests: Vec<(crate::providers::ModSpecification, String)>,
+    ) {
+        if self.recovery.is_some() {
+            return;
+        }
+        let store = state.store.clone();
+        let ctx = ctx.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.recovery = Some(receiver);
+        self.recovery_notice = None;
+        self.feedback = None;
+        tokio::spawn(async move {
+            let count = requests.len();
+            let result = async {
+                for (spec, hash) in requests {
+                    store.recover_historical_mod(&spec, &hash).await
+                        .map_err(|error| format!("{}: {error}", spec.url))?;
+                }
+                Ok(count)
+            }.await;
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    // Poll even after navigation away from History, so the shared operation
+    // gate is always released and a completed download never alters a profile.
+    pub(in crate::gui) fn poll_recovery(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = &self.recovery else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(count)) => {
+                self.recovery_notice = Some(format!(
+                    "Verified {count} historical mod.io files. Select Restore or Revert to apply them."
+                ));
+                self.recovery = None;
+            }
+            Ok(Err(error)) => {
+                self.feedback = Some(error);
+                self.recovery = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.feedback = Some("Historical file recovery stopped unexpectedly".into());
+                self.recovery = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
     pub(in crate::gui) fn close_page(&mut self) {
         self.open = false;
         self.pending = None;
@@ -172,6 +234,18 @@ impl HistoryWindow {
                 "Recording is disabled in Settings.",
             );
         }
+        if self.recovery_busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Verifying historical files...");
+            });
+        }
+        if let Some(message) = &self.recovery_notice {
+            ui.label(message);
+            if ui.small_button("Dismiss recovery message").clicked() {
+                self.recovery_notice = None;
+            }
+        }
         if let Some(message) = &self.feedback {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(ui.visuals().error_fg_color, message);
@@ -231,7 +305,11 @@ impl HistoryWindow {
         }
         if let Some((index, entry)) = self.protection_request.take() {
             if !busy {
-                match installation_history::set_snapshot_protected(&state.dirs.data_dir, index, &entry) {
+                match installation_history::set_snapshot_protected(
+                    &state.dirs.data_dir,
+                    index,
+                    &entry,
+                ) {
                     Ok(()) => self.refresh(&state.dirs.data_dir),
                     Err(error) => self.feedback = Some(error),
                 }

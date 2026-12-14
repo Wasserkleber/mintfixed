@@ -297,7 +297,9 @@ fn bounded_bytes(
         position += 1;
         if entry.protected || position <= keep_tail {
             if !entry.protected {
-                *counts.entry((entry.profile_id.clone(), entry.global)).or_insert(0) += 1;
+                *counts
+                    .entry((entry.profile_id.clone(), entry.global))
+                    .or_insert(0) += 1;
             }
             return true;
         }
@@ -531,15 +533,19 @@ pub(crate) fn set_snapshot_protected(
         .map_err(|error| error.to_string())?;
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
-    let entry = history.entries.get_mut(index).filter(|entry| {
-        entry.unix_seconds == expected.unix_seconds
-            && entry.profile_id == expected.profile_id
-            && entry.global == expected.global
-            && entry.changes == expected.changes
-            && entry.protected == expected.protected
-            && entry.same_snapshot(expected)
-            && entry.has_snapshot()
-    }).ok_or("History changed; refresh and select the snapshot again")?;
+    let entry = history
+        .entries
+        .get_mut(index)
+        .filter(|entry| {
+            entry.unix_seconds == expected.unix_seconds
+                && entry.profile_id == expected.profile_id
+                && entry.global == expected.global
+                && entry.changes == expected.changes
+                && entry.protected == expected.protected
+                && entry.same_snapshot(expected)
+                && entry.has_snapshot()
+        })
+        .ok_or("History changed; refresh and select the snapshot again")?;
     entry.protected = !entry.protected;
     let bytes = serde_json::to_vec(&history).map_err(|error| error.to_string())?;
     if bytes.len() > MAX_BYTES {
@@ -668,7 +674,11 @@ mod retention_tests {
         };
         bounded_bytes(&mut history, policy, 1).unwrap();
         assert_eq!(
-            history.entries.iter().map(|e| e.unix_seconds).collect::<Vec<_>>(),
+            history
+                .entries
+                .iter()
+                .map(|e| e.unix_seconds)
+                .collect::<Vec<_>>(),
             vec![1, 4]
         );
     }
@@ -688,7 +698,11 @@ mod retention_tests {
         };
         bounded_bytes(&mut history, policy, 1).unwrap();
         assert_eq!(
-            history.entries.iter().map(|e| e.unix_seconds).collect::<Vec<_>>(),
+            history
+                .entries
+                .iter()
+                .map(|e| e.unix_seconds)
+                .collect::<Vec<_>>(),
             vec![3, 4]
         );
     }

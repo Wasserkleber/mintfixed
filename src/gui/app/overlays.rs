@@ -9,7 +9,7 @@ fn update_popup_blocked(recovery: bool, crash: bool, reporter: bool, install_bus
 impl App {
     /// Update Cache hands off to integration in frame_begin before the UI is drawn.
     pub(in crate::gui) fn install_operation_busy(&self) -> bool {
-        self.install_state.operation_busy()
+        self.install_state.operation_busy() || self.installation_history.recovery_busy()
     }
 
     /// Credential validation replaces a provider in the shared ModStore on success.

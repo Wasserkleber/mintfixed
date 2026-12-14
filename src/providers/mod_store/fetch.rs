@@ -57,6 +57,35 @@ impl ModStore {
         .await
     }
 
+    /// Explicit history recovery: no latest-version fallback, no availability
+    /// override, and no replacement of the cached mapping on a hash mismatch.
+    pub(crate) async fn recover_historical_mod(
+        &self,
+        spec: &ModSpecification,
+        expected_hash: &str,
+    ) -> Result<(), String> {
+        if crate::providers::modio::pinned_file(&spec.url).is_none()
+            || expected_hash.len() != 64
+            || !expected_hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Invalid historical file identity or SHA-256".into());
+        }
+        if self.verify_cached_modio_blob(spec, Some(expected_hash)) {
+            return Ok(());
+        }
+        if self.is_modio_unavailable(spec) {
+            return Err("Mod is unavailable; refresh its availability in Diagnostics first".into());
+        }
+        self.get_provider(&spec.url)
+            .map_err(|error| error.to_string())?
+            .recover_historical_mod(spec, expected_hash, self.cache.clone(), &self.blob_cache)
+            .await?;
+        if !self.verify_cached_modio_blob(spec, Some(expected_hash)) {
+            return Err("Recovered file could not be verified".into());
+        }
+        self.save_cache_metadata().map_err(|error| error.to_string())
+    }
+
     pub async fn fetch_mod(
         &self,
         res: &ModResolution,
