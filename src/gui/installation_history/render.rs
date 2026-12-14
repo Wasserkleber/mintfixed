@@ -120,9 +120,9 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
     match kind {
         "Current configuration" => {
             if dark {
-                egui::Color32::from_rgb(145, 201, 160)
+                egui::Color32::from_rgb(89, 213, 206)
             } else {
-                egui::Color32::from_rgb(32, 111, 63)
+                egui::Color32::from_rgb(0, 112, 110)
             }
         }
         "Restore backup" => {
