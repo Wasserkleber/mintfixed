@@ -878,6 +878,14 @@ impl App {
             (Ok(_), None) => LastAction::success(done),
         });
         if change_succeeded {
+            if let Some(pak) = self.state.config.drg_pak_path.as_deref() {
+                crate::state::installation_history::record_dll_history(
+                    &self.state,
+                    pak,
+                    self.state.config.native_mods_enabled,
+                );
+                self.installation_history.refresh_if_open(&self.state.dirs.data_dir);
+            }
             self.install_state
                 .installation_tracker
                 .recheck_preserving_record();
@@ -1012,6 +1020,10 @@ impl App {
                 .installation_tracker
                 .invalidate(&self.state);
             return;
+        }
+        if let Some(pak) = self.state.config.drg_pak_path.as_deref() {
+            crate::state::installation_history::record_dll_history(&self.state, pak, enabled);
+            self.installation_history.refresh_if_open(&self.state.dirs.data_dir);
         }
         self.native_mods.review = None;
         self.native_mods.pending_install = None;

@@ -218,6 +218,10 @@ pub(crate) struct RestorePreview {
 }
 
 impl Entry {
+    pub(crate) fn is_dll_history(&self) -> bool {
+        self.global && self.profile_id.as_deref().is_some_and(|id| id.starts_with("dll:"))
+    }
+
     pub(crate) fn restore_preview(
         &self,
         state: &crate::state::State,
@@ -294,6 +298,13 @@ pub(super) struct ProfileBaseline {
     pub(super) context: Context,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DllBaseline {
+    pub(super) enabled: bool,
+    // Source identities are hashed; never persist trust tokens or full source paths.
+    pub(super) files: std::collections::BTreeMap<String, (String, String)>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct History {
     pub(super) schema: u32,
@@ -302,6 +313,8 @@ pub(super) struct History {
     pub(super) profiles: std::collections::BTreeMap<String, ProfileBaseline>,
     #[serde(default)]
     pub(super) global_baseline: Option<ProfileBaseline>,
+    #[serde(default)]
+    pub(super) dll_baselines: std::collections::BTreeMap<String, DllBaseline>,
 }
 
 impl Default for History {
@@ -311,6 +324,7 @@ impl Default for History {
             entries: Vec::new(),
             profiles: Default::default(),
             global_baseline: None,
+            dll_baselines: Default::default(),
         }
     }
 }

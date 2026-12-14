@@ -514,11 +514,19 @@ impl App {
             debug!("uninstalling mods: pak_path = {}", pak_path.display());
             self.status_state.last_action =
                 Some(match uninstall(pak_path, mods, &self.state.dirs.data_dir) {
-                    Ok(()) => LastAction::success(if had_dll_authorization {
-                        "Uninstalled mods and disabled DLL loading".into()
-                    } else {
-                        "Successfully uninstalled mods".into()
-                    }),
+                    Ok(()) => {
+                        crate::state::installation_history::record_dll_history(
+                            &self.state,
+                            pak_path,
+                            self.state.config.native_mods_enabled,
+                        );
+                        self.installation_history.refresh_if_open(&self.state.dirs.data_dir);
+                        LastAction::success(if had_dll_authorization {
+                            "Uninstalled mods and disabled DLL loading".into()
+                        } else {
+                            "Successfully uninstalled mods".into()
+                        })
+                    }
                     Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
                 });
         }

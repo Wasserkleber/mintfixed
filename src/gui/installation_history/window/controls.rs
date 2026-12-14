@@ -56,6 +56,7 @@ impl HistoryWindow {
                     .selected_text(match self.scope {
                         HistoryScope::Profile => "Active profile",
                         HistoryScope::Global => "Global (Bitfix)",
+                        HistoryScope::Dlls => "DLLs",
                     })
                     .show_ui(ui, |ui| {
                         crate::gui::widget_style::apply_menu_selection(ui);
@@ -69,6 +70,7 @@ impl HistoryWindow {
                             HistoryScope::Global,
                             "Global (Bitfix)",
                         );
+                        ui.selectable_value(&mut self.scope, HistoryScope::Dlls, "DLLs");
                     });
                 let width = (ui.available_width() - 280.0).clamp(100.0, 360.0);
                 ui.add(

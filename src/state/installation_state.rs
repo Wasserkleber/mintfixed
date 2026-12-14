@@ -688,6 +688,11 @@ fn persist_with_history(
         ) {
             tracing::warn!(%error, "Could not save installation history");
         }
+        super::installation_history::record_dll_history(
+            state,
+            &desired.game_pak,
+            desired.native_mods_enabled,
+        );
     }
     true
 }

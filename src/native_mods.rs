@@ -663,6 +663,21 @@ pub fn installed(installation: &DRGInstallation, data_dir: &Path) -> Vec<Entry> 
     read_allowlist(&dir).unwrap_or_default()
 }
 
+/// Read authorization for history without treating malformed or foreign
+/// manifests as a verified empty selection. This never grants authorization.
+pub(crate) fn authorized_for_history(
+    installation: &DRGInstallation,
+    data_dir: &Path,
+) -> Result<Vec<Entry>, String> {
+    let dir = storage_dir(data_dir, installation);
+    match read_bootstrap(&installation.binaries_directory()) {
+        None => Ok(Vec::new()),
+        Some(Ok(_)) if points_to(installation, &dir) => read_allowlist(&dir),
+        Some(Ok(_)) => Err("DLL authorization belongs to another installation data folder".into()),
+        Some(Err(error)) => Err(error),
+    }
+}
+
 /// Whether the game points at a storage folder other than this application data folder's (an
 /// install made with another `--appdata`, say): its authorization is not this Mintfixed's.
 pub fn points_elsewhere(installation: &DRGInstallation, data_dir: &Path) -> bool {

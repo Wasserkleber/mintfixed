@@ -17,14 +17,12 @@ impl HistoryWindow {
                     .max(ui.text_style_height(&egui::TextStyle::Body))
                     + 2.0;
                 ui.spacing_mut().interact_size.y = row_height;
-                ui.horizontal(|ui| {
-                    ui.set_min_height(row_height);
-                    ui.colored_label(
-                        crate::gui::widget_style::section_heading_color(ui.visuals()),
-                        "Changes",
-                    );
-                    if let Some((index, entry)) = entry {
-                        if entry.has_snapshot()
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), row_height),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if let Some((index, entry)) = entry
+                            && entry.has_snapshot()
                             && ui
                                 .add_enabled(
                                     !busy
@@ -40,19 +38,27 @@ impl HistoryWindow {
                         {
                             self.pending_snapshot = Some((index, entry.clone()));
                         }
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{} · {}",
-                                    age_label(entry.unix_seconds),
-                                    change_count(entry.changes.len())
-                                ))
-                                .weak(),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.colored_label(
+                                crate::gui::widget_style::section_heading_color(ui.visuals()),
+                                "Changes",
+                            );
+                            if let Some((_, entry)) = entry {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "{} · {}",
+                                            age_label(entry.unix_seconds),
+                                            change_count(entry.changes.len())
+                                        ))
+                                        .weak(),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    },
+                );
             });
         let Some((index, entry)) = entry else {
             ui.weak(if self.entries.is_empty() {
@@ -129,6 +135,11 @@ impl HistoryWindow {
                                         egui::vec2(action_width.min(ui.available_width().max(0.0)), row_height),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            // The action sits centered inside the row, but must
+                                            // not inherit its full height as a button minimum.
+                                            let button_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0;
+                                            ui.spacing_mut().interact_size = egui::vec2(0.0, button_height);
+                                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                                             match change {
                                                 Change::Reversible(action) if action.reverted_at.is_some() => {
                                                     ui.label(egui::RichText::new("Reverted").small().strong())

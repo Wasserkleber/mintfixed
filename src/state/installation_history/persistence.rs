@@ -244,6 +244,105 @@ pub(in crate::state) fn record_with_context_policy(
     save_bounded(dir, &mut history, policy)
 }
 
+pub(crate) fn record_dll_history(state: &crate::state::State, pak: &Path, enabled: bool) {
+    if let Err(error) = record_dll_history_inner(state, pak, enabled) {
+        tracing::warn!(%error, "Could not save DLL history");
+    }
+}
+
+fn record_dll_history_inner(
+    state: &crate::state::State,
+    pak: &Path,
+    enabled: bool,
+) -> Result<(), String> {
+    let dir = &state.dirs.data_dir;
+    if !state.config.installation_history_enabled && !dir.join(FILE_NAME).exists() {
+        return Ok(());
+    }
+    let installation = mint_lib::DRGInstallation::from_pak_path(pak)
+        .map_err(|error| error.to_string())?;
+    let id = format!("dll:{}", crate::native_mods::installation_id(&installation));
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_NAME))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| error.to_string())?;
+    let mut history = read_history(dir)?;
+    let policy = state.config.installation_history_retention;
+    if !state.config.installation_history_enabled {
+        if history.dll_baselines.remove(&id).is_some() {
+            save_bounded(dir, &mut history, policy)?;
+        }
+        return Ok(());
+    }
+    let files = crate::native_mods::authorized_for_history(&installation, dir)?
+        .into_iter()
+        .map(|entry| {
+            (
+                config_key(&entry.source),
+                (mod_label(&entry.source), entry.sha256),
+            )
+        })
+        .collect();
+    let next = super::model::DllBaseline { enabled, files };
+    if history.dll_baselines.get(&id) == Some(&next) {
+        return Ok(());
+    }
+    append_dll_history(&mut history, id, next);
+    save_bounded(dir, &mut history, policy)
+}
+
+fn append_dll_history(history: &mut History, id: String, next: super::model::DllBaseline) {
+    let previous = history.dll_baselines.get(&id);
+    let mut changes = Vec::new();
+    if let Some(previous) = previous {
+        if previous.enabled != next.enabled {
+            changes.push(if next.enabled {
+                Change::Enabled("DLL mods (global setting)".into())
+            } else {
+                Change::Disabled("DLL mods (global setting)".into())
+            });
+        }
+        for (key, (name, _)) in &previous.files {
+            if !next.files.contains_key(key) {
+                changes.push(Change::RemovedFromList(format!("DLL: {name}")));
+            }
+        }
+    }
+    for (key, (name, digest)) in &next.files {
+        match previous.and_then(|previous| previous.files.get(key)) {
+            None => changes.push(Change::AddedToList(format!("DLL: {name}"))),
+            Some((old_name, old_digest)) if old_digest != digest || old_name != name => {
+                changes.push(Change::Updated {
+                    before: format!("DLL: {old_name}"),
+                    after: format!("DLL: {name}"),
+                });
+            }
+            _ => {}
+        }
+    }
+    if !changes.is_empty() {
+        history.entries.push(Entry {
+            unix_seconds: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            mintfixed_version: mint_lib::built_info::version().to_owned(),
+            changes,
+            profile_id: Some(id.clone()),
+            global: true,
+            snapshot: None,
+            snapshot_note: None,
+            changed_keys: Vec::new(),
+        });
+    }
+    history.dll_baselines.insert(id, next);
+}
+
 fn save_bounded(dir: &Path, history: &mut History, policy: HistoryRetention) -> Result<(), String> {
     let bytes = bounded_bytes(history, policy, 1)?;
     write_history_bytes(dir, &bytes)

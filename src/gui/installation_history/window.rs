@@ -6,6 +6,7 @@ enum HistoryScope {
     #[default]
     Profile,
     Global,
+    Dlls,
 }
 
 #[derive(Default)]
@@ -191,7 +192,8 @@ impl HistoryWindow {
                     && entry.profile_id == self.active_profile_id
                     && !entry.global
             }
-            HistoryScope::Global => entry.global,
+            HistoryScope::Global => entry.global && !entry.is_dll_history(),
+            HistoryScope::Dlls => entry.is_dll_history(),
         }
     }
 

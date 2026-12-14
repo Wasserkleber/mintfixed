@@ -23,6 +23,10 @@ pub(super) fn same_record(a: &Entry, b: &Entry) -> bool {
         })
 }
 
+pub(super) fn toggle_selection(selected: Option<usize>, clicked: usize) -> Option<usize> {
+    (selected != Some(clicked)).then_some(clicked)
+}
+
 pub(super) fn restore_selection(
     old: &[Entry],
     selected: Option<usize>,
@@ -49,6 +53,13 @@ mod tests {
             "changes": [{"Added": name}]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn clicking_selected_snapshot_deselects_it() {
+        assert_eq!(toggle_selection(None, 2), Some(2));
+        assert_eq!(toggle_selection(Some(2), 2), None);
+        assert_eq!(toggle_selection(Some(2), 3), Some(3));
     }
 
     #[test]
