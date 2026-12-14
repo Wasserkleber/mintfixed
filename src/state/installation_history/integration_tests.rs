@@ -335,6 +335,14 @@ fn cache_update_revert_install_and_reopen_uses_exact_old_version() {
     };
     revert_change(&mut state, (1, 0, entries[1].unix_seconds), action).unwrap();
     assert_eq!(profile_urls(&state), [OLD]);
+    let history = load(&state.dirs.data_dir).unwrap();
+    assert_eq!(
+        history.last().unwrap().snapshot_note.as_deref(),
+        Some("Reverted configuration change")
+    );
+    let profile = &state.mod_data.get_active_profile().id;
+    let recent = recent_changes(&state.dirs.data_dir, profile).unwrap();
+    assert_eq!(recent.rank("", OLD), Some(history.len() - 1));
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     drop(state);
     let state = state_at(dir.path());
@@ -448,4 +456,43 @@ fn exact_restore_pins_cached_file_without_installing() {
     let entries = load(&state.dirs.data_dir).unwrap();
     assert_eq!(entries.len(), 3);
     assert!(entries[2].has_recorded_files());
+}
+
+#[test]
+fn restored_configuration_updates_recency_without_promoting_unchanged_mods() {
+    let (dir, mut state) = fixture();
+    set_mods(&mut state, &["first.pak", "second.pak"]);
+    install_record(&state, vec![]);
+    let profile = state.mod_data.get_active_profile().id.clone();
+    if let ModOrGroup::Individual(mc) = &mut state.mod_data.get_active_profile_mut().mods[0] {
+        mc.enabled = false;
+    }
+    state.mod_data.save().unwrap();
+    let entries = load(&state.dirs.data_dir).unwrap();
+    restore_snapshot(&mut state, 0, &entries[0], false).unwrap();
+    let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
+    assert!(recent.rank("", "first.pak") > recent.rank("", "second.pak"));
+    let entries = load(&state.dirs.data_dir).unwrap();
+    assert!(entries[1].changed_keys.is_empty());
+    assert_eq!(entries[2].changed_keys, [config_key("first.pak")]);
+    drop(state);
+    let state = state_at(dir.path());
+    let recent = recent_changes(&state.dirs.data_dir, &profile).unwrap();
+    assert!(recent.rank("", "first.pak") > recent.rank("", "second.pak"));
+}
+
+#[test]
+fn configuration_recency_ignores_inserted_row_index_shifts() {
+    let mut before = ModData_v0_1_0::default();
+    before.get_active_profile_mut().mods = vec![
+        ModOrGroup::Individual(config("first.pak")),
+        ModOrGroup::Individual(config("second.pak")),
+    ];
+    let mut after = before.clone();
+    after.get_active_profile_mut().mods.insert(0, ModOrGroup::Individual(config("added.pak")));
+    assert_eq!(
+        recency::configuration_changed_keys(&before, &after),
+        [config_key("added.pak")]
+    );
+    assert!(recency::configuration_changed_keys(&before, &before).is_empty());
 }

@@ -71,3 +71,106 @@ pub(crate) fn recent_changes(dir: &Path, profile: &str) -> Result<RecentChanges,
         .retain(|entry| !entry.global && entry.profile_id.as_deref() == Some(id.as_str()));
     Ok(recent_from_entries(&history.entries))
 }
+
+/// Compare the real profile configuration before and after a successful history
+/// operation. Shared groups can be copied with new row IDs during restoration;
+/// pair their members by attachment, source identity and occurrence instead.
+pub(super) fn configuration_changed_keys(
+    before: &crate::state::ModData_v0_1_0,
+    after: &crate::state::ModData_v0_1_0,
+) -> Vec<String> {
+    use crate::state::{ModConfig, ModData_v0_1_0, ModOrGroup};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[derive(PartialEq, Eq)]
+    struct Row<'a> {
+        spec: &'a str,
+        enabled: bool,
+        member_enabled: bool,
+        priority: i32,
+        required: bool,
+        description: Option<&'a str>,
+    }
+
+    fn row(mc: &ModConfig, enabled: bool, member_enabled: bool) -> Row<'_> {
+        Row {
+            spec: &mc.spec.url,
+            enabled,
+            member_enabled,
+            priority: mc.priority,
+            required: mc.required,
+            description: mc.description.as_deref(),
+        }
+    }
+
+    fn rows(data: &ModData_v0_1_0) -> Vec<(String, Row<'_>)> {
+        let Some(profile) = data.try_get_active_profile() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::new();
+        for item in &profile.mods {
+            match item {
+                ModOrGroup::Individual(mc) => {
+                    rows.push((format!("row:{}", mc.id), row(mc, mc.enabled, mc.enabled)));
+                }
+                ModOrGroup::Group {
+                    id,
+                    group_name,
+                    enabled,
+                    member_overrides,
+                } => {
+                    let Some(group) = data.groups.get(group_name) else {
+                        continue;
+                    };
+                    let mut occurrences = BTreeMap::new();
+                    for mc in &group.mods {
+                        let key = config_key(&mc.spec.url);
+                        let occurrence = occurrences.entry(key.clone()).or_insert(0_usize);
+                        let identity = format!("group:{id}:{key}:{occurrence}");
+                        *occurrence += 1;
+                        let member_enabled = member_overrides.enabled(mc);
+                        rows.push((identity, row(mc, *enabled && member_enabled, member_enabled)));
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    if before.try_get_active_profile().map(|p| &p.id)
+        != after.try_get_active_profile().map(|p| &p.id)
+    {
+        return Vec::new();
+    }
+    let old = rows(before);
+    let new = rows(after);
+    let old_map: BTreeMap<_, _> = old.iter().map(|(id, row)| (id, row)).collect();
+    let new_map: BTreeMap<_, _> = new.iter().map(|(id, row)| (id, row)).collect();
+    let old_ranks: BTreeMap<_, _> = old
+        .iter()
+        .filter(|(id, _)| new_map.contains_key(id))
+        .enumerate()
+        .map(|(rank, (id, _))| (id, rank))
+        .collect();
+    let new_ranks: BTreeMap<_, _> = new
+        .iter()
+        .filter(|(id, _)| old_map.contains_key(id))
+        .enumerate()
+        .map(|(rank, (id, _))| (id, rank))
+        .collect();
+    let mut keys = BTreeSet::new();
+    for (id, row) in &old {
+        if new_map.get(id).copied() != Some(row) || old_ranks.get(id) != new_ranks.get(id) {
+            keys.insert(config_key(row.spec));
+            if let Some(next) = new_map.get(id) {
+                keys.insert(config_key(next.spec));
+            }
+        }
+    }
+    for (id, row) in &new {
+        if !old_map.contains_key(id) {
+            keys.insert(config_key(row.spec));
+        }
+    }
+    keys.into_iter().collect()
+}

@@ -204,7 +204,8 @@ impl HistoryWindow {
                 .iter()
                 .any(|change| self.matching(change, query))
                 || (entry.changes.is_empty()
-                    && entry.has_snapshot()
+                    && (entry.has_snapshot()
+                        || entry.snapshot_note.as_deref() == Some("Reverted configuration change"))
                     && self.category == Category::All
                     && !self.reversible_only
                     && (query.is_empty()

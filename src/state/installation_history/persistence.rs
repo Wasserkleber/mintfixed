@@ -533,6 +533,7 @@ pub(crate) fn restore_snapshot(
     if exact_files {
         restored_snapshot = restored_snapshot.with_files(snapshot.recorded_files()?);
     }
+    let changed_keys = recency::configuration_changed_keys(&state.mod_data, &restored);
     // Saving a backup precedes changing the actual configuration.
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -554,14 +555,16 @@ pub(crate) fn restore_snapshot(
     history
         .entries
         .push(make_entry(backup, "Backup before restore"));
-    history.entries.push(make_entry(
+    let mut restored_entry = make_entry(
         restored_snapshot,
         if exact_files {
             "Restored recorded files"
         } else {
             "Restored configuration"
         },
-    ));
+    );
+    restored_entry.changed_keys = changed_keys;
+    history.entries.push(restored_entry);
     let policy = state.config.installation_history_retention;
     let (backup_bytes, restored_bytes) = prepare_restore_records(&mut history, policy)?;
     write_history_bytes(&dir, &backup_bytes)?;
@@ -671,13 +674,36 @@ pub(crate) fn revert_change(
         .unwrap_or_default()
         .as_secs();
     mark_reverted(&mut history, location, action, now)?;
-    let bytes = serde_json::to_vec(&history).map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_BYTES {
-        return Err("Installation history is full; cannot save the reverted status".into());
-    }
     let previous = (**state.mod_data).clone();
     action.apply(state)?;
-    if let Err(error) = write_history_bytes(&dir, &bytes) {
+    // Append a chronological recency event rather than moving the original
+    // installation record (which would incorrectly promote unrelated mods).
+    let changed_keys = recency::configuration_changed_keys(&previous, &state.mod_data);
+    if !changed_keys.is_empty()
+        && let Some(profile) = state.mod_data.try_get_active_profile()
+    {
+        history.entries.push(Entry {
+            unix_seconds: now,
+            mintfixed_version: mint_lib::built_info::version().to_owned(),
+            changes: Vec::new(),
+            profile_id: Some(profile_key(&profile.id)),
+            global: false,
+            snapshot: None,
+            snapshot_note: Some("Reverted configuration change".into()),
+            changed_keys,
+        });
+    }
+    // Include the new event and the original revert marker in one atomic write.
+    let bytes = serde_json::to_vec(&history)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            if bytes.len() > MAX_BYTES {
+                Err("Installation history is full; cannot save the reverted status".into())
+            } else {
+                Ok(bytes)
+            }
+        });
+    if let Err(error) = bytes.and_then(|bytes| write_history_bytes(&dir, &bytes)) {
         // If the marker fails, restore the original configuration when possible.
         // A failed rollback is a partial success; keep the reverted in-memory data.
         let reverted = std::mem::replace(&mut **state.mod_data, previous);
