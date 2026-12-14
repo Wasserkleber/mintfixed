@@ -43,6 +43,8 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
                         changes,
                         profile_id: None,
                         global: false,
+                        snapshot: None,
+                        snapshot_note: None,
                         profile_transition: None,
                         changed_keys: Vec::new(),
                     });
@@ -110,16 +112,26 @@ fn scoped_entry(
     profile_id: Option<String>,
     global: bool,
 ) -> Option<Entry> {
-    let previous = previous?;
-    let (changes, changed_keys) = reversal::build_delta(
-        &previous.mods,
-        &next.mods,
-        Some(&previous.context),
-        Some(&next.context),
+    let snapshot = (!global)
+        .then(|| next.context.reversal.as_ref()?.configuration_backup())
+        .flatten();
+    let (changes, changed_keys) = previous.map_or_else(
+        || (Vec::new(), Vec::new()),
+        |previous| {
+            reversal::build_delta(
+                &previous.mods,
+                &next.mods,
+                Some(&previous.context),
+                Some(&next.context),
+            )
+        },
     );
-    if changes.is_empty() {
+    // A real captured first installation is a restorable configuration.
+    // Unknown/legacy baselines still do not invent entries.
+    if changes.is_empty() && (previous.is_some() || snapshot.is_none()) {
         return None;
     }
+    let snapshot_note = previous.is_none().then(|| "Initial configuration".to_owned());
     Some(Entry {
         unix_seconds: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -129,6 +141,8 @@ fn scoped_entry(
         changes,
         profile_id,
         global,
+        snapshot,
+        snapshot_note,
         profile_transition: None,
         changed_keys,
     })
@@ -218,6 +232,8 @@ pub(in crate::state) fn record_with_context(
                         changes,
                         profile_id: None,
                         global: false,
+                        snapshot: None,
+                        snapshot_note: None,
                         profile_transition,
                         changed_keys,
                     });
@@ -261,6 +277,77 @@ pub(in crate::state) fn record_with_context(
         history.entries.remove(0);
     };
     write_history_bytes(dir, &bytes)
+}
+
+/// Restore only the recorded profile configuration. It deliberately does not
+/// claim to restore historical bytes or silently alter the shared group catalog.
+pub(crate) fn restore_snapshot(
+    state: &mut crate::state::State,
+    index: usize,
+    expected: &Entry,
+) -> Result<(), String> {
+    let dir = state.dirs.data_dir.clone();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(LOCK_NAME))
+        .map_err(|error| error.to_string())?;
+    lock.try_lock().map_err(|error| error.to_string())?;
+    let mut history = read_history(&dir)?;
+    let entry = history.entries.get(index)
+        .filter(|entry| entry.unix_seconds == expected.unix_seconds
+            && entry.profile_id == expected.profile_id
+            && entry.same_snapshot(expected)
+            && !entry.global)
+        .ok_or("History changed; refresh and select the snapshot again")?;
+    let snapshot = entry.snapshot.clone().ok_or("This entry has no restorable configuration")?;
+    let backup = reversal::Snapshot::capture(state)
+        .and_then(|snapshot| snapshot.configuration_backup())
+        .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
+    let mut restored = (**state.mod_data).clone();
+    snapshot.restore_configuration(&mut restored)?;
+    // Saving a backup precedes changing the actual configuration.
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let profile_id = entry.profile_id.clone();
+    let version = entry.mintfixed_version.clone();
+    let make_entry = |snapshot, note: &str| Entry {
+        unix_seconds: now,
+        mintfixed_version: version.clone(),
+        changes: Vec::new(),
+        profile_id: profile_id.clone(),
+        global: false,
+        snapshot: Some(snapshot),
+        snapshot_note: Some(note.to_owned()),
+        profile_transition: None,
+        changed_keys: Vec::new(),
+    };
+    history.entries.push(make_entry(backup, "Backup before restore"));
+    let backup_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
+    history.entries.push(make_entry(snapshot, "Restored configuration"));
+    let restored_bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
+    if restored_bytes.len() > MAX_BYTES {
+        return Err("History storage limit reached; cannot create mandatory backup".into());
+    }
+    write_history_bytes(&dir, &backup_bytes)?;
+    let previous = std::mem::replace(&mut **state.mod_data, restored);
+    if let Err(error) = state.mod_data.save() {
+        **state.mod_data = previous;
+        return Err(format!("Could not save restored configuration: {error}"));
+    }
+    if let Err(error) = write_history_bytes(&dir, &restored_bytes) {
+        let restored = std::mem::replace(&mut **state.mod_data, previous);
+        if let Err(rollback) = state.mod_data.save() {
+            **state.mod_data = restored;
+            return Err(format!("Configuration restored, but recording it failed: {error}; rollback failed: {rollback}"));
+        }
+        return Err(format!("Could not record restoration; configuration rolled back: {error}"));
+    }
+    Ok(())
 }
 
 /// The size check and the write use the same serialized bytes.

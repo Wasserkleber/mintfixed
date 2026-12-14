@@ -56,7 +56,7 @@ impl HistoryWindow {
                         .iter()
                         .filter(|change| self.matching(change, query))
                         .count();
-                    if matches == 0 {
+                    if matches == 0 && !self.entry_matches(entry, query) {
                         continue;
                     }
                     let visual_index = count;
@@ -184,6 +184,9 @@ fn snapshot_category(kind: &str) -> &'static str {
 // Use recorded names, not the current configuration: old profiles may be renamed
 // or deleted. Plain "to" avoids the missing arrow glyph in some Mintfixed fonts.
 fn entry_snapshot_title(entry: &Entry) -> (String, Option<&str>) {
+    if let Some(note) = &entry.snapshot_note {
+        return (note.clone(), None);
+    }
     let (title, kind) = snapshot_title(&entry.changes);
     if kind == Some("Profile switched")
         && let Some((before, after)) = &entry.profile_transition

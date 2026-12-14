@@ -46,6 +46,14 @@ impl HistoryWindow {
             });
             return;
         };
+        if entry.has_snapshot()
+            && ui.add_enabled(
+                !busy && self.pending.is_none() && self.pending_snapshot.is_none() && self.loading.is_none(),
+                crate::gui::mint_text_button("Restore configuration"),
+            ).on_hover_text("Restore this profile's saved configuration, not historical mod file contents").clicked()
+        {
+            self.pending_snapshot = Some((index, entry.clone()));
+        }
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())
             .max(0.0);
@@ -120,7 +128,7 @@ impl HistoryWindow {
                                                 }
                                                 Change::Reversible(action) => {
                                                     if ui.add_enabled(
-                                                        !busy && self.pending.is_none() && self.loading.is_none(),
+                                                        !busy && self.pending.is_none() && self.pending_snapshot.is_none() && self.loading.is_none(),
                                                         crate::gui::mint_text_button("Revert"),
                                                     ).on_hover_text("Reverse this configuration change only").clicked() {
                                                         requested = Some(((index, change_index, entry.unix_seconds), (**action).clone()));

@@ -25,7 +25,7 @@ mod reversal;
 pub(crate) use model::{Change, Entry, profile_key};
 pub(super) use model::{ConfiguredMod, Context, SelectedMod};
 pub(super) use persistence::record_with_context;
-pub(crate) use persistence::{load, revert_change};
+pub(crate) use persistence::{load, restore_snapshot, revert_change};
 pub(crate) use recency::{RecentChanges, recent_changes};
 pub(crate) use reversal::RevertAction;
 

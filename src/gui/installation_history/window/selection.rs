@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) fn same_record(a: &Entry, b: &Entry) -> bool {
-    a.profile_id == b.profile_id
+    a.same_snapshot(b)
+        && a.profile_id == b.profile_id
         && a.global == b.global
         && a.unix_seconds == b.unix_seconds
         && a.mintfixed_version == b.mintfixed_version

@@ -233,6 +233,8 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
             changes: vec![Change::Reversible(Box::new(action.clone()))],
             profile_id: None,
             global: false,
+            snapshot: None,
+            snapshot_note: None,
             profile_transition: None,
             changed_keys: Vec::new(),
         });
@@ -439,6 +441,8 @@ fn group_details_exclude_members_that_were_already_disabled() {
         changes,
         profile_id: None,
         global: false,
+        snapshot: None,
+        snapshot_note: None,
         profile_transition: None,
         changed_keys: changed_selection_keys(&before, &[]),
     }]);
@@ -662,8 +666,9 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             )
             .unwrap();
             let entries = load(directory.path()).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].changes, changes);
+            assert_eq!(entries.len(), 2);
+            assert!(entries[0].has_snapshot());
+            assert_eq!(entries[1].changes, changes);
             let [Change::Reversible(action)] = changes.as_slice() else {
                 panic!("expected one group action with {duplicate_spec}: {changes:?}");
             };
@@ -731,6 +736,8 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
         changes,
         profile_id: None,
         global: false,
+        snapshot: None,
+        snapshot_note: None,
         profile_transition: None,
         changed_keys: vec![],
     };
@@ -814,6 +821,8 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             changes,
             profile_id: None,
             global: false,
+            snapshot: None,
+            snapshot_note: None,
             profile_transition: None,
             changed_keys: vec![],
         };
@@ -866,6 +875,8 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             changes: vec![],
             profile_id: None,
             global: false,
+            snapshot: None,
+            snapshot_note: None,
             profile_transition: None,
             changed_keys: keys,
         },
@@ -875,6 +886,8 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             changes: vec![],
             profile_id: None,
             global: false,
+            snapshot: None,
+            snapshot_note: None,
             profile_transition: None,
             changed_keys: vec![c.config_key],
         },

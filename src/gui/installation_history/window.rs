@@ -18,6 +18,7 @@ pub(in crate::gui) struct HistoryWindow {
     error: Option<String>,
     feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
+    pending_snapshot: Option<(usize, Entry)>,
     search: String,
     reversible_only: bool,
     category: Category,
@@ -101,6 +102,7 @@ impl HistoryWindow {
     pub(in crate::gui) fn close_page(&mut self) {
         self.open = false;
         self.pending = None;
+        self.pending_snapshot = None;
     }
 
     fn entry_visible(&self, entry: &Entry) -> bool {
@@ -113,6 +115,17 @@ impl HistoryWindow {
             HistoryScope::Global => entry.global,
             HistoryScope::Legacy => !entry.global && entry.profile_id.is_none(),
         }
+    }
+
+    fn entry_matches(&self, entry: &Entry, query: &str) -> bool {
+        self.entry_visible(entry)
+            && (entry.changes.iter().any(|change| self.matching(change, query))
+                || (entry.changes.is_empty()
+                    && entry.has_snapshot()
+                    && self.category == Category::All
+                    && !self.reversible_only
+                    && (query.is_empty()
+                        || entry.snapshot_note.as_ref().is_some_and(|note| note.to_lowercase().contains(query)))))
     }
 
     fn select(&mut self, selected: Option<usize>) {
@@ -135,12 +148,14 @@ impl HistoryWindow {
         if self.active_profile_id != profile_id {
             self.active_profile_id = profile_id;
             self.pending = None;
+            self.pending_snapshot = None;
             self.select(None);
         }
         let scope = self.scope;
         self.controls(ui);
         if self.scope != scope {
             self.pending = None;
+            self.pending_snapshot = None;
             self.select(None);
         }
         ui.add_space(crate::gui::App::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
@@ -168,19 +183,11 @@ impl HistoryWindow {
             .selected
             .and_then(|index| self.entries.get(index))
             .is_some_and(|entry| {
-                self.entry_visible(entry)
-                    && entry
-                        .changes
-                        .iter()
-                        .any(|change| self.matching(change, &query))
+                self.entry_matches(entry, &query)
             });
         if !selected_visible {
             let selected = self.entries.iter().rposition(|entry| {
-                self.entry_visible(entry)
-                    && entry
-                        .changes
-                        .iter()
-                        .any(|change| self.matching(change, &query))
+                self.entry_matches(entry, &query)
             });
             self.select(selected);
         }
@@ -217,6 +224,7 @@ impl HistoryWindow {
             ctx.request_repaint();
         }
         self.confirm_pending(&ctx, state, busy);
+        self.confirm_snapshot(&ctx, state, busy);
     }
 }
 

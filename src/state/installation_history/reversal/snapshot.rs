@@ -135,6 +135,71 @@ impl Snapshot {
         }
     }
 
+    /// Persist only the profile configuration and fingerprints of attached
+    /// shared groups. A profile restore must never edit other profiles' groups.
+    pub(in crate::state::installation_history) fn configuration_backup(&self) -> Option<Self> {
+        if self.rows.iter().any(|row| row.value.is_none()) {
+            return None;
+        }
+        let mut backup = self.clone();
+        backup.lua.clear();
+        backup.members.clear();
+        if let Some(catalog) = &mut backup.group_catalog {
+            catalog.retain(|group| {
+                backup.rows.iter().any(|row| row.group_id.as_ref() == Some(&group.id))
+            });
+            for group in catalog {
+                group.members.clear();
+            }
+        }
+        Some(backup)
+    }
+
+    pub(in crate::state::installation_history) fn restore_configuration(
+        &self,
+        data: &mut ModData_v0_1_0,
+    ) -> Result<(), String> {
+        let active = data.try_get_active_profile().ok_or("Active profile is missing")?;
+        if active.id != self.profile {
+            return Err("Switch to the original profile first".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut values = Vec::new();
+        for row in &self.rows {
+            if !seen.insert(&row.id) {
+                return Err("Snapshot contains duplicate row identities".into());
+            }
+            let mut value = row.value.clone().ok_or("Snapshot contains a redacted source")?;
+            if row_id(&value) != Some(row.id.as_str()) {
+                return Err("Snapshot row identity is invalid".into());
+            }
+            if let Some(id) = &row.group_id {
+                let mut groups = data.groups.iter().filter(|(_, group)| &group.id == id);
+                let (name, group) = groups.next().ok_or("Original shared group no longer exists")?;
+                let expected = self.group_catalog.as_ref()
+                    .and_then(|catalog| catalog.iter().find(|group| &group.id == id))
+                    .ok_or("Snapshot lacks the original shared group fingerprint")?;
+                if groups.next().is_some() || group_mods_digest(group)? != expected.mods_digest {
+                    return Err(format!("Shared group {name} has changed; restore it manually first"));
+                }
+                if value.get("group_name").and_then(Value::as_str).is_none() {
+                    return Err("Invalid group attachment in snapshot".into());
+                }
+                value["group_name"] = Value::from(name.clone());
+            } else {
+                let spec = row_spec(&value).ok_or("Invalid mod source in snapshot")?;
+                if !safe_spec(spec) {
+                    return Err("Snapshot contains an unsafe source".into());
+                }
+                if !spec.contains("://") && !Path::new(spec).is_file() {
+                    return Err(format!("Local source is missing: {}", mod_label(spec)));
+                }
+            }
+            values.push(value);
+        }
+        set_rows(data, &Scope::Profile(self.profile.clone()), values)
+    }
+
     pub(in crate::state::installation_history) fn capture(state: &State) -> Option<Self> {
         let data = &state.mod_data;
         let profile = data.profiles.get(&data.active_profile)?;

@@ -199,12 +199,26 @@ pub(crate) struct Entry {
     pub(crate) profile_id: Option<String>,
     #[serde(default)]
     pub(crate) global: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot: Option<reversal::Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) snapshot_note: Option<String>,
     // Names from the two verified installations, if both were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) profile_transition: Option<(String, String)>,
     // Hashed source identities for recency sorting, including read-only changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) changed_keys: Vec<String>,
+}
+
+impl Entry {
+    pub(crate) fn has_snapshot(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
+    pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
+        self.snapshot == other.snapshot && self.snapshot_note == other.snapshot_note
+    }
 }
 
 #[derive(Serialize, Deserialize)]
