@@ -147,9 +147,7 @@ impl HistoryWindow {
                 }
             });
         if let Some(index) = selected {
-            self.pending = None;
-            self.pending_snapshot = None;
-            self.select(selection::toggle_selection(self.selected, index));
+            self.click_snapshot(index);
         }
     }
 }

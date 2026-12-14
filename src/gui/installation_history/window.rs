@@ -32,6 +32,7 @@ pub(in crate::gui) struct HistoryWindow {
     scope: HistoryScope,
     active_profile_id: Option<String>,
     selected: Option<usize>,
+    selection_cleared_by_user: bool,
     selection_generation: u64,
     refresh_requested: bool,
 }
@@ -222,6 +223,31 @@ impl HistoryWindow {
         }
     }
 
+    fn click_snapshot(&mut self, index: usize) {
+        self.pending = None;
+        self.pending_snapshot = None;
+        let selected = selection::toggle_selection(self.selected, index);
+        self.selection_cleared_by_user = selected.is_none();
+        self.select(selected);
+    }
+
+    fn synchronize_selection(&mut self, query: &str) {
+        if self.selection_cleared_by_user {
+            return;
+        }
+        let selected_visible = self
+            .selected
+            .and_then(|index| self.entries.get(index))
+            .is_some_and(|entry| self.entry_matches(entry, query));
+        if !selected_visible {
+            let selected = self
+                .entries
+                .iter()
+                .rposition(|entry| self.entry_matches(entry, query));
+            self.select(selected);
+        }
+    }
+
     pub(in crate::gui) fn show_page(&mut self, ui: &mut egui::Ui, state: &mut State, busy: bool) {
         if !self.open {
             self.open(&state.dirs.data_dir);
@@ -234,6 +260,7 @@ impl HistoryWindow {
             .map(|profile| installation_history::profile_key(&profile.id));
         if self.active_profile_id != profile_id {
             self.active_profile_id = profile_id;
+            self.selection_cleared_by_user = false;
             self.pending = None;
             self.pending_snapshot = None;
             self.select(None);
@@ -241,6 +268,7 @@ impl HistoryWindow {
         let scope = self.scope;
         self.controls(ui);
         if self.scope != scope {
+            self.selection_cleared_by_user = false;
             self.pending = None;
             self.pending_snapshot = None;
             self.select(None);
@@ -291,17 +319,7 @@ impl HistoryWindow {
         }
         let busy = busy || self.error.is_some();
         let query = self.search.trim().to_lowercase();
-        let selected_visible = self
-            .selected
-            .and_then(|index| self.entries.get(index))
-            .is_some_and(|entry| self.entry_matches(entry, &query));
-        if !selected_visible {
-            let selected = self
-                .entries
-                .iter()
-                .rposition(|entry| self.entry_matches(entry, &query));
-            self.select(selected);
-        }
+        self.synchronize_selection(&query);
         let height = ui.available_height().max(0.0);
         // Match Crash Reporter's wide master/detail layout and narrow stacked fallback.
         if ui.available_width() >= 700.0 {
@@ -348,6 +366,48 @@ mod selection;
 #[cfg(test)]
 mod scope_tests {
     use super::*;
+
+    #[test]
+    fn deselection_survives_subsequent_frames_and_refresh() {
+        let entries = [1, 2]
+            .into_iter()
+            .map(|timestamp| {
+                serde_json::from_value(serde_json::json!({
+                    "unix_seconds": timestamp,
+                    "mintfixed_version": "test",
+                    "changes": [{"Added": "a.pak"}],
+                    "global": true
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut window = HistoryWindow {
+            scope: HistoryScope::Global,
+            entries,
+            ..Default::default()
+        };
+        window.synchronize_selection("");
+        assert_eq!(window.selected, Some(1));
+        window.click_snapshot(0);
+        window.synchronize_selection("");
+        assert_eq!(window.selected, Some(0));
+        window.click_snapshot(0);
+        let generation = window.selection_generation;
+        for _ in 0..3 {
+            window.synchronize_selection("");
+            assert_eq!(window.selected, None);
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok(window.entries.clone())).unwrap();
+        window.loading = Some(receiver);
+        window.poll_refresh(&egui::Context::default());
+        window.synchronize_selection("");
+        assert_eq!(window.selected, None);
+        assert_eq!(window.selection_generation, generation);
+        window.click_snapshot(1);
+        window.synchronize_selection("");
+        assert_eq!(window.selected, Some(1));
+    }
 
     #[test]
     fn dll_history_is_not_mixed_into_bitfix_or_profile_history() {
