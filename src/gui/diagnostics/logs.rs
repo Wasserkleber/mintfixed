@@ -97,6 +97,18 @@ fn file_group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     }
 }
 
+fn file_notice(label: &str) -> Option<&'static str> {
+    match label {
+        "mintfixed-config.json" | "config.json (shared)" => {
+            Some("May contain API credentials. Review and redact before sharing.")
+        }
+        "mint_installed.txt (DLLs)" => {
+            Some("Contains local source paths. Review before sharing.")
+        }
+        _ => None,
+    }
+}
+
 // Fixed-height rows avoid nested right-to-left layouts consuming scroll height.
 // A known but absent file can still have its path copied, just as before.
 fn file_row(
@@ -239,11 +251,16 @@ fn file_row(
             );
     }
     let name_response = if let Some(path) = path {
-        name_response.on_hover_text(if available {
+        let mut tooltip = if available {
             path.display().to_string()
         } else {
             format!("Not available: {}", path.display())
-        })
+        };
+        if let Some(notice) = file_notice(label) {
+            tooltip.push('\n');
+            tooltip.push_str(notice);
+        }
+        name_response.on_hover_text(tooltip)
     } else {
         name_response.on_hover_text(unavailable)
     };
@@ -290,6 +307,7 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                     "mint.log",
                     "installation_state.json",
                     crate::integrate::conflict_report::FILE_NAME,
+                    "mod_errors.json",
                 ];
                 for (index, name) in files.into_iter().enumerate() {
                     file_row(ui, index, name, Some(&data_dir.join(name)), "");
@@ -319,11 +337,9 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                         ("FSD.log", logs.join("FSD.log")),
                         ("mint_hook.log", bin.join("mint_hook.log")),
                         ("bitfix.txt", bin.join("bitfix.txt")),
-                        // Not mint_installed.txt: it holds the user's source paths.
                         (
-                            "mint_load_status.txt",
-                            crate::native_mods::storage_dir(data_dir, installation)
-                                .join(mint_lib::native_manifest::STATUS),
+                            "mint_installed.txt (Bitfix)",
+                            bin.join("bitfix").join("mint_installed.txt"),
                         ),
                     ]
                     .into_iter()
@@ -333,6 +349,34 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                     }
                 } else {
                     ui.weak("Configure the DRG path to show game files.");
+                }
+            });
+            file_group(ui, "DLL Mods", |ui| {
+                if let Some(installation) = &installation {
+                    let bin = installation.binaries_directory();
+                    let storage = crate::native_mods::storage_dir(data_dir, installation);
+                    for (index, (name, path)) in [
+                        (
+                            mint_lib::native_manifest::BOOTSTRAP,
+                            bin.join(mint_lib::native_manifest::BOOTSTRAP),
+                        ),
+                        (
+                            "mint_installed.txt (DLLs)",
+                            storage.join(mint_lib::native_manifest::MANIFEST),
+                        ),
+                        ("mint_owned.txt", storage.join("mint_owned.txt")),
+                        (
+                            mint_lib::native_manifest::STATUS,
+                            storage.join(mint_lib::native_manifest::STATUS),
+                        ),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        file_row(ui, index, name, Some(&path), "");
+                    }
+                } else {
+                    ui.weak("Configure the DRG path to show DLL files.");
                 }
             });
             file_group(ui, "Crash Reporter", |ui| {
@@ -380,10 +424,20 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                 }
             });
             file_group(ui, "Configuration & cache", |ui| {
-                for (index, (name, path)) in [
+                let files = [
+                    (
+                        "mintfixed-config.json",
+                        crate::state::compatibility::native_config_path(config_dir),
+                    ),
+                    ("config.json (shared)", config_dir.join("config.json")),
                     (
                         "mintfixed-mod_data.json",
                         crate::state::compatibility::native_mod_data_path(config_dir),
+                    ),
+                    ("mod_data.json (shared)", config_dir.join("mod_data.json")),
+                    (
+                        "mintfixed-compatibility.json",
+                        config_dir.join("mintfixed-compatibility.json"),
                     ),
                     (
                         "mintfixed-cache.json",
@@ -394,11 +448,24 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                         "deprecated_mods.json",
                         cache_dir.join("deprecated_mods.json"),
                     ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                    (
+                        "excluded_mod_imports.json",
+                        cache_dir.join("excluded_mod_imports.json"),
+                    ),
+                ];
+                let count = files.len();
+                for (index, (name, path)) in files.into_iter().enumerate() {
                     file_row(ui, index, name, Some(&path), "");
+                }
+                let journal = config_dir.join("local_mod_consolidation.json");
+                if journal.is_file() {
+                    file_row(
+                        ui,
+                        count,
+                        "local_mod_consolidation.json",
+                        Some(&journal),
+                        "",
+                    );
                 }
             });
         });
@@ -415,6 +482,7 @@ mod file_list_tests {
             "Installation & diagnostics",
             "History",
             "Game & integration",
+            "DLL Mods",
             "Crash Reporter",
             "Configuration & cache",
         ];
@@ -427,6 +495,19 @@ mod file_list_tests {
         for title in titles {
             assert!(!group_is_open(&fresh, title));
         }
+    }
+
+    #[test]
+    fn sensitive_diagnostic_files_warn_before_sharing() {
+        for name in ["mintfixed-config.json", "config.json (shared)"] {
+            assert!(file_notice(name).unwrap().contains("API credentials"));
+        }
+        assert!(
+            file_notice("mint_installed.txt (DLLs)")
+                .unwrap()
+                .contains("local source paths")
+        );
+        assert_eq!(file_notice("mint.log"), None);
     }
 
     #[test]
