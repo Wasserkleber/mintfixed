@@ -7,6 +7,8 @@ use crate::providers::{ModSpecification, ModStore, modio};
 pub(crate) struct CacheVersionCapture {
     profile: String,
     row: Option<String>,
+    group: Option<(String, String, String)>,
+    member: String,
     spec: ModSpecification,
     before: (u32, u32),
     old_hash: Option<String>,
@@ -29,7 +31,7 @@ impl CacheVersionCapture {
         }
         let mut captures = Vec::new();
         for profile in state.mod_data.profiles.values() {
-            let mut add = |mc: &crate::state::ModConfig, individual: bool| {
+            let mut add = |mc: &crate::state::ModConfig, group: Option<(String, String, String)>| {
                 if !safe_spec(&mc.spec.url)
                     || !modio::is_valid_modio_url(&mc.spec.url)
                     || modio::pinned_file(&mc.spec.url).is_some()
@@ -43,7 +45,9 @@ impl CacheVersionCapture {
                 let pin = ModSpecification::new(pinned_url(&mc.spec, before));
                 captures.push(Self {
                     profile: profile.id.clone(),
-                    row: individual.then(|| mc.id.clone()),
+                    row: group.is_none().then(|| mc.id.clone()),
+                    group,
+                    member: mc.id.clone(),
                     spec: mc.spec.clone(),
                     before,
                     old_hash: state.store.cached_modio_blob_hash(&pin),
@@ -51,11 +55,11 @@ impl CacheVersionCapture {
             };
             for row in &profile.mods {
                 match row {
-                    ModOrGroup::Individual(mc) => add(mc, true),
-                    ModOrGroup::Group { group_name, .. } => {
+                    ModOrGroup::Individual(mc) => add(mc, None),
+                    ModOrGroup::Group { id, group_name, .. } => {
                         if let Some(group) = state.mod_data.groups.get(group_name) {
                             for mc in &group.mods {
-                                add(mc, false);
+                                add(mc, Some((id.clone(), group.id.clone(), group_name.clone())));
                             }
                         }
                     }
@@ -87,8 +91,8 @@ impl CacheVersionCapture {
             let old = pinned_url(&capture.spec, capture.before);
             let new = pinned_url(&capture.spec, after);
             let key = config_key(&capture.spec.url);
-            let change = match (capture.row, capture.old_hash) {
-                (Some(row), Some(old_hash)) => {
+            let change = match (capture.row, capture.group, capture.old_hash) {
+                (Some(row), None, Some(old_hash)) => {
                     let before_spec = ModSpecification::new(old.clone());
                     let edit = Edit::Field {
                         target: Target {
@@ -104,6 +108,26 @@ impl CacheVersionCapture {
                     };
                     let mut action =
                         candidate(Kind::Updated, format!("Updated: {old} to {new}"), edit).action;
+                    action.cache_guard = Some(CacheGuard {
+                        current: after,
+                        old_hash,
+                    });
+                    Change::Reversible(Box::new(action))
+                }
+                (None, Some((attachment, group, name)), Some(old_hash)) => {
+                    let edit = Edit::GroupVersion {
+                        profile: capture.profile.clone(),
+                        attachment,
+                        group,
+                        member: capture.member,
+                        before: old.clone(),
+                        after: capture.spec.url.clone(),
+                    };
+                    let mut action = candidate(
+                        Kind::Updated,
+                        format!("Updated: {old} to {new} (group {name})"),
+                        edit,
+                    ).action;
                     action.cache_guard = Some(CacheGuard {
                         current: after,
                         old_hash,
@@ -132,6 +156,8 @@ mod tests {
         CacheVersionCapture {
             profile: profile.into(),
             row: row.map(str::to_owned),
+            group: row.is_none().then(|| ("attachment".into(), "group".into(), "Group".into())),
+            member: "member".into(),
             spec: ModSpecification::new("https://mod.io/g/drg/m/example#12".into()),
             before: (12, 1),
             old_hash: cached.then(|| "a".repeat(64)),
@@ -139,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn cache_updates_are_scoped_and_only_cached_individual_files_are_revertible() {
+    fn cache_updates_are_scoped_and_only_cached_files_are_revertible() {
         let changes = CacheVersionCapture::changes_with(
             vec![
                 capture("one", Some("row"), true),
@@ -157,16 +183,20 @@ mod tests {
             Some("https://mod.io/g/drg/m/example#12/1")
         );
         assert_eq!(action.cache_guard.as_ref().unwrap().current, (12, 2));
-        for profile in ["two", "three"] {
-            assert!(matches!(
-                changes[&profile_key(profile)][0].0,
-                Change::Updated { .. }
-            ));
-        }
+        let Change::Reversible(group_action) = &changes[&profile_key("two")][0].0 else {
+            panic!("expected group cache revert");
+        };
+        assert!(group_action.copies_group());
+        assert!(matches!(
+            changes[&profile_key("three")][0].0,
+            Change::Updated { .. }
+        ));
         for result in [Some((12, 1)), Some((99, 2)), None] {
             assert!(
-                CacheVersionCapture::changes_with(vec![capture("one", Some("row"), true)], |_| result)
-                    .is_empty()
+                CacheVersionCapture::changes_with(vec![capture("one", Some("row"), true)], |_| {
+                    result
+                })
+                .is_empty()
             );
         }
     }

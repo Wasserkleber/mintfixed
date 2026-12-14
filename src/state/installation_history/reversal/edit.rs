@@ -48,6 +48,14 @@ pub(super) enum Edit {
         before: Box<Member>,
         after: Box<Member>,
     },
+    GroupVersion {
+        profile: String,
+        attachment: String,
+        group: String,
+        member: String,
+        before: String,
+        after: String,
+    },
     Profile {
         before: String,
         after: String,
@@ -242,6 +250,53 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             member_overrides.set(member, before.enabled);
             return Ok(());
         }
+        Edit::GroupVersion {
+            profile,
+            attachment,
+            group,
+            member,
+            before,
+            after,
+        } => {
+            let name = profile_name(data, profile)?;
+            if data.active_profile != name {
+                return Err("Switch to the original profile first".into());
+            }
+            let rows = &data.profiles[&name].mods;
+            let mut matching = rows.iter().enumerate().filter(|(_, row)| {
+                matches!(row, ModOrGroup::Group { id, .. } if id == attachment)
+            });
+            let (index, row) = matching.next().ok_or("Original group attachment is missing")?;
+            if matching.next().is_some() {
+                return Err("Duplicate group attachment identity".into());
+            }
+            let ModOrGroup::Group { group_name, .. } = row else {
+                return Err("Group attachment changed".into());
+            };
+            let mut copy = data.groups.get(group_name)
+                .ok_or("Original group is missing")?.clone();
+            if &copy.id != group {
+                return Err("Original group was replaced".into());
+            }
+            let mut members = copy.mods.iter_mut().filter(|mc| &mc.id == member);
+            let mc = members.next().ok_or("Original member is missing")?;
+            if members.next().is_some() || &mc.spec.url != after
+                || !modio_pin(before) || modio_identity(before) != modio_identity(after)
+            {
+                return Err("Group member changed again".into());
+            }
+            mc.spec = crate::providers::ModSpecification::new(before.clone());
+            let (new_name, copy) = independent_group(group_name, copy, |name| {
+                data.groups.contains_key(name)
+            });
+            data.groups.insert(new_name.clone(), copy);
+            if let ModOrGroup::Group { group_name, .. } =
+                &mut data.profiles.get_mut(&name).unwrap().mods[index]
+            {
+                *group_name = new_name;
+            }
+            return Ok(());
+        }
         Edit::Field { target, .. }
         | Edit::Restore { target, .. }
         | Edit::Delete { target, .. }
@@ -387,6 +442,7 @@ impl RevertAction {
             | Edit::Delete { target, .. }
             | Edit::Move { target, .. } => Some(&target.id),
             Edit::Member { after, .. } => Some(&after.id),
+            Edit::GroupVersion { member, .. } => Some(member),
             Edit::Profile { .. } => None,
         }
     }
@@ -397,8 +453,13 @@ impl RevertAction {
                 before.get("url")?.as_str().filter(|url| modio_pin(url))
             }
             Edit::Restore { value, .. } => row_spec(value).filter(|url| modio_pin(url)),
+            Edit::GroupVersion { before, .. } => Some(before.as_str()).filter(|url| modio_pin(url)),
             _ => None,
         }
+    }
+
+    pub(crate) fn copies_group(&self) -> bool {
+        matches!(&self.edit, Edit::GroupVersion { .. })
     }
 
     pub(crate) fn apply(&self, state: &mut State) -> Result<(), String> {
@@ -428,13 +489,12 @@ impl RevertAction {
             }
         }
         if let Some(guard) = &self.cache_guard {
-            let Edit::Field { after, .. } = &self.edit else {
-                return Err("Invalid cache version action".into());
-            };
-            let current = after
-                .get("url")
-                .and_then(Value::as_str)
-                .ok_or("Missing current mod source")?;
+            let current = match &self.edit {
+                Edit::Field { after, .. } => after.get("url").and_then(Value::as_str),
+                Edit::GroupVersion { after, .. } => Some(after.as_str()),
+                _ => None,
+            }
+            .ok_or("Missing current mod source")?;
             let current = crate::providers::ModSpecification::new(current.to_owned());
             if state.store.cached_modio_file(&current) != Some(guard.current) {
                 return Err("Cached version changed again; select a newer history entry".into());

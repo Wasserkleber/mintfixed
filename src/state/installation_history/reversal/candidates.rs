@@ -257,7 +257,7 @@ fn action_source(edit: &Edit, snapshot: &Snapshot) -> Option<(bool, String)> {
             (target, config_key(row_spec(row.value.as_ref()?)?))
         }
         Edit::Member { after, .. } => return Some((false, after.spec_key.clone())),
-        Edit::Profile { .. } => return None,
+        Edit::Profile { .. } | Edit::GroupVersion { .. } => return None,
     };
     if target.group_id.is_some() {
         return None;

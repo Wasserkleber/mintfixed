@@ -19,6 +19,8 @@ pub(super) struct SharedGroup {
     pub(super) name: String,
     pub(super) mods_digest: [u8; 32],
     pub(super) members: Vec<SharedMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) definition: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,8 +139,8 @@ impl Snapshot {
         }
     }
 
-    /// Persist only the profile configuration and fingerprints of attached
-    /// shared groups. A profile restore must never edit other profiles' groups.
+    /// Keep attached group definitions as well as their fingerprints.
+    /// A profile restore must never edit other profiles' groups.
     pub(in crate::state::installation_history) fn configuration_backup(&self) -> Option<Self> {
         if self.rows.iter().any(|row| row.value.is_none()) {
             return None;
@@ -173,6 +175,8 @@ impl Snapshot {
         }
         let mut seen = std::collections::HashSet::new();
         let mut values = Vec::new();
+        let mut copies = std::collections::BTreeMap::new();
+        let mut restored_names = std::collections::BTreeMap::<String, String>::new();
         for row in &self.rows {
             if !seen.insert(&row.id) {
                 return Err("Snapshot contains duplicate row identities".into());
@@ -185,24 +189,51 @@ impl Snapshot {
                 return Err("Snapshot row identity is invalid".into());
             }
             if let Some(id) = &row.group_id {
-                let mut groups = data.groups.iter().filter(|(_, group)| &group.id == id);
-                let (name, group) = groups
-                    .next()
-                    .ok_or("Original shared group no longer exists")?;
                 let expected = self
                     .group_catalog
                     .as_ref()
                     .and_then(|catalog| catalog.iter().find(|group| &group.id == id))
                     .ok_or("Snapshot lacks the original shared group fingerprint")?;
-                if groups.next().is_some() || group_mods_digest(group)? != expected.mods_digest {
-                    return Err(format!(
-                        "Shared group {name} has changed; restore it manually first"
-                    ));
+                let mut groups = data.groups.iter().filter(|(_, group)| &group.id == id);
+                let current = groups.next();
+                if groups.next().is_some() {
+                    return Err("Duplicate shared group identity".into());
                 }
+                let name = if let Some((name, group)) = current
+                    && group_mods_digest(group)? == expected.mods_digest
+                {
+                    name.clone()
+                } else if let Some(name) = restored_names.get(id) {
+                    name.clone()
+                } else {
+                    let definition = expected
+                        .definition
+                        .clone()
+                        .ok_or("Original shared group changed and no definition was recorded")?;
+                    let group: crate::state::ModGroup =
+                        serde_json::from_value(definition).map_err(|error| error.to_string())?;
+                    if group.id != *id || group_mods_digest(&group)? != expected.mods_digest {
+                        return Err("Historical group definition does not match its fingerprint".into());
+                    }
+                    for mc in &group.mods {
+                        if !safe_spec(&mc.spec.url) {
+                            return Err("Historical group contains an unsafe source".into());
+                        }
+                        if !mc.spec.url.contains("://") && !Path::new(&mc.spec.url).is_file() {
+                            return Err(format!("Local source is missing: {}", mod_label(&mc.spec.url)));
+                        }
+                    }
+                    let (name, group) = independent_group(&expected.name, group, |name| {
+                        data.groups.contains_key(name) || copies.contains_key(name)
+                    });
+                    restored_names.insert(id.clone(), name.clone());
+                    copies.insert(name.clone(), group);
+                    name
+                };
                 if value.get("group_name").and_then(Value::as_str).is_none() {
                     return Err("Invalid group attachment in snapshot".into());
                 }
-                value["group_name"] = Value::from(name.clone());
+                value["group_name"] = Value::from(name);
             } else {
                 let spec = row_spec(&value).ok_or("Invalid mod source in snapshot")?;
                 if !safe_spec(spec) {
@@ -214,7 +245,11 @@ impl Snapshot {
             }
             values.push(value);
         }
-        set_rows(data, &Scope::Profile(self.profile.clone()), values)
+        let mut restored = data.clone();
+        restored.groups.extend(copies);
+        set_rows(&mut restored, &Scope::Profile(self.profile.clone()), values)?;
+        *data = restored;
+        Ok(())
     }
 
     pub(in crate::state::installation_history) fn with_files(
@@ -249,6 +284,9 @@ impl Snapshot {
                     .iter()
                     .filter_map(|row| row.value.as_ref().and_then(row_spec)),
             )
+            .chain(self.group_catalog.iter().flatten().filter_map(|group| {
+                group.definition.as_ref()?.get("mods")?.as_array()
+            }).flatten().filter_map(row_spec))
     }
 
     pub(in crate::state::installation_history) fn restore_recorded_files(
@@ -299,22 +337,14 @@ impl Snapshot {
                     let mut changed = false;
                     for mc in &mut group.mods {
                         if member_overrides.enabled(mc) {
-                            changed |= restore_file(mc, files, &verify, &mut matched, &mut verified)?;
+                            changed |=
+                                restore_file(mc, files, &verify, &mut matched, &mut verified)?;
                         }
                     }
                     if changed {
-                        // Do not change versions in a group referenced by other profiles.
-                        let base = format!("{group_name} (restored)");
-                        let mut name = base.clone();
-                        let mut suffix = 2;
-                        while data.groups.contains_key(&name) || new_groups.contains_key(&name) {
-                            name = format!("{base} {suffix}");
-                            suffix += 1;
-                        }
-                        group.id = crate::state::new_id();
-                        for mc in &mut group.mods {
-                            mc.id = crate::state::new_id();
-                        }
+                        let (name, group) = independent_group(group_name, group, |name| {
+                            data.groups.contains_key(name) || new_groups.contains_key(name)
+                        });
                         new_groups.insert(name.clone(), group);
                         *group_name = name;
                     }
@@ -400,6 +430,8 @@ impl Snapshot {
                             id: group.id.clone(),
                             name: name.clone(),
                             mods_digest: group_mods_digest(group).ok()?,
+                            definition: group.mods.iter().all(|mc| safe_spec(&mc.spec.url))
+                                .then(|| serde_json::to_value(group).ok()).flatten(),
                             members: group
                                 .mods
                                 .iter()
@@ -416,6 +448,25 @@ impl Snapshot {
             ),
         })
     }
+}
+
+pub(super) fn independent_group(
+    original: &str,
+    mut group: crate::state::ModGroup,
+    exists: impl Fn(&str) -> bool,
+) -> (String, crate::state::ModGroup) {
+    let base = format!("{original} (restored)");
+    let mut name = base.clone();
+    let mut suffix = 2;
+    while exists(&name) {
+        name = format!("{base} {suffix}");
+        suffix += 1;
+    }
+    group.id = crate::state::new_id();
+    for mc in &mut group.mods {
+        mc.id = crate::state::new_id();
+    }
+    (name, group)
 }
 
 fn restore_file(
@@ -458,9 +509,7 @@ fn restore_file(
             .as_ref()
             .ok_or("Historical file hash was not recorded")?;
         let pin = ModSpecification::new(file.label.clone());
-        if verified.insert((file.label.clone(), hash.clone()))
-            && !verify(&pin, hash)
-        {
+        if verified.insert((file.label.clone(), hash.clone())) && !verify(&pin, hash) {
             return Err(format!(
                 "Historical file is missing or corrupted: {}",
                 file.label

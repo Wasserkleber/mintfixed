@@ -10,7 +10,7 @@ impl HistoryWindow {
                 ui.set_max_width(420.0);
                 ui.heading("Restore this configuration?");
                 ui.colored_label(ui.visuals().warn_fg_color, "This replaces the active profile's current mod list, settings, and ordering.");
-                ui.label("A backup of the current configuration is mandatory. Shared groups must still match the recorded versions.");
+                ui.label("A backup of the current configuration is mandatory. Changed or deleted groups are restored as independent copies if their historical definitions are available.");
                 ui.label("Global Bitfix, DLLs and Crash Reporter are unchanged.");
                 ui.label("Restore configuration keeps floating versions. Restore recorded files pins the exact cached mod.io files, verifies local files, and creates independent copies of shared groups if necessary. Missing or corrupted files block recorded-file restoration.");
                 ui.colored_label(ui.visuals().warn_fg_color, "Older mod versions may be incompatible with the current game. Historical downloads cannot always be recovered.");
@@ -48,6 +48,9 @@ impl HistoryWindow {
                 ui.set_max_width(380.0);
                 ui.heading("Revert this change?");
                 ui.label(action.summary.replace(" → ", " to "));
+                if action.copies_group() {
+                    ui.colored_label(ui.visuals().warn_fg_color, "This creates an independent copy of the group for the active profile. Other profiles are unchanged.");
+                }
                 ui.label("Only this configuration change will be reversed. Install mods to apply it to DRG. Previous local file contents are not backed up.");
                 ui.horizontal(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();

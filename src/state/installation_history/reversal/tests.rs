@@ -495,6 +495,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
         id: "group-id".into(),
         name: "Test".into(),
         mods_digest: [1; 32],
+        definition: None,
         members: names
             .iter()
             .map(|name| SharedMember {
@@ -623,6 +624,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
                 id: "existing-group".into(),
                 name: "Existing".into(),
                 mods_digest: [2; 32],
+                definition: None,
                 members: ["a.pak", duplicate_spec]
                     .iter()
                     .map(|spec| SharedMember {
@@ -1127,4 +1129,38 @@ fn recorded_file_restore_rejects_modified_local_file() {
             .restore_recorded_files_with(&mut data, |_, _| false)
             .is_err()
     );
+}
+
+#[test]
+fn deleted_or_changed_group_restores_as_independent_copy() {
+    let (mut data, _) = fixture();
+    let spec = "https://mod.io/g/drg/m/example#12";
+    data.groups.get_mut("default").unwrap().mods = vec![mod_config("member", spec, true)];
+    let attachment = ModOrGroup::Group {
+        id: "attachment".into(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: Default::default(),
+    };
+    data.profiles.get_mut("default").unwrap().mods = vec![attachment];
+    let snapshot = Snapshot::capture_data(&data)
+        .unwrap()
+        .configuration_backup()
+        .unwrap();
+    let mut changed = data.clone();
+    changed.groups.get_mut("default").unwrap().mods.clear();
+    snapshot.restore_configuration(&mut changed).unwrap();
+    let ModOrGroup::Group { group_name, .. } = &changed.profiles["default"].mods[0] else {
+        panic!("expected restored group");
+    };
+    assert_ne!(group_name, "default");
+    assert_eq!(changed.groups[group_name].mods[0].spec.url, spec);
+    assert!(changed.groups["default"].mods.is_empty());
+
+    data.groups.remove("default");
+    snapshot.restore_configuration(&mut data).unwrap();
+    let ModOrGroup::Group { group_name, .. } = &data.profiles["default"].mods[0] else {
+        panic!("expected restored group");
+    };
+    assert_eq!(data.groups[group_name].mods[0].spec.url, spec);
 }
