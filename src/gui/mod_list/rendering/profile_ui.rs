@@ -258,7 +258,10 @@ impl App {
             .map(|_| {
                 // Refresh even after an installation completes without user input.
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
-                recent_mod_changes(ui.ctx(), &self.state.dirs.data_dir)
+                let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
+                    return std::sync::Arc::new(Default::default());
+                };
+                recent_mod_changes(ui.ctx(), &self.state.dirs.data_dir, &profile.id)
             });
         Drag::begin_selection_frame(ui, profile_name, sorting_config.is_none());
         Drag::retain_valid_selection(ui.ctx(), profile_name, &self.state.mod_data);

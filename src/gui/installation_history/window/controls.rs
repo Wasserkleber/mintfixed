@@ -59,9 +59,21 @@ impl HistoryWindow {
                         HistoryScope::Legacy => "Legacy history",
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.scope, HistoryScope::Profile, "Active profile");
-                        ui.selectable_value(&mut self.scope, HistoryScope::Global, "Global (Bitfix)");
-                        ui.selectable_value(&mut self.scope, HistoryScope::Legacy, "Legacy history");
+                        ui.selectable_value(
+                            &mut self.scope,
+                            HistoryScope::Profile,
+                            "Active profile",
+                        );
+                        ui.selectable_value(
+                            &mut self.scope,
+                            HistoryScope::Global,
+                            "Global (Bitfix)",
+                        );
+                        ui.selectable_value(
+                            &mut self.scope,
+                            HistoryScope::Legacy,
+                            "Legacy history",
+                        );
                     });
                 let width = (ui.available_width() - 280.0).clamp(100.0, 360.0);
                 ui.add(

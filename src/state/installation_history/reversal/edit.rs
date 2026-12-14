@@ -390,13 +390,17 @@ impl RevertAction {
         if let Edit::Field {
             expected_version: Some(version),
             spec_key: Some(key),
+            target,
             ..
         } = &self.edit
         {
             let history = read_history(&state.dirs.data_dir)?;
-            let matching: Vec<_> = history
-                .baseline
-                .as_deref()
+            let selected = match &target.scope {
+                Scope::Profile(id) => history.profiles.get(&model::profile_key(id)),
+                Scope::Lua => history.global_baseline.as_ref(),
+            };
+            let matching: Vec<_> = selected
+                .map(|baseline| baseline.mods.as_slice())
                 .unwrap_or_default()
                 .iter()
                 .filter(|m| &m.config_key == key)

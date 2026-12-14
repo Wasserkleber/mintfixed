@@ -105,8 +105,11 @@ impl HistoryWindow {
 
     fn entry_visible(&self, entry: &Entry) -> bool {
         match self.scope {
-            HistoryScope::Profile => self.active_profile_id.is_some()
-                && entry.profile_id == self.active_profile_id && !entry.global,
+            HistoryScope::Profile => {
+                self.active_profile_id.is_some()
+                    && entry.profile_id == self.active_profile_id
+                    && !entry.global
+            }
             HistoryScope::Global => entry.global,
             HistoryScope::Legacy => !entry.global && entry.profile_id.is_none(),
         }
@@ -125,7 +128,9 @@ impl HistoryWindow {
         }
         let ctx = ui.ctx().clone();
         self.poll_refresh(&ctx);
-        let profile_id = state.mod_data.try_get_active_profile()
+        let profile_id = state
+            .mod_data
+            .try_get_active_profile()
             .map(|profile| installation_history::profile_key(&profile.id));
         if self.active_profile_id != profile_id {
             self.active_profile_id = profile_id;
@@ -163,17 +168,19 @@ impl HistoryWindow {
             .selected
             .and_then(|index| self.entries.get(index))
             .is_some_and(|entry| {
-                self.entry_visible(entry) && entry
-                    .changes
-                    .iter()
-                    .any(|change| self.matching(change, &query))
+                self.entry_visible(entry)
+                    && entry
+                        .changes
+                        .iter()
+                        .any(|change| self.matching(change, &query))
             });
         if !selected_visible {
             let selected = self.entries.iter().rposition(|entry| {
-                self.entry_visible(entry) && entry
-                    .changes
-                    .iter()
-                    .any(|change| self.matching(change, &query))
+                self.entry_visible(entry)
+                    && entry
+                        .changes
+                        .iter()
+                        .any(|change| self.matching(change, &query))
             });
             self.select(selected);
         }

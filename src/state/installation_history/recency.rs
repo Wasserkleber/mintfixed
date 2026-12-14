@@ -63,6 +63,11 @@ pub(super) fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
     recent
 }
 
-pub(crate) fn recent_changes(dir: &Path) -> Result<RecentChanges, String> {
-    Ok(recent_from_entries(&read_history(dir)?.entries))
+pub(crate) fn recent_changes(dir: &Path, profile: &str) -> Result<RecentChanges, String> {
+    let mut history = read_history(dir)?;
+    let id = model::profile_key(profile);
+    history
+        .entries
+        .retain(|entry| !entry.global && entry.profile_id.as_deref() == Some(id.as_str()));
+    Ok(recent_from_entries(&history.entries))
 }

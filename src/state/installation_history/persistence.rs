@@ -94,7 +94,11 @@ fn scoped_baseline(mods: &[SelectedMod], context: &Context, global: bool) -> Pro
         snapshot.for_history_scope(global);
     }
     ProfileBaseline {
-        mods: mods.iter().filter(|mod_| mod_.lua == global).cloned().collect(),
+        mods: mods
+            .iter()
+            .filter(|mod_| mod_.lua == global)
+            .cloned()
+            .collect(),
         context,
     }
 }
@@ -157,7 +161,9 @@ pub(in crate::state) fn record_with_context(
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
     match selection {
-        Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
+        Some((version, mods))
+            if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() =>
+        {
             let context = context.as_ref().expect("verified context");
             let id = context.profile.clone().expect("verified profile");
             let profile = scoped_baseline(&mods, context, false);
@@ -165,7 +171,8 @@ pub(in crate::state) fn record_with_context(
             let previous = history.profiles.get(&id);
             let previous_global = history.global_baseline.as_ref();
             if previous.is_some_and(|p| p.mods == profile.mods && p.context == profile.context)
-                && previous_global.is_some_and(|p| p.mods == global.mods && p.context == global.context)
+                && previous_global
+                    .is_some_and(|p| p.mods == global.mods && p.context == global.context)
                 && history.baseline.is_none()
                 && history.context.is_none()
             {
@@ -221,7 +228,8 @@ pub(in crate::state) fn record_with_context(
         }
         None => {
             let had_context = history.context.take().is_some();
-            let had_scoped = !history.profiles.is_empty() || history.global_baseline.take().is_some();
+            let had_scoped =
+                !history.profiles.is_empty() || history.global_baseline.take().is_some();
             history.profiles.clear();
             history.global_baseline = None;
             if history.baseline.take().is_none() && !had_context && !had_scoped {
@@ -233,7 +241,9 @@ pub(in crate::state) fn record_with_context(
     let mut counts = HashMap::new();
     history.entries.reverse();
     history.entries.retain(|entry| {
-        let count = counts.entry((entry.profile_id.clone(), entry.global)).or_insert(0);
+        let count = counts
+            .entry((entry.profile_id.clone(), entry.global))
+            .or_insert(0);
         *count += 1;
         *count <= MAX_ENTRIES
     });

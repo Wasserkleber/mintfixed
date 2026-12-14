@@ -246,22 +246,34 @@ fn profiles_have_independent_baselines_and_global_changes_are_recorded_once() {
     install("a", "Renamed", &["a"], true);
     let entries = load(dir.path()).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].profile_id.as_deref(), Some(profile_key("b").as_str()));
+    assert_eq!(entries[0].profile_id, Some(profile_key("b")));
     assert_eq!(entries[0].changes, [Change::Added("c".into())]);
     assert!(entries[1].global);
     assert_eq!(entries[1].changes, [Change::BitfixChanged(true)]);
     assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 2);
+    assert_eq!(recent_changes(dir.path(), "a").unwrap().rank("", "c"), None);
+    assert_eq!(recent_changes(dir.path(), "b").unwrap().rank("", "c"), Some(0));
 }
 
 #[test]
 fn disabling_history_invalidates_all_profile_baselines() {
     let dir = tempfile::tempdir().unwrap();
     for id in ["a", "b"] {
-        record_with_context(dir.path(), Some(("test", selection(&["old"]))), Some(context(id, &[], false))).unwrap();
+        record_with_context(
+            dir.path(),
+            Some(("test", selection(&["old"]))),
+            Some(context(id, &[], false)),
+        )
+        .unwrap();
     }
     record_with_context(dir.path(), None, None).unwrap();
     for id in ["a", "b"] {
-        record_with_context(dir.path(), Some(("test", selection(&["new"]))), Some(context(id, &[], false))).unwrap();
+        record_with_context(
+            dir.path(),
+            Some(("test", selection(&["new"]))),
+            Some(context(id, &[], false)),
+        )
+        .unwrap();
     }
     assert!(load(dir.path()).unwrap().is_empty());
 }
