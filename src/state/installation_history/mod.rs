@@ -14,7 +14,7 @@ const FILE_NAME: &str = "installation_history.json";
 const LOCK_NAME: &str = "installation_history.lock";
 const MAX_ENTRIES: usize = 50;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
-const SCHEMA: u32 = 4;
+const SCHEMA: u32 = 5;
 
 mod diff;
 mod model;
@@ -22,7 +22,7 @@ mod persistence;
 mod recency;
 mod reversal;
 
-pub(crate) use model::{Change, Entry};
+pub(crate) use model::{Change, Entry, profile_key};
 pub(super) use model::{ConfiguredMod, Context, SelectedMod};
 pub(super) use persistence::record_with_context;
 pub(crate) use persistence::{load, revert_change};
@@ -32,7 +32,7 @@ pub(crate) use reversal::RevertAction;
 use diff::{SourcedChange, differences, sourced_differences, sourced_keys};
 #[cfg(test)]
 use diff::{changed_selection_keys, contextual_differences};
-use model::{History, config_key, mod_label, modio_identity};
+use model::{History, ProfileBaseline, config_key, mod_label, modio_identity};
 #[cfg(test)]
 use persistence::mark_reverted;
 use persistence::read_history;

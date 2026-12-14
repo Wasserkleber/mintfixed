@@ -41,6 +41,8 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
                         unix_seconds: entry.unix_seconds,
                         mintfixed_version: entry.mintfixed_version,
                         changes,
+                        profile_id: None,
+                        global: false,
                         profile_transition: None,
                         changed_keys: Vec::new(),
                     });
@@ -60,12 +62,72 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
     }
     if history.schema == 3 {
         // Preserve older records. The next verified install establishes reversal data.
+        history.schema = 4;
+    }
+    if history.schema == 4 {
+        // Only the most recent baseline has verified ownership. Old events
+        // remain available as legacy history rather than guessing ownership.
+        if let (Some(mods), Some(context)) = (history.baseline.take(), history.context.take())
+            && let Some(id) = context.profile.clone()
+        {
+            history.profiles.insert(id, scoped_baseline(&mods, &context, false));
+            history.global_baseline = Some(scoped_baseline(&mods, &context, true));
+        }
         history.schema = SCHEMA;
     }
     if history.schema != SCHEMA {
         return Err("Unsupported installation history schema".into());
     }
     Ok(history)
+}
+
+fn scoped_baseline(mods: &[SelectedMod], context: &Context, global: bool) -> ProfileBaseline {
+    let mut context = context.clone();
+    context.configured.retain(|mod_| mod_.lua == global);
+    if global {
+        context.profile = Some("global".into());
+        context.profile_name = None;
+    } else {
+        context.bitfix_enabled = false;
+    }
+    if let Some(snapshot) = &mut context.reversal {
+        snapshot.for_history_scope(global);
+    }
+    ProfileBaseline {
+        mods: mods.iter().filter(|mod_| mod_.lua == global).cloned().collect(),
+        context,
+    }
+}
+
+fn scoped_entry(
+    previous: Option<&ProfileBaseline>,
+    next: &ProfileBaseline,
+    version: &str,
+    profile_id: Option<String>,
+    global: bool,
+) -> Option<Entry> {
+    let previous = previous?;
+    let (changes, changed_keys) = reversal::build_delta(
+        &previous.mods,
+        &next.mods,
+        Some(&previous.context),
+        Some(&next.context),
+    );
+    if changes.is_empty() {
+        return None;
+    }
+    Some(Entry {
+        unix_seconds: SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        mintfixed_version: version.to_owned(),
+        changes,
+        profile_id,
+        global,
+        profile_transition: None,
+        changed_keys,
+    })
 }
 
 pub(crate) fn load(dir: &Path) -> Result<Vec<Entry>, String> {
@@ -95,7 +157,35 @@ pub(in crate::state) fn record_with_context(
     lock.try_lock().map_err(|error| error.to_string())?;
     let mut history = read_history(dir)?;
     match selection {
+        Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
+            let context = context.as_ref().expect("verified context");
+            let id = context.profile.clone().expect("verified profile");
+            let profile = scoped_baseline(&mods, context, false);
+            let global = scoped_baseline(&mods, context, true);
+            let previous = history.profiles.get(&id);
+            let previous_global = history.global_baseline.as_ref();
+            if previous.is_some_and(|p| p.mods == profile.mods && p.context == profile.context)
+                && previous_global.is_some_and(|p| p.mods == global.mods && p.context == global.context)
+                && history.baseline.is_none()
+                && history.context.is_none()
+            {
+                return Ok(());
+            }
+            if let Some(entry) = scoped_entry(previous, &profile, version, Some(id.clone()), false) {
+                history.entries.push(entry);
+            }
+            if let Some(entry) = scoped_entry(previous_global, &global, version, None, true) {
+                history.entries.push(entry);
+            }
+            history.profiles.insert(id, profile);
+            history.global_baseline = Some(global);
+            history.baseline = None;
+            history.context = None;
+        }
         Some((version, mods)) => {
+            // Unverified installs cannot safely bridge two verified baselines.
+            history.profiles.clear();
+            history.global_baseline = None;
             if history.baseline.as_ref() == Some(&mods) && history.context == context {
                 return Ok(());
             }
@@ -119,6 +209,8 @@ pub(in crate::state) fn record_with_context(
                             .as_secs(),
                         mintfixed_version: version.to_owned(),
                         changes,
+                        profile_id: None,
+                        global: false,
                         profile_transition,
                         changed_keys,
                     });
@@ -129,14 +221,23 @@ pub(in crate::state) fn record_with_context(
         }
         None => {
             let had_context = history.context.take().is_some();
-            if history.baseline.take().is_none() && !had_context {
+            let had_scoped = !history.profiles.is_empty() || history.global_baseline.take().is_some();
+            history.profiles.clear();
+            history.global_baseline = None;
+            if history.baseline.take().is_none() && !had_context && !had_scoped {
                 return Ok(());
             }
         }
     }
-    if history.entries.len() > MAX_ENTRIES {
-        history.entries.drain(..history.entries.len() - MAX_ENTRIES);
-    }
+    // Keep an independent bounded event window for each scope.
+    let mut counts = HashMap::new();
+    history.entries.reverse();
+    history.entries.retain(|entry| {
+        let count = counts.entry((entry.profile_id.clone(), entry.global)).or_insert(0);
+        *count += 1;
+        *count <= MAX_ENTRIES
+    });
+    history.entries.reverse();
     let bytes = loop {
         let bytes = serde_json::to_vec_pretty(&history).map_err(|error| error.to_string())?;
         if bytes.len() <= MAX_BYTES {

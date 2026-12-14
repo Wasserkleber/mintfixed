@@ -1,7 +1,9 @@
 use super::*;
 
 pub(super) fn same_record(a: &Entry, b: &Entry) -> bool {
-    a.unix_seconds == b.unix_seconds
+    a.profile_id == b.profile_id
+        && a.global == b.global
+        && a.unix_seconds == b.unix_seconds
         && a.mintfixed_version == b.mintfixed_version
         && a.changes.len() == b.changes.len()
         && a.changes.iter().zip(&b.changes).all(|(a, b)| match (a, b) {

@@ -1,6 +1,14 @@
 use super::*;
 use controls::Category;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HistoryScope {
+    #[default]
+    Profile,
+    Global,
+    Legacy,
+}
+
 #[derive(Default)]
 pub(in crate::gui) struct HistoryWindow {
     open: bool,
@@ -13,6 +21,8 @@ pub(in crate::gui) struct HistoryWindow {
     search: String,
     reversible_only: bool,
     category: Category,
+    scope: HistoryScope,
+    active_profile_id: Option<String>,
     selected: Option<usize>,
     selection_generation: u64,
     refresh_requested: bool,
@@ -93,6 +103,15 @@ impl HistoryWindow {
         self.pending = None;
     }
 
+    fn entry_visible(&self, entry: &Entry) -> bool {
+        match self.scope {
+            HistoryScope::Profile => self.active_profile_id.is_some()
+                && entry.profile_id == self.active_profile_id && !entry.global,
+            HistoryScope::Global => entry.global,
+            HistoryScope::Legacy => !entry.global && entry.profile_id.is_none(),
+        }
+    }
+
     fn select(&mut self, selected: Option<usize>) {
         if self.selected != selected {
             self.selected = selected;
@@ -106,7 +125,19 @@ impl HistoryWindow {
         }
         let ctx = ui.ctx().clone();
         self.poll_refresh(&ctx);
+        let profile_id = state.mod_data.try_get_active_profile()
+            .map(|profile| installation_history::profile_key(&profile.id));
+        if self.active_profile_id != profile_id {
+            self.active_profile_id = profile_id;
+            self.pending = None;
+            self.select(None);
+        }
+        let scope = self.scope;
         self.controls(ui);
+        if self.scope != scope {
+            self.pending = None;
+            self.select(None);
+        }
         ui.add_space(crate::gui::App::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
         if !state.config.installation_history_enabled {
             ui.colored_label(
@@ -126,20 +157,20 @@ impl HistoryWindow {
             ui.colored_label(ui.visuals().error_fg_color, error);
             // Old entries may be visible after an unsuccessful refresh, but never offer reversal.
         }
-        let busy = busy || self.error.is_some();
+        let busy = busy || self.error.is_some() || self.scope == HistoryScope::Legacy;
         let query = self.search.trim().to_lowercase();
         let selected_visible = self
             .selected
             .and_then(|index| self.entries.get(index))
             .is_some_and(|entry| {
-                entry
+                self.entry_visible(entry) && entry
                     .changes
                     .iter()
                     .any(|change| self.matching(change, &query))
             });
         if !selected_visible {
             let selected = self.entries.iter().rposition(|entry| {
-                entry
+                self.entry_visible(entry) && entry
                     .changes
                     .iter()
                     .any(|change| self.matching(change, &query))

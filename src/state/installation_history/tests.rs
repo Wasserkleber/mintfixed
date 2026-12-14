@@ -232,48 +232,38 @@ fn labels_do_not_record_local_directories_or_url_credentials() {
 }
 
 #[test]
-fn history_profile_names_are_captured_at_verified_installations() {
+fn profiles_have_independent_baselines_and_global_changes_are_recorded_once() {
     let dir = tempfile::tempdir().unwrap();
-    let install = |id: &str, name: Option<&str>| {
-        let mut context = Context::new(Some(id), Vec::new(), false);
-        if let Some(name) = name {
-            context = context.with_profile_name(name);
-        }
-        record_with_context(dir.path(), Some(("test", Vec::new())), Some(context)).unwrap();
+    let install = |id: &str, name: &str, mods: &[&str], bitfix: bool| {
+        let context = context(id, &[], bitfix).with_profile_name(name);
+        record_with_context(dir.path(), Some(("test", selection(mods))), Some(context)).unwrap();
     };
-    // Existing unnamed baseline: never guess the historical source name.
-    install("old", None);
-    install("new", Some("Modded"));
-    let entries = load(dir.path()).unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].profile_transition, None);
-    assert!(matches!(
-        entries[0].changes.as_slice(),
-        [Change::ProfileSwitched]
-    ));
-
-    install("old", Some("Default"));
+    install("a", "Default", &["a"], false);
+    install("b", "Modded", &["b"], false);
+    install("a", "Renamed", &["a"], false);
+    assert!(load(dir.path()).unwrap().is_empty());
+    install("b", "Modded", &["b", "c"], true);
+    install("a", "Renamed", &["a"], true);
     let entries = load(dir.path()).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(
-        entries[1].profile_transition.as_ref(),
-        Some(&("Modded".to_owned(), "Default".to_owned()))
-    );
+    assert_eq!(entries[0].profile_id.as_deref(), Some(profile_key("b").as_str()));
+    assert_eq!(entries[0].changes, [Change::Added("c".into())]);
+    assert!(entries[1].global);
+    assert_eq!(entries[1].changes, [Change::BitfixChanged(true)]);
+    assert_eq!(read_history(dir.path()).unwrap().profiles.len(), 2);
+}
 
-    // Renaming the current profile updates the baseline, not the historical record.
-    install("old", Some("Renamed"));
-    assert_eq!(load(dir.path()).unwrap().len(), 2);
-    install("new", Some("Modded"));
-    let entries = load(dir.path()).unwrap();
-    assert_eq!(entries.len(), 3);
-    assert_eq!(
-        entries[1].profile_transition.as_ref(),
-        Some(&("Modded".to_owned(), "Default".to_owned()))
-    );
-    assert_eq!(
-        entries[2].profile_transition.as_ref(),
-        Some(&("Renamed".to_owned(), "Modded".to_owned()))
-    );
+#[test]
+fn disabling_history_invalidates_all_profile_baselines() {
+    let dir = tempfile::tempdir().unwrap();
+    for id in ["a", "b"] {
+        record_with_context(dir.path(), Some(("test", selection(&["old"]))), Some(context(id, &[], false))).unwrap();
+    }
+    record_with_context(dir.path(), None, None).unwrap();
+    for id in ["a", "b"] {
+        record_with_context(dir.path(), Some(("test", selection(&["new"]))), Some(context(id, &[], false))).unwrap();
+    }
+    assert!(load(dir.path()).unwrap().is_empty());
 }
 
 #[test]

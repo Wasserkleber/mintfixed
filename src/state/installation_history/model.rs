@@ -101,7 +101,7 @@ impl Context {
     ) -> Self {
         configured.sort();
         Self {
-            profile: profile.map(|id| hex::encode(Sha256::digest(id.as_bytes()))),
+            profile: profile.map(profile_key),
             profile_name: None,
             configured,
             bitfix_enabled,
@@ -130,6 +130,10 @@ impl Context {
         }
         self
     }
+}
+
+pub(crate) fn profile_key(id: &str) -> String {
+    hex::encode(Sha256::digest(id.as_bytes()))
 }
 
 pub(super) fn modio_identity(value: &str) -> Option<String> {
@@ -191,6 +195,10 @@ pub(crate) struct Entry {
     pub(crate) unix_seconds: u64,
     pub(crate) mintfixed_version: String,
     pub(crate) changes: Vec<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile_id: Option<String>,
+    #[serde(default)]
+    pub(crate) global: bool,
     // Names from the two verified installations, if both were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) profile_transition: Option<(String, String)>,
@@ -200,12 +208,22 @@ pub(crate) struct Entry {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct ProfileBaseline {
+    pub(super) mods: Vec<SelectedMod>,
+    pub(super) context: Context,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct History {
     pub(super) schema: u32,
     pub(super) baseline: Option<Vec<SelectedMod>>,
     #[serde(default)]
     pub(super) context: Option<Context>,
     pub(super) entries: Vec<Entry>,
+    #[serde(default)]
+    pub(super) profiles: std::collections::BTreeMap<String, ProfileBaseline>,
+    #[serde(default)]
+    pub(super) global_baseline: Option<ProfileBaseline>,
 }
 
 impl Default for History {
@@ -215,6 +233,8 @@ impl Default for History {
             baseline: None,
             context: None,
             entries: Vec::new(),
+            profiles: Default::default(),
+            global_baseline: None,
         }
     }
 }

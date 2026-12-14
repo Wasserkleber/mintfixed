@@ -124,6 +124,17 @@ pub(super) fn validate_group_digest(
 }
 
 impl Snapshot {
+    pub(in crate::state::installation_history) fn for_history_scope(&mut self, global: bool) {
+        if global {
+            self.profile = "global".into();
+            self.rows.clear();
+            self.members.clear();
+            self.group_catalog = None;
+        } else {
+            self.lua.clear();
+        }
+    }
+
     pub(in crate::state::installation_history) fn capture(state: &State) -> Option<Self> {
         let data = &state.mod_data;
         let profile = data.profiles.get(&data.active_profile)?;

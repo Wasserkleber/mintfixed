@@ -48,6 +48,9 @@ impl HistoryWindow {
             .show(ui, |ui| {
                 let mut count = 0;
                 for (index, entry) in self.entries.iter().enumerate().rev() {
+                    if !self.entry_visible(entry) {
+                        continue;
+                    }
                     let matches = entry
                         .changes
                         .iter()

@@ -52,6 +52,17 @@ impl HistoryWindow {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                egui::ComboBox::from_id_salt("history-scope")
+                    .selected_text(match self.scope {
+                        HistoryScope::Profile => "Active profile",
+                        HistoryScope::Global => "Global (Bitfix)",
+                        HistoryScope::Legacy => "Legacy history",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.scope, HistoryScope::Profile, "Active profile");
+                        ui.selectable_value(&mut self.scope, HistoryScope::Global, "Global (Bitfix)");
+                        ui.selectable_value(&mut self.scope, HistoryScope::Legacy, "Legacy history");
+                    });
                 let width = (ui.available_width() - 280.0).clamp(100.0, 360.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)

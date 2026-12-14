@@ -231,6 +231,8 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
             unix_seconds,
             mintfixed_version: "test".into(),
             changes: vec![Change::Reversible(Box::new(action.clone()))],
+            profile_id: None,
+            global: false,
             profile_transition: None,
             changed_keys: Vec::new(),
         });
@@ -435,6 +437,8 @@ fn group_details_exclude_members_that_were_already_disabled() {
         unix_seconds: 1,
         mintfixed_version: "test".into(),
         changes,
+        profile_id: None,
+        global: false,
         profile_transition: None,
         changed_keys: changed_selection_keys(&before, &[]),
     }]);
@@ -725,6 +729,8 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
         unix_seconds: 1,
         mintfixed_version: "test".into(),
         changes,
+        profile_id: None,
+        global: false,
         profile_transition: None,
         changed_keys: vec![],
     };
@@ -806,6 +812,8 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             unix_seconds: 1,
             mintfixed_version: "test".into(),
             changes,
+            profile_id: None,
+            global: false,
             profile_transition: None,
             changed_keys: vec![],
         };
@@ -856,6 +864,8 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             unix_seconds: 10,
             mintfixed_version: "test".into(),
             changes: vec![],
+            profile_id: None,
+            global: false,
             profile_transition: None,
             changed_keys: keys,
         },
@@ -863,6 +873,8 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             unix_seconds: 10,
             mintfixed_version: "test".into(),
             changes: vec![],
+            profile_id: None,
+            global: false,
             profile_transition: None,
             changed_keys: vec![c.config_key],
         },
