@@ -249,28 +249,12 @@ fn navigation_header(
                             "../../../assets/icons/navigation_mods.svg"
                         )),
                     );
-                    let settings = draw_tab(
-                        ui,
-                        MainTab::Settings,
-                        "Settings",
-                        egui::Image::new(egui::include_image!(
-                            "../../../assets/icons/settings.svg"
-                        )),
-                    );
                     let history = draw_tab(
                         ui,
                         MainTab::History,
                         "History",
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_history.svg"
-                        )),
-                    );
-                    let diagnostics = draw_tab(
-                        ui,
-                        MainTab::Diagnostics,
-                        "Diagnostics",
-                        egui::Image::new(egui::include_image!(
-                            "../../../assets/icons/navigation_diagnostics.svg"
                         )),
                     );
                     let bitfix = draw_tab(
@@ -281,18 +265,34 @@ fn navigation_header(
                             "../../../assets/icons/navigation_bitfix.svg"
                         )),
                     );
-                    let crash_reporter = draw_tab(
-                        ui,
-                        MainTab::CrashReporter,
-                        "Crash Reporter",
-                        egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
-                    );
                     let native_mods = draw_tab(
                         ui,
                         MainTab::NativeMods,
                         "DLLs",
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/native_mods.svg"
+                        )),
+                    );
+                    let diagnostics = draw_tab(
+                        ui,
+                        MainTab::Diagnostics,
+                        "Diagnostics",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/navigation_diagnostics.svg"
+                        )),
+                    );
+                    let crash_reporter = draw_tab(
+                        ui,
+                        MainTab::CrashReporter,
+                        "Crash Reporter",
+                        egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
+                    );
+                    let settings = draw_tab(
+                        ui,
+                        MainTab::Settings,
+                        "Settings",
+                        egui::Image::new(egui::include_image!(
+                            "../../../assets/icons/settings.svg"
                         )),
                     );
                     let help = draw_tab(
@@ -305,12 +305,12 @@ fn navigation_header(
                     );
                     [
                         mods,
-                        settings,
                         history,
-                        diagnostics,
                         bitfix,
-                        crash_reporter,
                         native_mods,
+                        diagnostics,
+                        crash_reporter,
+                        settings,
                         help,
                     ]
                 })
@@ -330,12 +330,12 @@ fn navigation_header(
             }
             let selected_index = match previous {
                 MainTab::Mods => 0,
-                MainTab::Settings => 1,
-                MainTab::History => 2,
-                MainTab::Diagnostics => 3,
-                MainTab::Bitfix => 4,
+                MainTab::History => 1,
+                MainTab::Bitfix => 2,
+                MainTab::NativeMods => 3,
+                MainTab::Diagnostics => 4,
                 MainTab::CrashReporter => 5,
-                MainTab::NativeMods => 6,
+                MainTab::Settings => 6,
                 MainTab::Help => 7,
             };
             let selected = rects[selected_index];
@@ -512,8 +512,8 @@ mod tests {
         let mut active = MainTab::Mods;
         let rects = draw(&ctx, &mut active, true, vec![]);
         assert!(rects.iter().all(|rect| rect.height() >= MIN_TAB_HEIGHT));
-        assert!(rects[0].width() < rects[3].width());
-        assert!(rects[4].width() < rects[5].width());
+        assert!(rects[0].width() < rects[4].width());
+        assert!(rects[2].width() < rects[5].width());
         for pair in rects.windows(2) {
             let gap = pair[1].left() - pair[0].right();
             assert!((gap - TAB_GAP).abs() <= 0.5);
@@ -543,15 +543,28 @@ mod tests {
         assert_eq!(active, MainTab::Mods);
         let [
             mods,
-            settings,
             history,
-            diagnostics,
             bitfix,
-            crash_reporter,
             native_mods,
+            diagnostics,
+            crash_reporter,
+            settings,
             help,
         ] = draw(&ctx, &mut active, true, vec![]);
-        assert!((settings.left() - mods.right() - TAB_GAP).abs() <= 0.5);
+        for pair in [
+            mods,
+            history,
+            bitfix,
+            native_mods,
+            diagnostics,
+            crash_reporter,
+            settings,
+            help,
+        ]
+        .windows(2)
+        {
+            assert!((pair[1].left() - pair[0].right() - TAB_GAP).abs() <= 0.5);
+        }
         click(&ctx, &mut active, true, settings.center());
         assert_eq!(active, MainTab::Settings);
         click(&ctx, &mut active, true, history.center());
@@ -564,8 +577,8 @@ mod tests {
         assert_eq!(active, MainTab::CrashReporter);
         click(&ctx, &mut active, true, native_mods.center());
         assert_eq!(active, MainTab::NativeMods);
-        // Native Mods sits immediately left of Help.
-        assert!((help.left() - native_mods.right() - TAB_GAP).abs() <= 0.5);
+        // Settings sits immediately left of Help.
+        assert!((help.left() - settings.right() - TAB_GAP).abs() <= 0.5);
         click(&ctx, &mut active, true, help.center());
         assert_eq!(active, MainTab::Help);
         click(&ctx, &mut active, true, mods.center());
@@ -578,12 +591,12 @@ mod tests {
         let mut active = MainTab::Mods;
         let [
             _,
-            settings,
             history,
-            diagnostics,
             bitfix,
-            crash_reporter,
             native_mods,
+            diagnostics,
+            crash_reporter,
+            settings,
             help,
         ] = draw(&ctx, &mut active, false, vec![]);
         click(&ctx, &mut active, false, settings.center());
