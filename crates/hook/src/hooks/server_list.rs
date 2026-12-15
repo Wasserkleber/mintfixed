@@ -313,7 +313,7 @@ mod test {
         assert_eq!(recent.0.len(), RECENT_NAME_LIMIT);
         assert!(recent.record(&[1], &[2]));
         assert_eq!(without_terminator(&[65, 0]), &[65]);
-        assert_eq!(without_terminator(&[]), &[]);
+        assert!(without_terminator(&[]).is_empty());
     }
 
     const _: [u8; 0x20] = [0; std::mem::size_of::<FOnlineSessionSetting>()];

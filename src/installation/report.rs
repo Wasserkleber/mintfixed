@@ -9,6 +9,8 @@ pub(crate) struct InstallReport {
     pub bitfix_scripts_installed: usize,
     pub skipped: Vec<SkippedMod>,
     pub diagnostics_errors: Vec<String>,
+    /// Nonfatal, mod-attributed asset inspection findings from this scan.
+    pub mod_inspection_warnings: Vec<crate::integrate::IntegrationError>,
     pub bitfix_active: bool,
     pub crash_reporter_installed: bool,
     /// Number of distinct package/file conflicts per winner/loser pair; None on PAK reuse.
@@ -133,6 +135,7 @@ impl InstallReport {
                 .iter()
                 .map(|e| format!("Installation component: {e}")),
         );
+        lines.extend(self.mod_inspection_warnings.iter().map(ToString::to_string));
         for entry in &self.skipped {
             lines.push(format!(
                 "Skipped {:?} at {}: {}.",

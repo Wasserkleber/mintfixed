@@ -1,6 +1,7 @@
 use super::{InstallPhase, Message, MessageHandle};
 use crate::gui::app::state::{
     ArchiveErrorEvidence, ArchiveEvidenceList, ProblematicModKey, confirmed_archive_evidence,
+    confirmed_archive_evidence_for,
 };
 use crate::gui::diagnostics::{DiagnosticFailure, DiagnosticTarget};
 use crate::gui::{
@@ -196,14 +197,25 @@ impl Integrate {
                 .clear_recovered_downloads(&self.recovered_downloads);
             match self.result {
                 Ok((report, record, validated)) => {
-                    app.status_state.clear_validated_mod_errors(&validated);
+                    app.status_state
+                        .clear_install_mod_errors(&validated, report.asset_conflicts.is_some());
+                    for finding in &report.mod_inspection_warnings {
+                        app.status_state.record_integration_errors(finding);
+                    }
+                    app.status_state
+                        .attach_archive_evidence(self.archive_evidence);
                     let complete = app
                         .install_state
                         .installation_tracker
                         .set_record_with_history(&app.state, record, capture);
                     app.installation_history
                         .refresh_if_open(&app.state.dirs.data_dir);
-                    let mut action = if complete {
+                    let mut action = if complete && !report.mod_inspection_warnings.is_empty() {
+                        let mut action =
+                            LastAction::warning(format!("{} See Diagnostics.", report.summary()));
+                        action.diagnostic_target = Some(DiagnosticTarget::ModErrors);
+                        action
+                    } else if complete {
                         LastAction::success(report.summary())
                     } else {
                         LastAction::warning(format!(
@@ -283,15 +295,18 @@ impl Integrate {
                                 })
                             })
                             .collect();
-                        if !keys.is_empty() && !summary.ends_with("See Diagnostics.") {
-                            summary.push_str(". See Diagnostics.");
-                        } else if keys.is_empty()
-                            && let Some(message) = summary.strip_suffix(" See Diagnostics.")
-                        {
+                        if !keys.is_empty() {
+                            let count = keys.len();
+                            let noun = if count == 1 { "mod" } else { "mods" };
+                            summary = format!(
+                                "Installation blocked: {count} {noun} with errors. See Diagnostics."
+                            );
+                        } else if let Some(message) = summary.strip_suffix(" See Diagnostics.") {
                             summary = message.to_owned();
                         }
                         let mut action = LastAction::failure(summary);
                         if !keys.is_empty() {
+                            action.details = Some(e.to_string());
                             action.diagnostic_target = Some(DiagnosticTarget::ModErrors);
                             action.diagnostic_failure = Some(DiagnosticFailure::ModErrors(keys));
                         }
@@ -440,6 +455,10 @@ async fn integrate_async(
                 return Err(error);
             }
         };
+        *archive_evidence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            confirmed_archive_evidence_for(&report.mod_inspection_warnings, candidates);
         let record = if report.diagnostics_errors.is_empty() {
             fingerprint.and_then(Record::capture)
         } else {

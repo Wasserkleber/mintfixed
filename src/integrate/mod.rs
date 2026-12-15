@@ -106,7 +106,7 @@ pub enum IntegrationError {
         modfile_path: String,
     },
     #[snafu(display(
-        "mod {:?}: invalid PAK asset path '{}' (mount point '{}'). The asset cannot be mapped to an Unreal game path. DRG game assets normally belong under 'FSD/Content/...' (e.g. 'FSD/Content/Enemies/...'). The mod may have been packed with an incorrect mount point; repackage it or contact the author. This is not a missing DRG installation path.",
+        "mod {:?}: invalid PAK asset path '{}' (mount point '{}'). The asset cannot be mapped to a supported Deep Rock Galactic content path. DRG game assets belong under 'FSD/Content/...'; engine content uses 'Engine/...'. The PAK may target another game or have an incorrect mount point. Use a DRG-compatible archive or contact the author. This is not a missing DRG installation path.",
         mod_info.name,
         asset_path,
         mount_point,
@@ -115,6 +115,15 @@ pub enum IntegrationError {
         mod_info: Box<ModInfo>,
         asset_path: String,
         mount_point: String,
+    },
+    #[snafu(display(
+        "mod {:?}: could not inspect {count} asset(s). Installation was allowed; compatibility is unverified. {details}",
+        mod_info.name,
+    ))]
+    ModfileAssetInspection {
+        mod_info: Box<ModInfo>,
+        count: usize,
+        details: String,
     },
     #[snafu(display(
         "mod {:?}: failed to integrate: {source}",
@@ -154,7 +163,8 @@ impl IntegrationError {
             | Self::CtxtGenericError { mod_info, .. }
             | Self::CtxtDownloadError { mod_info, .. }
             | Self::ModfileInvalidPrefix { mod_info, .. }
-            | Self::ModfileInvalidAssetPath { mod_info, .. } => Some(mod_info.as_ref()),
+            | Self::ModfileInvalidAssetPath { mod_info, .. }
+            | Self::ModfileAssetInspection { mod_info, .. } => Some(mod_info.as_ref()),
             _ => None,
         }
     }
@@ -166,7 +176,8 @@ impl IntegrationError {
             | IntegrationError::CtxtGenericError { mod_info, .. }
             | IntegrationError::CtxtDownloadError { mod_info, .. }
             | IntegrationError::ModfileInvalidPrefix { mod_info, .. }
-            | IntegrationError::ModfileInvalidAssetPath { mod_info, .. } => mod_info.modio_id,
+            | IntegrationError::ModfileInvalidAssetPath { mod_info, .. }
+            | IntegrationError::ModfileAssetInspection { mod_info, .. } => mod_info.modio_id,
             IntegrationError::ProviderError { source } => source.opt_mod_id(),
             _ => None,
         }

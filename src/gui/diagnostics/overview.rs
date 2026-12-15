@@ -807,8 +807,7 @@ impl App {
                                         ..Default::default()
                                     });
                                 }
-                                let tooltip = format!("{kind}\n{explanation}");
-                                let response = ui.add(egui::Label::new(job).truncate()).on_hover_text(tooltip);
+                                let response = ui.add(egui::Label::new(job).truncate());
                                 if focus.as_ref().is_some_and(|spec| {
                                     let info = self.state.store.get_mod_info(spec);
                                     key.matches(spec, info.as_ref())
@@ -1275,7 +1274,20 @@ fn diagnostic_mod_error_description(kind: ModErrorKind, detail: &str) -> (&'stat
             "UE4SS mods cannot be installed through mintfixed.",
         ),
         ModErrorKind::MissingPak => ("Missing PAK", "ZIP archive does not contain a PAK file."),
+        ModErrorKind::Pak if detail.contains("invalid PAK asset path '") => {
+            let rogue_core = detail
+                .split_once("invalid PAK asset path '")
+                .and_then(|(_, path)| path.split_once("'"))
+                .and_then(|(path, _)| path.split('/').next())
+                .is_some_and(|root| root.eq_ignore_ascii_case("RogueCore"));
+            if rogue_core {
+                ("PAK error", "Rogue Core mod; incompatible with DRG.")
+            } else {
+                ("PAK error", "Invalid asset path or mount point.")
+            }
+        }
         ModErrorKind::Pak => ("PAK error", detail),
+        ModErrorKind::PakInspection => ("Asset inspection incomplete", detail),
         ModErrorKind::FileAccess => ("File access error", detail),
         ModErrorKind::Provider | ModErrorKind::ProviderMetadata => ("Provider error", detail),
         ModErrorKind::Other => ("Mod error", detail),
@@ -2078,4 +2090,27 @@ mod diagnostic_routing_tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_pak_paths_have_concise_diagnostics() {
+    assert_eq!(
+        diagnostic_mod_error_description(
+            ModErrorKind::Pak,
+            "mod \"Example.pak\": invalid PAK asset path 'RogueCore/Content/Icon.uasset' (mount point '../../../RogueCore/'). Full details.",
+        ),
+        ("PAK error", "Rogue Core mod; incompatible with DRG.")
+    );
+    assert_eq!(
+        diagnostic_mod_error_description(
+            ModErrorKind::Pak,
+            "invalid PAK asset path 'FSD/Jellyfish/Broken.uasset' (mount point '../../../FSD/').",
+        ),
+        ("PAK error", "Invalid asset path or mount point.")
+    );
+    assert_eq!(
+        diagnostic_mod_error_description(ModErrorKind::Pak, "corrupt PAK index"),
+        ("PAK error", "corrupt PAK index")
+    );
 }

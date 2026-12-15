@@ -95,6 +95,14 @@ impl<'a> ModPak<'a> {
             })
             .collect::<Result<HashMap<_, _>, _>>()?;
 
+        if let Some(invalid) = super::asset_paths::invalid_package_path(files.keys()) {
+            return Err(IntegrationError::ModfileInvalidAssetPath {
+                mod_info: info.clone().into(),
+                asset_path: invalid.to_string(),
+                mount_point: pak.mount_point().to_string(),
+            });
+        }
+
         let cached = cache
             .zip(fingerprint.as_ref())
             .and_then(|(cache, fingerprint)| cache.load(&fingerprint.hash))
@@ -350,6 +358,45 @@ mod cache_set_tests {
                     .to_string()
                     .contains("ZIP archive does not contain a PAK file")
             );
+        }
+    }
+
+    #[test]
+    fn foreign_game_archive_fails_before_parse_and_keeps_mod_identity() {
+        use crate::providers::{ModResolution, ModSpecification};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("AltIconsClasses_P.pak");
+        let mut file = fs::File::create(&path).unwrap();
+        let mut bundle = ModBundleWriter::new(&mut file, &[]).unwrap();
+        let foreign =
+            "RogueCore/Content/Character/Reclaimers/Icons/Icon_Reclaimer_Falconeer.uasset";
+        // Intentionally invalid header, and no .uexp: the path itself is conclusive.
+        bundle.write_file(b"not a UE4 asset", foreign).unwrap();
+        bundle.finish().unwrap();
+        drop(file);
+        let source = path.to_string_lossy().into_owned();
+        let info = ModInfo {
+            provider: "file",
+            name: "AltIconsClasses_P.pak".into(),
+            spec: ModSpecification::new(source.clone()),
+            resolution: ModResolution::unresolvable(source.into(), "AltIconsClasses_P.pak".into()),
+            versions: vec![],
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: None,
+        };
+        let cache = ModCache::new(dir.path(), [1; 32]);
+        for fingerprint in [None, Some(FingerprintedMod::open(&path).unwrap())] {
+            let error = ModPak::open(&info, &path, fingerprint, Some(&cache))
+                .err()
+                .expect("foreign project content must fail archive validation");
+            assert_eq!(error.mod_info().map(|info| &info.spec), Some(&info.spec));
+            assert!(matches!(
+                error,
+                IntegrationError::ModfileInvalidAssetPath { asset_path, .. } if asset_path == foreign
+            ));
         }
     }
 

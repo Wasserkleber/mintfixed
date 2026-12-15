@@ -130,6 +130,7 @@ pub(in crate::gui) enum ModErrorKind {
     UnsupportedUe4ss,
     MissingPak,
     Pak,
+    PakInspection,
     FileAccess,
     Provider,
     ProviderMetadata,
@@ -189,6 +190,7 @@ impl ModErrorKind {
             IntegrationError::ArchiveMissingPak => Self::MissingPak,
             IntegrationError::CtxtRepakError { .. }
             | IntegrationError::ModfileInvalidAssetPath { .. } => Self::Pak,
+            IntegrationError::ModfileAssetInspection { .. } => Self::PakInspection,
             IntegrationError::CtxtIoError { .. } | IntegrationError::IoError { .. } => {
                 Self::FileAccess
             }
@@ -318,6 +320,22 @@ impl StatusUiState {
     /// Successful installation validates only the archives actually selected for it.
     pub(in crate::gui) fn clear_validated_mod_errors(&mut self, validated: &[ProblematicModKey]) {
         self.mod_errors.retain(|(key, _)| !validated.contains(key));
+    }
+
+    /// A reused PAK was not scanned again. Keep its nonfatal inspection findings
+    /// until a new scan validates the relevant archive or its evidence changes.
+    pub(in crate::gui) fn clear_install_mod_errors(
+        &mut self,
+        validated: &[ProblematicModKey],
+        rescanned: bool,
+    ) {
+        if rescanned {
+            self.clear_validated_mod_errors(validated);
+        } else {
+            self.mod_errors.retain(|(key, error)| {
+                !validated.contains(key) || error.kind == ModErrorKind::PakInspection
+            });
+        }
     }
 
     pub(in crate::gui) fn append_matching_mod_errors(
@@ -552,6 +570,13 @@ pub(in crate::gui) fn confirmed_archive_evidence(
     error: &crate::integrate::IntegrationError,
     candidates: ArchiveEvidenceList,
 ) -> ArchiveEvidenceList {
+    confirmed_archive_evidence_for(std::slice::from_ref(error), candidates)
+}
+
+pub(in crate::gui) fn confirmed_archive_evidence_for(
+    errors: &[crate::integrate::IntegrationError],
+    candidates: ArchiveEvidenceList,
+) -> ArchiveEvidenceList {
     use crate::integrate::IntegrationError;
     fn matches_error(key: &ProblematicModKey, error: &IntegrationError) -> bool {
         if let IntegrationError::ArchiveErrors { errors } = error {
@@ -564,7 +589,9 @@ pub(in crate::gui) fn confirmed_archive_evidence(
     }
     candidates
         .into_iter()
-        .filter(|(key, evidence)| matches_error(key, error) && evidence.is_current())
+        .filter(|(key, evidence)| {
+            errors.iter().any(|error| matches_error(key, error)) && evidence.is_current()
+        })
         .collect()
 }
 
@@ -588,7 +615,10 @@ const ARCHIVE_ERROR_RECHECK: std::time::Duration = std::time::Duration::from_sec
 
 impl ModErrorKind {
     fn is_persistable(self) -> bool {
-        matches!(self, Self::UnsupportedUe4ss | Self::MissingPak | Self::Pak)
+        matches!(
+            self,
+            Self::UnsupportedUe4ss | Self::MissingPak | Self::Pak | Self::PakInspection
+        )
     }
 }
 
@@ -795,6 +825,56 @@ mod persistent_mod_error_tests {
             source: ModSpecification::new(path.to_string_lossy().into_owned()),
             stamp: ArchiveErrorStamp::read(path).unwrap(),
         }
+    }
+
+    #[test]
+    fn asset_inspection_warning_persists_on_pak_reuse_and_clears_after_rescan() {
+        use crate::integrate::IntegrationError;
+        use crate::providers::ModResolution;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unverified.pak");
+        std::fs::write(&path, b"archive under inspection").unwrap();
+        let source = ModSpecification::new(path.to_string_lossy().into_owned());
+        let info = ModInfo {
+            provider: "file",
+            name: "unverified.pak".into(),
+            spec: source.clone(),
+            versions: vec![],
+            resolution: ModResolution::unresolvable(
+                source.url.clone().into(),
+                "unverified.pak".into(),
+            ),
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: None,
+            modio_id: None,
+        };
+        let finding = IntegrationError::ModfileAssetInspection {
+            mod_info: Box::new(info.clone()),
+            count: 2,
+            details: "example parser error".into(),
+        };
+        let key = ProblematicModKey::archive(&info);
+        let mut status = StatusUiState::default();
+        status.record_integration_errors(&finding);
+        status.attach_archive_evidence(confirmed_archive_evidence_for(
+            &[finding],
+            vec![(
+                key.clone(),
+                ArchiveErrorEvidence::capture(&info, &path).unwrap(),
+            )],
+        ));
+        status.save_archive_errors(dir.path());
+        let mut status = StatusUiState::load_archive_errors(dir.path());
+        assert_eq!(
+            status.problematic_error_kind(&key),
+            ModErrorKind::PakInspection
+        );
+        status.clear_install_mod_errors(std::slice::from_ref(&key), false);
+        assert_eq!(status.problematic_errors().count(), 1);
+        status.clear_install_mod_errors(std::slice::from_ref(&key), true);
+        assert_eq!(status.problematic_errors().count(), 0);
     }
 
     #[test]

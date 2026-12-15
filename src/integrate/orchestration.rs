@@ -32,6 +32,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         bitfix_scripts_installed: 0,
         skipped,
         diagnostics_errors: Vec::new(),
+        mod_inspection_warnings: Vec::new(),
         bitfix_active: false,
         crash_reporter_installed: false,
         asset_conflicts: None,
@@ -354,10 +355,10 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         .into_iter()
         .map(|path| (path.to_ascii_lowercase(), path))
         .collect();
-    let mut selected_blueprints: HashMap<String, (&str, &blueprint_guard::BlueprintScan)> =
+    let mut selected_blueprints: HashMap<String, (usize, &blueprint_guard::BlueprintScan)> =
         HashMap::new();
     let mut seen_packages = HashSet::new();
-    for m in &paks {
+    for (mod_index, m) in paks.iter().enumerate() {
         for (normalized, package) in &m.packages {
             let stem = normalized.with_extension("").as_str().to_ascii_lowercase();
             if !seen_packages.insert(stem.clone()) {
@@ -365,7 +366,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             }
             match package {
                 Ok(package) => {
-                    selected_blueprints.insert(stem, (m.info.name.as_str(), &package.scan));
+                    selected_blueprints.insert(stem, (mod_index, &package.scan));
                 }
                 Err(error) => {
                     tracing::debug!(
@@ -393,6 +394,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         }
     }
     let mut rejected_blueprints = HashSet::new();
+    let mut blueprint_errors = std::collections::BTreeMap::<usize, Vec<String>>::new();
     let mut candidates = selected_blueprints.keys().cloned().collect::<Vec<_>>();
     candidates.sort();
     for stem in candidates {
@@ -405,7 +407,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         let Some(vanilla_exp_path) = vanilla_files.get(&format!("{stem}.uexp")) else {
             continue;
         };
-        let Some((mod_name, replacement)) = selected_blueprints.get(&stem) else {
+        let Some((mod_index, replacement)) = selected_blueprints.get(&stem) else {
             continue;
         };
         let needed = references
@@ -435,13 +437,15 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 .filter(|(source, _)| !rejected_blueprints.contains(source))
                 .map(|(source, _)| source.as_str())
                 .collect::<HashSet<_>>();
-            warn!(
-                "Blueprint dependency guard: excluded {} from mod '{}': unresolved imported SuperIndex symbol(s) [{}] required by {:?}; vanilla package retained",
-                stem,
-                mod_name,
+            let mut referers: Vec<_> = referers.into_iter().collect();
+            referers.sort_unstable();
+            let detail = format!(
+                "Incompatible Blueprint replacement {stem}: missing imported SuperIndex symbol(s) [{}] required by {}",
                 missing.join(", "),
-                referers
+                referers.join(", ")
             );
+            warn!(mod_name = %paks[*mod_index].info.name, "{detail}");
+            blueprint_errors.entry(*mod_index).or_default().push(detail);
             rejected_blueprints.insert(stem);
         }
     }
@@ -450,6 +454,23 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         selected_blueprints.len(),
         rejected_blueprints.len()
     );
+
+    // These failures depend on the enabled mod set and current game assets, so use
+    // the existing contextual mod error, not persisted archive-only evidence.
+    if !blueprint_errors.is_empty() {
+        let mut errors: Vec<_> = blueprint_errors
+            .into_iter()
+            .map(|(index, details)| IntegrationError::CtxtGenericError {
+                source: details.join("; ").into(),
+                mod_info: paks[index].info.clone().into(),
+            })
+            .collect();
+        return Err(if errors.len() == 1 {
+            errors.pop().expect("one Blueprint error")
+        } else {
+            IntegrationError::ArchiveErrors { errors }
+        });
+    }
 
     // Decide, in mod order, which file of which mod wins (first mod wins; the patched
     // vanilla packages keep their old last-wins handling) and add the registry rows.
@@ -478,6 +499,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mut kept_rows = 0;
     for (mod_index, m) in paks.iter().enumerate() {
         let mod_registry = mod_inputs::ModRegistry::load(m, &asset_registry);
+        let mut inspection_failures = Vec::new();
         for normalized in m.files.keys() {
             if blueprint_guard::rejected_sidecar(normalized.as_str(), &rejected_blueprints) {
                 continue;
@@ -500,6 +522,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 },
                 Err(err) => {
                     warn!("failed to parse asset {normalized}: {err}");
+                    inspection_failures.push(format!("{normalized}: {err}"));
                     continue;
                 }
             };
@@ -528,6 +551,26 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 source: e.into(),
                 mod_info: m.info.clone().into(),
             })?;
+        }
+
+        if !inspection_failures.is_empty() {
+            inspection_failures.sort_unstable();
+            let count = inspection_failures.len();
+            inspection_failures.truncate(5);
+            let mut details = inspection_failures.join("; ");
+            if count > inspection_failures.len() {
+                details.push_str(&format!(
+                    "; {} more (see mint.log)",
+                    count - inspection_failures.len()
+                ));
+            }
+            report
+                .mod_inspection_warnings
+                .push(IntegrationError::ModfileAssetInspection {
+                    mod_info: m.info.clone().into(),
+                    count,
+                    details,
+                });
         }
 
         for (normalized, pak_path) in &m.files {

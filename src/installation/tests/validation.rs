@@ -505,6 +505,7 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
         bitfix_scripts_installed: 0,
         skipped: selected.skipped,
         diagnostics_errors: Vec::new(),
+        mod_inspection_warnings: Vec::new(),
         bitfix_active: false,
         crash_reporter_installed: false,
         asset_conflicts: Some(0),
