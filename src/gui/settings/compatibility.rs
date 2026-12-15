@@ -62,42 +62,51 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
         .resizable(false)
         .default_width(420.0)
         .show(ctx, |ui| {
-            ui.label("Mintfixed is authoritative. Both native and shared files are saved automatically. External changes are backed up before replacement and are never automatically imported.");
-            ui.label(app.state.dirs.config_dir.display().to_string());
+            let path = app.state.dirs.config_dir.display().to_string();
             match &status {
                 Ok(s) => {
                     if s.changed() {
-                        ui.colored_label(ui.visuals().warn_fg_color, "Shared copies differ from the current Mintfixed configuration.");
+                        ui.colored_label(ui.visuals().warn_fg_color, "Not synchronized").on_hover_text(&path);
                     } else {
-                        ui.label("Shared configuration is synchronized.");
+                        ui.colored_label(ui.visuals().text_color(), "Synchronized").on_hover_text(&path);
                     }
                     ui.label(format!("config.json: {}", if !s.shared_config_exists { "missing" } else if s.config_changed { "different" } else { "synchronized" }));
                     ui.label(format!("mod_data.json: {}", if !s.shared_mod_data_exists { "missing" } else if s.mod_data_changed { "different" } else { "synchronized" }));
                     ui.label(format!("cache.json: {}", if !s.shared_cache_exists { "missing" } else if s.cache_changed { "different" } else { "synchronized" }));
                 }
-                Err(error) => { ui.colored_label(ui.visuals().error_fg_color, format!("Cannot inspect shared configuration: {error}")); }
+                Err(error) => { ui.colored_label(ui.visuals().error_fg_color, format!("Cannot inspect shared configuration: {error}")).on_hover_text(&path); }
             }
-            if ui.button("Refresh status").clicked() {
-                status = read_status(&app.state);
-            }
-            if ui.add_enabled(!busy, crate::gui::mint_text_button("Synchronize now")).clicked() {
-                retry = true;
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(crate::gui::mint_text_button("Refresh status")).clicked() {
+                    status = read_status(&app.state);
+                }
+                if ui.add_enabled(!busy, crate::gui::mint_text_button("Synchronize now"))
+                    .on_hover_text("Mintfixed is authoritative. Native and shared files are saved automatically. External changes are backed up before replacement, never imported automatically. Close other managers before synchronizing; they may not support this format.")
+                    .clicked() {
+                    retry = true;
+                }
+            });
             ui.separator();
-            ui.label("Import independent profile and group copies with their metadata. Existing profiles, settings and global Bitfix scripts are unchanged.");
-            if ui.add_enabled(!busy && status.as_ref().is_ok_and(|s| s.shared_mod_data_exists && s.mod_data_changed), crate::gui::mint_text_button("Import profile copies")).clicked() {
+            let import_help = "Import independent profile and group copies with their metadata. Existing profiles, settings and global Bitfix scripts are unchanged.";
+            if ui.add_enabled(!busy && status.as_ref().is_ok_and(|s| s.shared_mod_data_exists && s.mod_data_changed), crate::gui::mint_text_button("Import profile copies"))
+                .on_hover_text(import_help)
+                .on_disabled_hover_text("Requires changed shared mod data and no active operation.")
+                .clicked() {
                 import = true;
             }
-            if ui.add_enabled(!busy, crate::gui::mint_text_button("Import profiles from backup…")).clicked() {
+            if ui.add_enabled(!busy, crate::gui::mint_text_button("Import profiles from backup…"))
+                .on_hover_text(import_help)
+                .clicked() {
                 import_backup = true;
             }
-            if ui.button("Open backups").clicked() {
+            if ui.add(crate::gui::mint_text_button("Open backups"))
+                .on_hover_text("Shared files and backups may contain mod.io credentials. Review before sharing. Up to 50 configuration backups are kept; the cache keeps one external snapshot.")
+                .clicked() {
                 let root = app.state.dirs.config_dir.join("mintfixed-compatibility-backups");
                 if let Err(error) = std::fs::create_dir_all(&root).and_then(|_| opener::open(&root).map_err(|error| std::io::Error::other(error.to_string()))) {
                     LastAction::queue_failure(ctx, format!("Could not open configuration backups: {error}"));
                 }
             }
-            ui.label("Shared files and configuration backups may contain mod.io credentials. Up to 50 configuration backups are kept; the cache keeps one external snapshot. Shared files are exact native copies. Other managers may not support this format. Close other managers before using Mintfixed.");
         });
     let backup_path = if import_backup {
         rfd::FileDialog::new()
