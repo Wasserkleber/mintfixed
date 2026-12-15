@@ -199,6 +199,93 @@ fn short_tag(release: &mint_lib::update::GitHubRelease) -> String {
     format!("v{}", release.tag_name.trim_start_matches("mintfixed_"))
 }
 
+// Keep build details accessible without making the installed version a long row.
+fn compact_installed_version(version: &str) -> &str {
+    let version = version.strip_prefix("mintfixed ").unwrap_or(version);
+    version.split_once(" (").map_or(version, |(short, _)| short)
+}
+
+fn checked_age(seconds: u64) -> String {
+    match seconds {
+        0..=59 => "Checked just now".into(),
+        60..=3599 => format!("Checked {} min ago", seconds / 60),
+        3600..=86399 => format!("Checked {} h ago", seconds / 3600),
+        _ => format!("Checked {} d ago", seconds / 86400),
+    }
+}
+
+fn update_green(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(121, 177, 143)
+    } else {
+        Color32::from_rgb(38, 108, 70)
+    }
+}
+
+// A compact, font-independent external-link icon, with the normal release URL.
+fn release_notes_icon(ui: &mut egui::Ui, url: String, newer: bool) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    let green = update_green(ui.visuals().dark_mode);
+    let color = if response.hovered() || response.has_focus() {
+        crate::gui::widget_style::subheading_color(ui.visuals())
+    } else {
+        green
+    };
+    if ui.is_rect_visible(rect) {
+        let glyph = crate::gui::widget_style::PixelIcon::new(
+            ui,
+            egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)),
+            color,
+        );
+        glyph.line(&[
+            (8.0, 3.0),
+            (3.0, 3.0),
+            (3.0, 13.0),
+            (13.0, 13.0),
+            (13.0, 8.0),
+        ]);
+        glyph.line(&[(8.0, 2.0), (14.0, 2.0), (14.0, 8.0)]);
+        glyph.line(&[(14.0, 2.0), (7.0, 9.0)]);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                2.0,
+                egui::Stroke::new(1.0, green),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    let tooltip = if newer {
+        "Download update / release notes"
+    } else {
+        "Release notes"
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
+    if response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+    {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
+fn version_row(ui: &mut egui::Ui, index: usize, draw: impl FnOnce(&mut egui::Ui)) {
+    let fill = if index % 2 == 0 {
+        ui.visuals().faint_bg_color
+    } else {
+        Color32::TRANSPARENT
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(2)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(draw);
+        });
+}
+
 impl App {
     pub(in crate::gui) fn show_update_window(&mut self, ctx: &egui::Context, blocked: bool) {
         let requested = ctx.data_mut(|d| {
@@ -213,7 +300,6 @@ impl App {
         }
         let state = &mut self.update_state;
         let mut open = true;
-        let mut close = false;
         let mut check = false;
         let previous = state.prefs.clone();
         let mut changed = false;
@@ -225,44 +311,102 @@ impl App {
         egui::Window::new(title)
             .id(egui::Id::new("mintfixed_release_updates"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false).resizable(false).open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
             .show(ctx, |ui| {
-                ui.set_min_width(360.0);
-                ui.label(egui::RichText::new(format!("Installed: {}", mint_lib::built_info::version())).strong());
-                ui.separator();
-                if state.check_updates_rid.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Checking GitHub releases..."); }); }
-                if let Some(error) = &state.error { ui.colored_label(ui.visuals().warn_fg_color, "Could not check for updates."); ui.collapsing("Error details", |ui| { ui.label(error); }); }
+                ui.set_min_width(340.0);
+                ui.set_max_width(340.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let body = crate::gui::widget_style::body_text_color(ui.visuals());
+                let secondary = crate::gui::widget_style::secondary_text_color(ui.visuals());
+                let green = update_green(ui.visuals().dark_mode);
+                ui.visuals_mut().override_text_color = Some(body);
+                crate::gui::widget_style::apply_menu_selection(ui);
+                ui.visuals_mut().selection.stroke.color = green;
+
+                version_row(ui, 0, |ui| {
+                    ui.colored_label(secondary, "Installed");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let full = mint_lib::built_info::version();
+                        ui.add(egui::Label::new(egui::RichText::new(compact_installed_version(full)).color(body)).truncate())
+                            .on_hover_text(full);
+                    });
+                });
                 if let Some(status) = &state.status {
-                    for (name, release, newer) in [("Stable release", &status.stable, status.stable_new), ("Beta release", &status.beta, status.beta_new)] {
-                        if let Some(release) = release {
-                            ui.horizontal(|ui| {
-                                ui.label(name);
-                                let text = egui::RichText::new(short_tag(release)).strong();
-                                if newer { ui.label(text.color(if release.prerelease { ui.visuals().warn_fg_color } else { ui.visuals().hyperlink_color })); } else { ui.label(text); }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.hyperlink_to(if newer { "Download update / release notes" } else { "Release notes" }, release.url());
-                                let mut ignored = state.prefs.ignored.contains(&release.tag_name);
-                                if newer && ui.checkbox(&mut ignored, "Don't remind me").changed() {
-                                    if ignored { state.prefs.ignored.insert(release.tag_name.clone()); } else { state.prefs.ignored.remove(&release.tag_name); }
-                                    changed = true;
+                    for (index, (name, release, newer)) in [
+                        ("Stable", &status.stable, status.stable_new),
+                        ("Beta", &status.beta, status.beta_new),
+                    ].into_iter().enumerate() {
+                        version_row(ui, index + 1, |ui| {
+                            ui.colored_label(secondary, name);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if let Some(release) = release {
+                                    release_notes_icon(ui, release.url().to_string(), newer);
+                                    let color = if newer {
+                                        if release.prerelease { ui.visuals().warn_fg_color } else { green }
+                                    } else { body };
+                                    let version = short_tag(release);
+                                    let label = if newer { format!("{version} available") } else { version };
+                                    ui.add(egui::Label::new(egui::RichText::new(&label).color(color)).truncate())
+                                        .on_hover_text(label);
+                                } else {
+                                    ui.colored_label(secondary, "Not available");
                                 }
                             });
-                        } else { ui.label(format!("{name}: none published")); }
+                        });
+                        if let Some(release) = release && newer {
+                            let mut ignored = state.prefs.ignored.contains(&release.tag_name);
+                            if ui.checkbox(&mut ignored, "Don't remind me")
+                                .on_hover_text(format!("Suppress notifications for {}", short_tag(release)))
+                                .changed()
+                            {
+                                if ignored { state.prefs.ignored.insert(release.tag_name.clone()); }
+                                else { state.prefs.ignored.remove(&release.tag_name); }
+                                changed = true;
+                            }
+                        }
                     }
-                    if status.uncertain { ui.label("Release ancestry could not be verified for this development build; no unverified update is recommended."); }
-                    else if !status.stable_new && !status.beta_new && !status.development { ui.label("You are up to date."); }
-                    if status.beta_new { ui.weak("Beta builds may contain bugs."); }
+                    if status.uncertain {
+                        ui.colored_label(ui.visuals().warn_fg_color, "Release comparison unavailable")
+                            .on_hover_text("Release ancestry could not be verified for this development build; no unverified update is recommended.");
+                    } else if !status.stable_new && !status.beta_new && !status.development {
+                        ui.colored_label(green, "Up to date");
+                    }
+                    if status.beta_new {
+                        ui.colored_label(secondary, "Beta builds may contain bugs.");
+                    }
+                } else {
+                    for (index, name) in ["Stable", "Beta"].into_iter().enumerate() {
+                        version_row(ui, index + 1, |ui| {
+                            ui.colored_label(secondary, name);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(secondary, "Not checked");
+                            });
+                        });
+                    }
                 }
-                if let Some(checked) = state.last_checked { ui.weak(format!("Last checked {} seconds ago", checked.elapsed().unwrap_or_default().as_secs())); }
+                if let Some(error) = &state.error {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Update check failed");
+                    ui.collapsing("Error details", |ui| { ui.label(error); });
+                }
                 ui.separator();
-                changed |= ui.checkbox(&mut state.prefs.auto_check, "Automatically check on startup").changed();
-                changed |= ui.checkbox(&mut state.prefs.release_popup, "Show stable release notifications").changed();
-                changed |= ui.checkbox(&mut state.prefs.beta_popup, "Show beta release notifications").changed();
+                changed |= ui.checkbox(&mut state.prefs.auto_check, "Check on startup").changed();
+                changed |= ui.checkbox(&mut state.prefs.release_popup, "Stable release notifications").changed();
+                changed |= ui.checkbox(&mut state.prefs.beta_popup, "Beta release notifications").changed();
                 ui.separator();
                 ui.horizontal(|ui| {
                     check = ui.add_enabled(state.check_updates_rid.is_none(), crate::gui::mint_text_button("Check now")).clicked();
-                    if ui.button("Close").clicked() { close = true; }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if state.check_updates_rid.is_some() {
+                            ui.spinner();
+                            ui.colored_label(secondary, "Checking updates…");
+                        } else if let Some(checked) = state.last_checked {
+                            let seconds = checked.elapsed().unwrap_or_default().as_secs();
+                            ui.colored_label(secondary, checked_age(seconds))
+                                .on_hover_text(format!("Last checked {seconds} seconds ago"));
+                        }
+                    });
                 });
             });
         if changed && let Err(error) = state.prefs.save(&self.state) {
@@ -271,7 +415,7 @@ impl App {
                 "Could not save update preferences: {error}"
             )));
         }
-        state.window_open = open && !close;
+        state.window_open = open;
         if check {
             message::CheckUpdates::send(self, ctx);
         }
@@ -296,6 +440,20 @@ mod check_updates_tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn update_dialog_compacts_display_version_and_check_age() {
+        assert_eq!(
+            compact_installed_version("mintfixed v2.1.1 +41 commits (d7a6001, modified)"),
+            "v2.1.1 +41 commits"
+        );
+        assert_eq!(compact_installed_version("mintfixed v2.1.1"), "v2.1.1");
+        assert_eq!(compact_installed_version("custom"), "custom");
+        assert_eq!(checked_age(59), "Checked just now");
+        assert_eq!(checked_age(153), "Checked 2 min ago");
+        assert_eq!(checked_age(3600), "Checked 1 h ago");
+        assert_eq!(checked_age(86400), "Checked 1 d ago");
     }
 
     #[test]
