@@ -9,7 +9,7 @@
 // re-query becomes no-ops of the same memory size, so no other jump offset moves.
 use super::*;
 use unreal_asset::exports::Export;
-use unreal_asset::kismet::{ExJump, ExNothing, ExTrue};
+use unreal_asset::kismet::{ExFloatConst, ExJump, ExNothing, ExTrue};
 
 pub(crate) const SPAWN_MODS_PATH: &str = "FSD/Content/_AssemblyStorm/ModIntegration/MI_SpawnMods";
 
@@ -69,6 +69,126 @@ pub(crate) fn patch_spawn_mods<C: Read + Seek>(
         body..=body,
         std::iter::repeat_with(|| ExNothing::default().into()).take(QUERY_SIZE),
     );
+
+    // Diagnostics are best-effort: an unexpected asset shape must not prevent installation.
+    if let Err(error) = trace_keep_session(asset) {
+        warn!("could not instrument CheckKeepSession: {error}");
+    }
+    Ok(())
+}
+
+// CheckKeepSession writes ShouldKeepSession through an output parameter, then
+// returns void. Read the local bool copied into that parameter after assignment;
+// do not rerun GetFriendlyServerName or change the session decision.
+// The hook recognizes the marker and logs only changes, not every tick.
+fn session_output_assignment(code: &[KismetExpression]) -> Option<(usize, KismetExpression)> {
+    let mut matches = code.iter().enumerate().filter_map(|(index, ex)| {
+        let KismetExpression::ExLetBool(assignment) = ex else {
+            return None;
+        };
+        let KismetExpression::ExLocalOutVariable(output) = &*assignment.variable_expression else {
+            return None;
+        };
+        let field = output.variable.new.as_ref()?.path.last()?;
+        if !field.get_content(|name| name == "ShouldKeepSession")
+            || !matches!(
+                &*assignment.assignment_expression,
+                KismetExpression::ExLocalVariable(_)
+            )
+            || !matches!(code.get(index + 1), Some(KismetExpression::ExReturn(_)))
+        {
+            return None;
+        }
+        Some((index + 1, (*assignment.assignment_expression).clone()))
+    });
+    let result = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(result)
+}
+
+fn trace_keep_session<C: Read + Seek>(asset: &mut Asset<C>) -> Result<(), IntegrationError> {
+    let fail = |what: &str| IntegrationError::GenericError {
+        msg: format!("MI_SpawnMods.CheckKeepSession tracing: {what}"),
+    };
+    let code = function_code(asset, "CheckKeepSession").ok_or_else(|| fail("no bytecode"))?;
+    if code.iter().any(|ex| {
+        matches!(
+            ex,
+            KismetExpression::ExJump(_)
+                | KismetExpression::ExJumpIfNot(_)
+                | KismetExpression::ExComputedJump(_)
+                | KismetExpression::ExPushExecutionFlow(_)
+        )
+    }) {
+        return Err(fail("unexpected control flow"));
+    }
+    let (index, result) = session_output_assignment(code)
+        .ok_or_else(|| fail("expected ShouldKeepSession output assignment before return"))?;
+
+    let engine_function = |asset: &mut Asset<C>, class, name| {
+        get_import(
+            asset,
+            vec![
+                Import::new("/Script/CoreUObject", "Package", "/Script/Engine"),
+                Import::new("/Script/CoreUObject", "Class", class),
+                Import::new("/Script/CoreUObject", "Function", name),
+            ],
+        )
+    };
+    let build_string = engine_function(asset, "KismetStringLibrary", "BuildString_Bool");
+    let make_color = engine_function(asset, "KismetMathLibrary", "MakeColor");
+    let print = engine_function(asset, "KismetSystemLibrary", "PrintString");
+    let string = |value: &str| {
+        ExStringConst {
+            token: EExprToken::ExStringConst,
+            value: value.to_owned(),
+        }
+        .into()
+    };
+    let float = |value: f32| {
+        ExFloatConst {
+            token: EExprToken::ExFloatConst,
+            value: value.into(),
+        }
+        .into()
+    };
+
+    let message = ExCallMath {
+        token: EExprToken::ExCallMath,
+        stack_node: build_string,
+        parameters: vec![
+            string(""),
+            string("mintfixed.session.CheckKeepSession="),
+            result,
+            string(""),
+        ],
+    };
+    let color = ExCallMath {
+        token: EExprToken::ExCallMath,
+        stack_node: make_color,
+        parameters: vec![float(0.0), float(0.0), float(0.0), float(1.0)],
+    };
+    let trace = ExCallMath {
+        token: EExprToken::ExCallMath,
+        stack_node: print,
+        parameters: vec![
+            ExSelf {
+                token: EExprToken::ExSelf,
+            }
+            .into(),
+            message.into(),
+            ExFalse::default().into(),
+            ExFalse::default().into(),
+            color.into(),
+            float(0.0),
+        ],
+    };
+
+    function_code(asset, "CheckKeepSession")
+        .ok_or_else(|| fail("no bytecode after adding imports"))?
+        .insert(index, trace.into());
     Ok(())
 }
 
@@ -183,6 +303,54 @@ mod tests {
                 .iter()
                 .any(|ex| matches!(ex, KismetExpression::ExJump(j) if j.code_offset == LOOP_HEAD))
         );
+    }
+
+    #[test]
+    fn session_trace_preserves_return_and_supports_both_tagging_modes() {
+        for untagged in [false, true] {
+            let mut asset = read(UASSET, UEXP);
+            let original = function_code(&mut asset, "CheckKeepSession")
+                .unwrap()
+                .clone();
+            let (expected_index, _) = session_output_assignment(&original).unwrap();
+            patch_spawn_mods(&mut asset).unwrap();
+            if untagged {
+                keep_untagged_session(&mut asset).unwrap();
+            }
+            let print_index = asset
+                .imports
+                .iter()
+                .position(|i| i.object_name.get_content(|n| n == "PrintString"))
+                .map(|i| PackageIndex::from_import(i as i32).unwrap())
+                .unwrap();
+            let (mut uasset, mut uexp) = (Cursor::new(vec![]), Cursor::new(vec![]));
+            asset.write_data(&mut uasset, Some(&mut uexp)).unwrap();
+            let mut again = read(uasset.get_ref(), uexp.get_ref());
+            let code = function_code(&mut again, "CheckKeepSession").unwrap();
+            let index = code
+                .iter()
+                .position(|ex| {
+                    matches!(ex, KismetExpression::ExCallMath(call) if call.stack_node == print_index)
+                })
+                .unwrap();
+            assert_eq!(index, expected_index);
+            assert!(matches!(code[index + 1], KismetExpression::ExReturn(_)));
+            assert_eq!(code.len(), original.len() + 1);
+            // The diagnostic's bool argument is the local copied to the output.
+            let KismetExpression::ExCallMath(print) = &code[index] else {
+                panic!("expected PrintString");
+            };
+            let KismetExpression::ExCallMath(message) = &print.parameters[1] else {
+                panic!("expected BuildString_Bool");
+            };
+            let KismetExpression::ExLetBool(output) = &code[index - 1] else {
+                panic!("expected output assignment");
+            };
+            assert_eq!(&message.parameters[2], &*output.assignment_expression);
+            let mut original_code = code.clone();
+            original_code.remove(index);
+            assert!(session_output_assignment(&original_code).is_some());
+        }
     }
 
     // An untagged install keeps its session: CheckKeepSession's name test is `true` after a round-trip.

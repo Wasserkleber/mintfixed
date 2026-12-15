@@ -1,4 +1,4 @@
-use std::ffi::c_void;
+use std::{cell::RefCell, collections::VecDeque, ffi::c_void};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,13 @@ pub unsafe fn init_hooks() -> Result<()> {
                 )?
                 .enable()?;
         }
+        tracing::debug!("Server-name detour enabled");
+    } else {
+        tracing::warn!(
+            required = globals().meta.needs_modded_tag(),
+            resolution = ?globals().resolution.server_name,
+            "Server-name pattern unavailable; detour skipped"
+        );
     }
 
     crate::startup_checkpoint("Server-mods hook: checking resolved pattern");
@@ -50,13 +57,59 @@ pub unsafe fn init_hooks() -> Result<()> {
     Ok(())
 }
 
+const RECENT_NAME_LIMIT: usize = 32;
+
+#[derive(Default)]
+struct RecentNames(VecDeque<(Vec<u16>, Vec<u16>)>);
+
+impl RecentNames {
+    fn record(&mut self, original: &[u16], returned: &[u16]) -> bool {
+        if self
+            .0
+            .iter()
+            .any(|(a, b)| a.as_slice() == original && b.as_slice() == returned)
+        {
+            return false;
+        }
+        if self.0.len() == RECENT_NAME_LIMIT {
+            self.0.pop_front();
+        }
+        self.0.push_back((original.to_vec(), returned.to_vec()));
+        true
+    }
+}
+
+thread_local! {
+    static RECENT_NAMES: RefCell<RecentNames> = RefCell::default();
+}
+
+fn without_terminator(name: &[u16]) -> &[u16] {
+    name.strip_suffix(&[0]).unwrap_or(name)
+}
+
+fn trace_server_name(original: &[u16], returned: &[u16], required: bool) {
+    let original = without_terminator(original);
+    let returned = without_terminator(returned);
+    if RECENT_NAMES.with_borrow_mut(|names| names.record(original, returned)) {
+        tracing::debug!(
+            original = ?String::from_utf16_lossy(original),
+            returned = ?String::from_utf16_lossy(returned),
+            required,
+            "GetServerName runtime result"
+        );
+    }
+}
+
 fn detour_get_server_name(a: *const c_void, b: *const c_void) -> *const ue::FString {
     unsafe {
         let name = GetServerName.call(a, b).cast_mut().as_mut().unwrap();
         let Some(new_name) = globals().meta.tagged_server_name(name.as_slice()) else {
+            trace_server_name(name.as_slice(), name.as_slice(), false);
             return name;
         };
 
+        // Observe the exact UTF-16 output before mutating the engine-owned FString.
+        trace_server_name(name.as_slice(), &new_name, true);
         name.clear();
         name.extend_from_slice(new_name.as_slice());
         name.push(0);
@@ -245,6 +298,24 @@ struct FVariantDataValueBlob {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn server_name_trace_deduplicates_and_bounds_recent_pairs() {
+        let mut recent = RecentNames::default();
+        assert!(recent.record(&[1], &[2]));
+        assert!(!recent.record(&[1], &[2]));
+        assert!(recent.record(&[1], &[3]));
+        assert!(recent.record(&[2], &[3]));
+        assert!(!recent.record(&[1], &[2]));
+        for i in 0..RECENT_NAME_LIMIT as u16 {
+            assert!(recent.record(&[i + 10], &[0]));
+        }
+        assert_eq!(recent.0.len(), RECENT_NAME_LIMIT);
+        assert!(recent.record(&[1], &[2]));
+        assert_eq!(without_terminator(&[65, 0]), &[65]);
+        assert_eq!(without_terminator(&[]), &[]);
+    }
+
     const _: [u8; 0x20] = [0; std::mem::size_of::<FOnlineSessionSetting>()];
     const _: [u8; 0x18] = [0; std::mem::size_of::<FVariantData>()];
     const _: [u8; 0x10] = [0; std::mem::size_of::<FVariantDataValue>()];
