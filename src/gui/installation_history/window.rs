@@ -19,6 +19,7 @@ pub(in crate::gui) struct HistoryWindow {
     feedback: Option<String>,
     pending: Option<((usize, usize, u64), RevertAction)>,
     pending_snapshot: Option<(usize, Entry)>,
+    pending_batch: Option<(usize, Entry)>,
     snapshot_preview: Option<Result<installation_history::RestorePreview, String>>,
     snapshot_changes_expanded: bool,
     snapshot_versions_expanded: bool,
@@ -38,6 +39,7 @@ pub(in crate::gui) struct HistoryWindow {
     scope: HistoryScope,
     active_profile_id: Option<String>,
     selected: Option<usize>,
+    selected_snapshot: bool,
     selection_cleared_by_user: bool,
     selection_generation: u64,
     refresh_requested: bool,
@@ -190,6 +192,7 @@ impl HistoryWindow {
         self.open = false;
         self.pending = None;
         self.pending_snapshot = None;
+        self.pending_batch = None;
     }
 
     fn entry_visible(&self, entry: &Entry) -> bool {
@@ -231,26 +234,77 @@ impl HistoryWindow {
         }
     }
 
-    fn click_snapshot(&mut self, index: usize) {
+    // A single stored record can produce two independently selectable rows.
+    // Snapshot rows always describe the state AFTER the associated event.
+    fn timeline_row_visible(
+        &self,
+        index: usize,
+        snapshot: bool,
+        query: &str,
+        current_snapshot: Option<usize>,
+    ) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        if !self.entry_visible(entry) {
+            return false;
+        }
+        if snapshot {
+            entry.has_snapshot()
+                && !self.reversible_only
+                && self.category == Category::All
+                && (self.entry_matches(index, query, current_snapshot)
+                    || list::timeline_snapshot_title(entry, current_snapshot == Some(index))
+                        .0
+                        .to_lowercase()
+                        .contains(query))
+        } else {
+            (!entry.changes.is_empty() || !entry.has_snapshot())
+                && self.entry_matches(index, query, None)
+        }
+    }
+
+    fn select_timeline_row(&mut self, index: Option<usize>, snapshot: bool) {
+        if self.selected == index && index.is_some() && self.selected_snapshot != snapshot {
+            self.selection_generation = self.selection_generation.wrapping_add(1);
+        }
+        self.selected_snapshot = index.is_some() && snapshot;
+        self.select(index);
+    }
+
+    fn click_timeline_row(&mut self, index: usize, snapshot: bool) {
         self.pending = None;
         self.pending_snapshot = None;
-        let selected = selection::toggle_selection(self.selected, index);
+        self.pending_batch = None;
+        let selected = if self.selected_snapshot == snapshot {
+            selection::toggle_selection(self.selected, index)
+        } else {
+            Some(index)
+        };
         self.selection_cleared_by_user = selected.is_none();
-        self.select(selected);
+        self.select_timeline_row(selected, snapshot);
     }
 
     fn synchronize_selection(&mut self, query: &str, current_snapshot: Option<usize>) {
         if self.selection_cleared_by_user {
             return;
         }
-        let selected_visible = self
-            .selected
-            .is_some_and(|index| self.entry_matches(index, query, current_snapshot));
+        let selected_visible = self.selected.is_some_and(|index| {
+            self.timeline_row_visible(index, self.selected_snapshot, query, current_snapshot)
+        });
         if !selected_visible {
-            let selected = (0..self.entries.len())
-                .rev()
-                .find(|&index| self.entry_matches(index, query, current_snapshot));
-            self.select(selected);
+            // Prefer the event by default; a snapshot remains separately selectable.
+            let selected = (0..self.entries.len()).rev().find_map(|index| {
+                [false, true].into_iter().find_map(|snapshot| {
+                    self.timeline_row_visible(index, snapshot, query, current_snapshot)
+                        .then_some((index, snapshot))
+                })
+            });
+            if let Some((index, snapshot)) = selected {
+                self.select_timeline_row(Some(index), snapshot);
+            } else {
+                self.select_timeline_row(None, false);
+            }
         }
     }
 
@@ -274,6 +328,7 @@ impl HistoryWindow {
             self.selection_cleared_by_user = false;
             self.pending = None;
             self.pending_snapshot = None;
+            self.pending_batch = None;
             self.select(None);
         }
         let scope = self.scope;
@@ -282,6 +337,7 @@ impl HistoryWindow {
             self.selection_cleared_by_user = false;
             self.pending = None;
             self.pending_snapshot = None;
+            self.pending_batch = None;
             self.select(None);
         }
         ui.add_space(crate::gui::App::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
@@ -375,6 +431,7 @@ impl HistoryWindow {
             ctx.request_repaint();
         }
         self.confirm_pending(&ctx, state, busy);
+        self.confirm_batch(&ctx, state, busy);
         self.confirm_snapshot(&ctx, state, busy)
     }
 }
@@ -410,10 +467,10 @@ mod scope_tests {
         };
         window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(1));
-        window.click_snapshot(0);
+        window.click_timeline_row(0, false);
         window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(0));
-        window.click_snapshot(0);
+        window.click_timeline_row(0, false);
         let generation = window.selection_generation;
         for _ in 0..3 {
             window.synchronize_selection("", None);
@@ -426,7 +483,7 @@ mod scope_tests {
         window.synchronize_selection("", None);
         assert_eq!(window.selected, None);
         assert_eq!(window.selection_generation, generation);
-        window.click_snapshot(1);
+        window.click_timeline_row(1, false);
         window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(1));
     }
@@ -483,6 +540,35 @@ mod scope_tests {
         window.reversible_only = true;
         assert!(!window.entry_matches(1, "current configuration", Some(1)));
         assert!(!window.entry_matches(0, "pre-restore snapshot", Some(1)));
+    }
+
+    #[test]
+    fn event_and_snapshot_have_distinct_selection_and_filters() {
+        let mut window = HistoryWindow {
+            active_profile_id: Some("profile".into()),
+            entries: vec![search_entry(
+                None,
+                serde_json::json!([{"AddedToList": "a.pak"}]),
+            )],
+            ..Default::default()
+        };
+        assert!(window.timeline_row_visible(0, false, "", Some(0)));
+        assert!(window.timeline_row_visible(0, true, "", Some(0)));
+        window.synchronize_selection("", Some(0));
+        assert!(!window.selected_snapshot);
+        let generation = window.selection_generation;
+        window.click_timeline_row(0, true);
+        assert_eq!(window.selected, Some(0));
+        assert!(window.selected_snapshot);
+        assert_ne!(window.selection_generation, generation);
+        window.click_timeline_row(0, false);
+        assert!(!window.selected_snapshot);
+        assert_eq!(window.selected, Some(0));
+        window.click_timeline_row(0, false);
+        assert!(window.selected.is_none());
+        window.category = Category::Membership;
+        assert!(!window.timeline_row_visible(0, true, "", Some(0)));
+        assert!(window.timeline_row_visible(0, false, "", Some(0)));
     }
 
     #[test]

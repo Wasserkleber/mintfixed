@@ -31,7 +31,7 @@ pub(super) use persistence::record_with_context;
 pub(super) use persistence::record_with_context_policy;
 pub(crate) use persistence::{
     historical_specs, load, record_cache_update, record_dll_history, restore_snapshot,
-    revert_change,
+    revert_change, revert_event,
 };
 pub(crate) use recency::{RecentChanges, recent_changes};
 pub(crate) use reversal::{CacheVersionCapture, RevertAction};

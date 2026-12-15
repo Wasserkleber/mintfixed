@@ -176,6 +176,69 @@ fn identical_snapshot_restore_leaves_history_unchanged_but_allows_installation()
 }
 
 #[test]
+fn event_undo_is_atomic_and_preserves_unrelated_changes() {
+    let (_dir, mut state) = fixture();
+    set_mods(&mut state, &[SOURCE, "https://mod.io/g/drg/m/other#23"]);
+    install_record(&state, vec![]);
+    for row in &mut state.mod_data.get_active_profile_mut().mods {
+        if let ModOrGroup::Individual(mc) = row {
+            mc.enabled = false;
+        }
+    }
+    state.mod_data.save().unwrap();
+    install_record(&state, vec![]);
+    let entries = load(&state.dirs.data_dir).unwrap();
+    let index = entries.len() - 1;
+    let event = &entries[index];
+    assert_eq!(
+        event
+            .changes
+            .iter()
+            .filter(|change| matches!(change, Change::Reversible(_)))
+            .count(),
+        2
+    );
+    // A stale first action must roll back even if a later action could be undone.
+    if let ModOrGroup::Individual(mc) = &mut state.mod_data.get_active_profile_mut().mods[0] {
+        mc.enabled = true;
+    }
+    state.mod_data.save().unwrap();
+    let configuration = serde_json::to_value(&**state.mod_data).unwrap();
+    let history = fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap();
+    assert!(revert_event(&mut state, index, event).is_err());
+    assert_eq!(
+        serde_json::to_value(&**state.mod_data).unwrap(),
+        configuration
+    );
+    assert_eq!(
+        fs::read(state.dirs.data_dir.join(FILE_NAME)).unwrap(),
+        history
+    );
+    if let ModOrGroup::Individual(mc) = &mut state.mod_data.get_active_profile_mut().mods[0] {
+        mc.enabled = false;
+    }
+    state
+        .mod_data
+        .get_active_profile_mut()
+        .mods
+        .push(ModOrGroup::Individual(config(
+            "https://mod.io/g/drg/m/unrelated#24",
+        )));
+    state.mod_data.save().unwrap();
+    revert_event(&mut state, index, event).unwrap();
+    assert_eq!(state.mod_data.get_active_profile().mods.len(), 3);
+    assert!(
+        state
+            .mod_data
+            .get_active_profile()
+            .mods
+            .iter()
+            .all(|row| matches!(row, ModOrGroup::Individual(mc) if mc.enabled))
+    );
+    assert!(revert_event(&mut state, index, event).is_err());
+}
+
+#[test]
 fn restore_backup_itself_can_be_restored() {
     let (_dir, mut state) = fixture();
     set_mods(&mut state, &[OLD]);

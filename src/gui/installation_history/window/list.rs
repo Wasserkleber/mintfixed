@@ -24,7 +24,7 @@ impl HistoryWindow {
                     ui.set_min_height(row_height);
                     ui.colored_label(
                         crate::gui::widget_style::section_heading_color(ui.visuals()),
-                        "Snapshots",
+                        "Timeline",
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -54,118 +54,78 @@ impl HistoryWindow {
             .show(ui, |ui| {
                 let mut count = 0;
                 for (index, entry) in self.entries.iter().enumerate().rev() {
-                    if !self.entry_matches(index, query, current_snapshot) {
-                        continue;
-                    }
-                    let change_query =
-                        snapshot_query(entry, query, current_snapshot == Some(index));
-                    let matches = entry
-                        .changes
-                        .iter()
-                        .filter(|change| self.matching(change, change_query))
-                        .count();
-                    let visual_index = count;
-                    count += 1;
-                    let active = self.selected == Some(index);
-                    let visuals = ui.visuals();
-                    let foreground = if active {
-                        visuals.text_color()
-                    } else {
-                        visuals.widgets.inactive.text_color()
-                    };
-                    let secondary = crate::gui::widget_style::secondary_text_color(visuals);
-                    let font_id = egui::TextStyle::Button.resolve(ui.style());
-                    let mut label = egui::text::LayoutJob::default();
-                    label.wrap.max_rows = 2;
-                    let (historical_title, historical_kind) = entry_snapshot_title(entry);
-                    let current = current_snapshot == Some(index);
-                    let (title, title_kind) = if current {
-                        (
-                            "Current configuration".to_owned(),
-                            Some("Current configuration"),
-                        )
-                    } else {
-                        (historical_title.clone(), historical_kind)
-                    };
-                    let title_color = title_kind.map_or_else(
-                        || {
-                            if active {
-                                foreground
-                            } else {
-                                crate::gui::widget_style::heading_color(ui.visuals())
-                            }
-                        },
-                        |kind| change_color(ui, kind),
-                    );
-                    let visible_title = fit_snapshot_title(ui, &title, &font_id, title_color);
-                    let mut tooltip_title = title.clone();
-                    if current {
-                        tooltip_title.push('\n');
-                        tooltip_title.push_str(&historical_title);
-                    }
-                    if let Some(note) = entry.snapshot_note.as_deref()
-                        && note != historical_title
-                        && !matches!(
-                            note,
-                            "Restored configuration" | "Restored configuration (recorded versions)"
-                        )
-                    {
-                        tooltip_title.push('\n');
-                        tooltip_title.push_str(note);
-                    }
-                    label.append(
-                        &format!("{visible_title}\n"),
-                        0.0,
-                        egui::TextFormat {
-                            font_id: font_id.clone(),
-                            color: title_color,
-                            ..Default::default()
-                        },
-                    );
-                    let summary =
-                        snapshot_change_summary(entry.changes.len(), matches, historical_kind);
-                    let age = age_label(entry.unix_seconds);
-                    let subtitle = match &summary {
-                        Some(summary) => format!("{age} · {summary}"),
-                        None => age,
-                    };
-                    let tooltip_summary = summary
-                        .as_ref()
-                        .map_or_else(String::new, |summary| format!("\n{summary}"));
-                    label.append(
-                        &subtitle,
-                        0.0,
-                        egui::TextFormat {
-                            font_id,
-                            color: secondary,
-                            ..Default::default()
-                        },
-                    );
-                    let response = ui
-                        .push_id(index, |ui| {
-                            ui.with_layout(
-                                egui::Layout::top_down(egui::Align::Min)
-                                    .with_main_justify(false)
-                                    .with_cross_justify(true),
-                                |ui| {
-                                    crate::gui::widget_style::history_list_row(
-                                        ui,
-                                        visual_index,
-                                        active,
-                                        label,
-                                    )
-                                    .on_hover_text(format!(
-                                        "{}\n{}{tooltip_summary}",
-                                        tooltip_title,
-                                        snapshot_timestamp(entry.unix_seconds)
-                                    ))
-                                },
-                            )
-                            .inner
-                        })
-                        .inner;
-                    if response.clicked() {
-                        selected = Some(index);
+                    // Newest-first: the resulting state sits directly ABOVE its event.
+                    for snapshot in [true, false] {
+                        if !self.timeline_row_visible(index, snapshot, query, current_snapshot) {
+                            continue;
+                        }
+                        let current = current_snapshot == Some(index);
+                        let active = self.selected == Some(index)
+                            && self.selected_snapshot == snapshot;
+                        let (title, kind) = if snapshot {
+                            timeline_snapshot_title(entry, current)
+                        } else {
+                            entry_snapshot_title(entry)
+                        };
+                        let visuals = ui.visuals();
+                        let title_color = kind.map_or_else(
+                            || crate::gui::widget_style::heading_color(visuals),
+                            |kind| change_color(ui, kind),
+                        );
+                        let secondary = crate::gui::widget_style::secondary_text_color(visuals);
+                        let font_id = egui::TextStyle::Button.resolve(ui.style());
+                        let age = age_label(entry.unix_seconds);
+                        let subtitle = if snapshot {
+                            format!("{age} · Saved state")
+                        } else {
+                            let change_query = snapshot_query(entry, query, false);
+                            let matches = entry.changes.iter()
+                                .filter(|change| self.matching(change, change_query)).count();
+                            let summary = snapshot_change_summary(entry.changes.len(), matches, kind)
+                                .unwrap_or_default();
+                            format!("{age} · {summary}")
+                        };
+                        let mut label = egui::text::LayoutJob::default();
+                        label.wrap.max_rows = 2;
+                        let visible = fit_snapshot_title(ui, &title, &font_id, title_color, if snapshot { 0.0 } else { 12.0 });
+                        label.append(
+                            &format!("{visible}\n"),
+                            0.0,
+                            egui::TextFormat { font_id: font_id.clone(), color: title_color, ..Default::default() },
+                        );
+                        label.append(
+                            &subtitle,
+                            0.0,
+                            egui::TextFormat { font_id, color: secondary, ..Default::default() },
+                        );
+                        let tooltip = if snapshot {
+                            "Saved configuration after the event. Restore replaces the entire profile."
+                        } else {
+                            "Recorded event. Undo reverses its changes without restoring a snapshot."
+                        };
+                        // Distinct row IDs prevent the event and its state sharing click/hover state.
+                        let response = ui.push_id((index, snapshot), |ui| {
+                            ui.horizontal(|ui| {
+                                if !snapshot {
+                                    ui.add_space(12.0);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Min)
+                                        .with_main_justify(false)
+                                        .with_cross_justify(true),
+                                    |ui| crate::gui::widget_style::history_list_row(
+                                        ui, count, active, label,
+                                    ).on_hover_text(format!(
+                                        "{title}\n{}\n{tooltip}",
+                                        snapshot_timestamp(entry.unix_seconds),
+                                    )),
+                                ).inner
+                            }).inner
+                        }).inner;
+                        count += 1;
+                        if response.clicked() {
+                            selected = Some((index, snapshot));
+                        }
                     }
                 }
                 if count == 0 {
@@ -174,17 +134,33 @@ impl HistoryWindow {
                     } else if self.entries.is_empty() {
                         "No recorded installations yet."
                     } else {
-                        "No changes match your filters."
+                        "No events or snapshots match your filters."
                     });
                 }
             });
-        if let Some(index) = selected {
-            self.click_snapshot(index);
+        if let Some((index, snapshot)) = selected {
+            self.click_timeline_row(index, snapshot);
         }
     }
 }
 
-// Snapshot titles describe recorded changes, not filtered subsets.
+pub(super) fn timeline_snapshot_title(entry: &Entry, current: bool) -> (String, Option<&str>) {
+    if current {
+        return (
+            "Current configuration".into(),
+            Some("Current configuration"),
+        );
+    }
+    if let Some(note) = entry.snapshot_note.as_deref() {
+        let (title, kind) = snapshot_note_title(note);
+        if matches!(kind, Some("Initial configuration" | "Pre-restore snapshot")) {
+            return (title.to_owned(), kind);
+        }
+    }
+    ("Snapshot after changes".into(), None)
+}
+
+// Event titles describe recorded changes, not filtered subsets.
 fn snapshot_kind(change: &Change) -> (&str, String) {
     change_display(change)
 }
@@ -309,9 +285,10 @@ fn fit_snapshot_title(
     title: &str,
     font: &egui::FontId,
     color: egui::Color32,
+    inset: f32,
 ) -> String {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let width = (ui.available_width() - 2.0 * ui.spacing().button_padding.x - 4.0).max(0.0);
+    let width = (ui.available_width() - inset - 2.0 * ui.spacing().button_padding.x - 4.0).max(0.0);
     let fits = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), color)

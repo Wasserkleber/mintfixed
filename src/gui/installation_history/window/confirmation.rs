@@ -150,7 +150,7 @@ impl HistoryWindow {
                 ui.set_min_width(width);
                 ui.set_max_width(width);
                 ui.heading(
-                    egui::RichText::new("Restore snapshot?")
+                    egui::RichText::new("Restore saved state?")
                         .color(crate::gui::widget_style::heading_color(ui.visuals())),
                 );
                 ui.add_space(4.0);
@@ -280,11 +280,86 @@ impl HistoryWindow {
         false
     }
 
+    pub(super) fn confirm_batch(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {
+        let Some((index, entry)) = self.pending_batch.clone() else {
+            return;
+        };
+        if self.snapshot_opened_this_frame(ctx.input(|input| input.time)) {
+            ctx.request_repaint();
+            return;
+        }
+        let actions: Vec<_> = entry
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Reversible(action) if action.reverted_at.is_none() => Some(action),
+                _ => None,
+            })
+            .collect();
+        let read_only = entry
+            .changes
+            .iter()
+            .filter(|change| !matches!(change, Change::Reversible(_)))
+            .count();
+        let modal = egui::Modal::new(egui::Id::new("history-batch-undo")).show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.heading("Undo event changes?");
+            ui.label(format!("Undo {} reversible changes without restoring the entire profile.", actions.len()));
+            if read_only > 0 {
+                ui.weak(format!("{read_only} read-only changes will not be undone."));
+            }
+            if actions.iter().any(|action| action.edits_shared_group()) {
+                ui.colored_label(ui.visuals().warn_fg_color, "Shared group changes also affect other profiles.");
+            }
+            ui.weak("If any remaining action conflicts or needs a missing file, nothing is changed. Install mods afterwards to apply the result.");
+            egui::ScrollArea::vertical().id_salt("batch-undo-changes").max_height(240.0).show(ui, |ui| {
+                for action in &actions {
+                    ui.label(action.summary.replace(" → ", " to "));
+                }
+            });
+            ui.horizontal(|ui| {
+                let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
+                let confirm = ui.add_enabled(!busy && self.loading.is_none() && !actions.is_empty(), crate::gui::mint_text_button("Undo changes")).clicked();
+                (cancel, confirm)
+            }).inner
+        });
+        let (cancel, confirm) = modal.inner;
+        if confirm {
+            self.feedback = match installation_history::revert_event(state, index, &entry) {
+                Ok(warning) => {
+                    if let Some(current) = self.entries.get_mut(index) {
+                        for change in &mut current.changes {
+                            if let Change::Reversible(action) = change
+                                && action.reverted_at.is_none()
+                            {
+                                action.reverted_at = Some(
+                                    SystemTime::now()
+                                        .duration_since(SystemTime::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_secs(),
+                                );
+                            }
+                        }
+                    }
+                    if warning.is_none() {
+                        self.refresh(&state.dirs.data_dir);
+                        ctx.request_repaint();
+                    }
+                    warning
+                }
+                Err(error) => Some(format!("Could not undo event: {error}")),
+            };
+            self.pending_batch = None;
+        } else if cancel || modal.should_close() {
+            self.pending_batch = None;
+        }
+    }
+
     pub(super) fn confirm_pending(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {
         if let Some((location, action)) = self.pending.clone() {
             let modal = egui::Modal::new(egui::Id::new("mintfixed-history-revert-confirm")).show(ctx, |ui| {
                 ui.set_max_width(380.0);
-                ui.heading("Revert this change?");
+                ui.heading("Undo this change?");
                 ui.label(action.summary.replace(" → ", " to "));
                 if action.edits_shared_group() {
                     ui.colored_label(ui.visuals().warn_fg_color, "This also updates other profiles using the shared group.");
@@ -296,7 +371,7 @@ impl HistoryWindow {
                 ).on_hover_text("Download and verify the exact historical file if missing.").clicked();
                 let buttons = ui.horizontal(|ui| {
                     let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
-                    let confirm = ui.add_enabled(!busy && self.loading.is_none(), crate::gui::mint_text_button("Revert change")).clicked();
+                    let confirm = ui.add_enabled(!busy && self.loading.is_none(), crate::gui::mint_text_button("Undo change")).clicked();
                     (cancel, confirm)
                 }).inner;
                 (buttons, recover)

@@ -543,7 +543,11 @@ impl RevertAction {
         matches!(&self.edit, Edit::GroupVersion { .. })
     }
 
-    pub(crate) fn apply(&self, state: &mut State) -> Result<(), String> {
+    pub(in crate::state::installation_history) fn apply_to(
+        &self,
+        state: &State,
+        data: &mut ModData_v0_1_0,
+    ) -> Result<(), String> {
         if self.reverted_at.is_some() {
             return Err("This change has already been reverted".into());
         }
@@ -594,7 +598,7 @@ impl RevertAction {
                 Edit::Restore { target, .. } | Edit::Delete { target, .. } => target,
                 _ => return Err("Invalid group restoration data".into()),
             };
-            validate_group_digest(&state.mod_data, target, expected)?;
+            validate_group_digest(data, target, expected)?;
         }
         let restore_spec = match &self.edit {
             Edit::Restore { value, .. } => row_spec(value),
@@ -624,13 +628,6 @@ impl RevertAction {
         {
             return Err("Original local source file is missing; restore it first".into());
         }
-        let mut data = (**state.mod_data).clone();
-        apply_edit(&mut data, &self.edit)?;
-        let previous = std::mem::replace(&mut **state.mod_data, data);
-        if let Err(error) = state.mod_data.save() {
-            **state.mod_data = previous;
-            return Err(error.to_string());
-        }
-        Ok(())
+        apply_edit(data, &self.edit)
     }
 }

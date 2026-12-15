@@ -742,14 +742,62 @@ pub(crate) fn revert_change(
     location: (usize, usize, u64),
     action: &RevertAction,
 ) -> Result<Option<String>, String> {
+    revert_actions(state, &[(location, action)], None)
+}
+
+/// Undo all remaining reversible actions from one event. Read-only actions are
+/// intentionally excluded; a conflict in any remaining action aborts the batch.
+pub(crate) fn revert_event(
+    state: &mut crate::state::State,
+    index: usize,
+    expected: &Entry,
+) -> Result<Option<String>, String> {
+    let actions: Vec<_> = expected
+        .changes
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, change)| match change {
+            Change::Reversible(action) if action.reverted_at.is_none() => {
+                Some(((index, i, expected.unix_seconds), action.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    if actions.is_empty() {
+        return Err("No reversible changes remain".into());
+    }
+    revert_actions(state, &actions, Some((index, expected)))
+}
+
+fn revert_actions(
+    state: &mut crate::state::State,
+    actions: &[((usize, usize, u64), &RevertAction)],
+    expected_event: Option<(usize, &Entry)>,
+) -> Result<Option<String>, String> {
     let dir = state.dirs.data_dir.clone();
     let _writer = lock_history_writer()?;
     let mut history = read_history(&dir)?;
+    if let Some((index, expected)) = expected_event {
+        history
+            .entries
+            .get(index)
+            .filter(|entry| {
+                entry.unix_seconds == expected.unix_seconds
+                    && entry.profile_id == expected.profile_id
+                    && entry.global == expected.global
+                    && entry.same_snapshot(expected)
+                    && entry.changes == expected.changes
+            })
+            .ok_or("History changed; refresh and select the event again")?;
+    }
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    mark_reverted(&mut history, location, action, now)?;
+    for (location, action) in actions {
+        mark_reverted(&mut history, *location, action, now)?;
+    }
     let previous = (**state.mod_data).clone();
     let active = previous
         .try_get_active_profile()
@@ -757,7 +805,19 @@ pub(crate) fn revert_change(
         .ok_or("Active profile is missing")?;
     let version = mint_lib::built_info::version().to_owned();
     shared_groups::record_observed(&mut history, &previous, &active, &version, now);
-    action.apply(state)?;
+    // Stage every inverse on a clone. No config or history is saved unless
+    // all existing individual safety checks succeed.
+    let mut restored = previous.clone();
+    for (_, action) in actions {
+        action
+            .apply_to(state, &mut restored)
+            .map_err(|error| format!("{}: {error}", action.summary))?;
+    }
+    **state.mod_data = restored;
+    if let Err(error) = state.mod_data.save() {
+        **state.mod_data = previous;
+        return Err(error.to_string());
+    }
     let before_groups = shared_groups::observe(&previous);
     let after_groups = shared_groups::observe(&state.mod_data);
     let mut shared_changes = shared_groups::differences(&before_groups, &after_groups);

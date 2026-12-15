@@ -29,16 +29,18 @@ impl HistoryWindow {
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         if let Some((index, entry)) = entry
+                            && self.selected_snapshot
                             && entry.has_snapshot()
                             && ui
                                 .add_enabled(
                                     !busy
                                         && self.pending.is_none()
                                         && self.pending_snapshot.is_none()
+                                        && self.pending_batch.is_none()
                                         && self.loading.is_none(),
-                                    crate::gui::mint_text_button("Restore snapshot"),
+                                    crate::gui::mint_text_button("Restore state"),
                                 )
-                                .on_hover_text("Restore the snapshot and install mods")
+                                .on_hover_text("Restore the entire saved state after this event and install mods")
                                 .clicked()
                         {
                             self.pending_snapshot = Some((index, entry.clone()));
@@ -49,19 +51,34 @@ impl HistoryWindow {
                             self.snapshot_version_check = None;
                             self.snapshot_restore_error = None;
                         }
+                        if let Some((index, entry)) = entry
+                            && !self.selected_snapshot
+                        {
+                            let undoable = entry.changes.iter().filter(|change| {
+                                matches!(change, Change::Reversible(action) if action.reverted_at.is_none())
+                            }).count();
+                            if undoable > 1 && ui.add_enabled(
+                                !busy && self.pending.is_none() && self.pending_snapshot.is_none()
+                                    && self.pending_batch.is_none() && self.loading.is_none(),
+                                crate::gui::mint_text_button("Undo changes"),
+                            ).on_hover_text("Undo all remaining reversible changes in this event, not the whole profile").clicked() {
+                                self.pending_batch = Some((index, entry.clone()));
+                                self.snapshot_opened_at = Some(ui.input(|input| input.time));
+                            }
+                        }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.colored_label(
                                 crate::gui::widget_style::section_heading_color(ui.visuals()),
-                                "Changes",
+                                if self.selected_snapshot { "Snapshot" } else { "Changes" },
                             );
                             if let Some((_, entry)) = entry {
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "{} · {}",
-                                            age_label(entry.unix_seconds),
-                                            change_count(entry.changes.len())
-                                        ))
+                                        egui::RichText::new(if self.selected_snapshot {
+                                            age_label(entry.unix_seconds)
+                                        } else {
+                                            format!("{} · {}", age_label(entry.unix_seconds), change_count(entry.changes.len()))
+                                        })
                                         .weak(),
                                     )
                                     .truncate(),
@@ -75,15 +92,24 @@ impl HistoryWindow {
             ui.weak(if self.entries.is_empty() {
                 "The first verified installation establishes the comparison baseline."
             } else {
-                "Select an installation to inspect its changes."
+                "Select an event or a saved configuration."
             });
             return;
         };
+        if self.selected_snapshot {
+            let (title, kind) =
+                super::list::timeline_snapshot_title(entry, current_snapshot == Some(index));
+            let color = kind.map_or_else(
+                || crate::gui::widget_style::heading_color(ui.visuals()),
+                |kind| change_color(ui, kind),
+            );
+            ui.colored_label(color, title);
+            return;
+        }
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())
             .max(0.0);
-        let change_query =
-            super::list::snapshot_query(entry, query, current_snapshot == Some(index));
+        let change_query = super::list::snapshot_query(entry, query, false);
         let mut requested = None;
         // Keep the scrollbar outside the History row action hit targets.
         let previous_scroll_style = ui.spacing().scroll;
@@ -160,8 +186,8 @@ impl HistoryWindow {
                                                 }
                                                 Change::Reversible(action) => {
                                                     if ui.add_enabled(
-                                                        !busy && self.pending.is_none() && self.pending_snapshot.is_none() && self.loading.is_none(),
-                                                        crate::gui::mint_text_button("Revert"),
+                                                        !busy && self.pending.is_none() && self.pending_snapshot.is_none() && self.pending_batch.is_none() && self.loading.is_none(),
+                                                        crate::gui::mint_text_button("Undo"),
                                                     ).on_hover_text("Reverse this configuration change only").clicked() {
                                                         requested = Some(((index, change_index, entry.unix_seconds), (**action).clone()));
                                                     }
