@@ -11,11 +11,12 @@ impl App {
             }
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let install_label = self.install_toolbar_label(pending, "Install mods");
                     let install_button = if pending {
-                        mint_text_button(RichText::new("Install mods").color(ui.visuals().warn_fg_color))
+                        mint_text_button(RichText::new(install_label).color(ui.visuals().warn_fg_color))
                             .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
                     } else {
-                        mint_text_button("Install mods")
+                        mint_text_button(install_label)
                     };
                     let tooltip = if pending {
                         self.install_state.installation_tracker.tooltip()

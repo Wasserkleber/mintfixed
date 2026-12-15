@@ -1608,6 +1608,7 @@ impl App {
                     } else {
                         "Install mods"
                     };
+                    let install_label = self.install_toolbar_label(pending, install_label);
                     let button = if pending {
                         mint_text_button(RichText::new(install_label).color(ui.visuals().warn_fg_color))
                             .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))

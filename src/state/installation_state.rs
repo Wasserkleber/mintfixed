@@ -1212,12 +1212,14 @@ impl Tracker {
             return None;
         }
         let mut lines = vec!["Installation required".to_owned()];
-        lines.extend(
-            reasons
-                .iter()
-                .take(MAX_VISIBLE)
-                .map(|reason| format!("- {reason}")),
-        );
+        lines.extend(reasons.iter().take(MAX_VISIBLE).map(|reason| {
+            let description = if reason == "No verified installation record" {
+                "Previous installation could not be verified"
+            } else {
+                reason.as_str()
+            };
+            format!("- {description}")
+        }));
         if reasons.len() > MAX_VISIBLE {
             let remaining = reasons.len() - MAX_VISIBLE;
             lines.push(format!("+{remaining} more (see Diagnostics)"));
@@ -1640,6 +1642,22 @@ mod tests {
         assert_eq!(
             diagnostic_fallbacks(&["No verified installation record".into()], &[]).len(),
             1
+        );
+    }
+
+    #[test]
+    fn installation_state_tooltip_explains_missing_verification_record() {
+        let tracker = Tracker {
+            reasons: vec!["No verified installation record".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            tracker.tooltip(),
+            "Installation required\n- Previous installation could not be verified"
+        );
+        assert_eq!(
+            tracker.pending_reasons(),
+            &["No verified installation record".to_owned()]
         );
     }
 

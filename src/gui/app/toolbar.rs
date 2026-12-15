@@ -51,7 +51,64 @@ pub(in crate::gui) fn show_bottom_toolbar<R>(
     response
 }
 
+fn install_button_label(
+    pending: bool,
+    has_installation: bool,
+    installing: bool,
+    normal: &'static str,
+) -> &'static str {
+    if installing {
+        "Installing..."
+    } else if pending && has_installation {
+        "Apply changes"
+    } else {
+        normal
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn install_button_labels_follow_installation_state() {
+    for normal in [
+        "Install mods",
+        "Install mods and Bitfix",
+        "Install mods and DLLs",
+        "Install mods and Crash Reporter",
+    ] {
+        assert_eq!(install_button_label(false, false, false, normal), normal);
+        assert_eq!(install_button_label(true, false, false, normal), normal);
+        assert_eq!(install_button_label(false, true, false, normal), normal);
+        assert_eq!(
+            install_button_label(true, true, false, normal),
+            "Apply changes"
+        );
+        assert_eq!(
+            install_button_label(false, true, true, normal),
+            "Installing..."
+        );
+    }
+}
+
 impl App {
+    pub(in crate::gui) fn install_toolbar_label(
+        &self,
+        pending: bool,
+        normal: &'static str,
+    ) -> &'static str {
+        let installing = self.install_state.integrate_rid.is_some();
+        // Only probe the existing output when a pending change could affect the label.
+        let has_installation = pending
+            && !installing
+            && self
+                .state
+                .config
+                .drg_pak_path
+                .as_ref()
+                .and_then(|path| mint_lib::DRGInstallation::from_pak_path(path).ok())
+                .is_some_and(|installation| installation.paks_path().join("mods_P.pak").is_file());
+        install_button_label(pending, has_installation, installing, normal)
+    }
+
     pub(in crate::gui) fn frame_toolbar(&mut self, ctx: &egui::Context) {
         // The record is invalidated before installation starts. Do not treat
         // that temporary state as pending changes or verify files being written.
@@ -123,14 +180,16 @@ impl App {
                         !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
                         |ui| {
                             ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
+                                let install_label = self
+                                    .install_toolbar_label(pending_installation, "Install mods");
                                 let install_button = if pending_installation {
                                     crate::gui::mint_text_button(
-                                        RichText::new("Install mods")
+                                        RichText::new(install_label)
                                             .color(ui.visuals().warn_fg_color),
                                     )
                                     .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
                                 } else {
-                                    crate::gui::mint_text_button("Install mods")
+                                    crate::gui::mint_text_button(install_label)
                                 };
                                 let mut button =
                                     ui.add(install_button)
