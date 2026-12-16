@@ -214,7 +214,7 @@ fn checked_age(seconds: u64) -> String {
     }
 }
 
-fn update_green(dark: bool) -> Color32 {
+pub(super) fn update_green(dark: bool) -> Color32 {
     if dark {
         Color32::from_rgb(121, 177, 143)
     } else {
@@ -270,7 +270,7 @@ fn release_notes_icon(ui: &mut egui::Ui, url: String, newer: bool) {
     }
 }
 
-fn version_row(ui: &mut egui::Ui, index: usize, draw: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn version_row(ui: &mut egui::Ui, index: usize, draw: impl FnOnce(&mut egui::Ui)) {
     let fill = if index.is_multiple_of(2) {
         ui.visuals().faint_bg_color
     } else {

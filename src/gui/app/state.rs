@@ -44,6 +44,8 @@ pub(in crate::gui) struct InstallUiState {
         Option<MessageHandle<HashMap<ModSpecification, SpecFetchProgress>>>,
     // Tracks only installations started by Update Cache, not manual installations.
     pub(in crate::gui) cache_install_rid: Option<RequestID>,
+    pub(in crate::gui) cache_version_updates:
+        Vec<crate::gui::dialogs::cache_updates::VersionChange>,
     pub(in crate::gui) cache_install_notice: Option<String>,
     pub(in crate::gui) cache_install_details: Option<String>,
     pub(in crate::gui) cache_install_locations: Vec<unavailable_mods::Location>,
@@ -71,6 +73,7 @@ impl Default for InstallUiState {
             pak_fix_scan: None,
             pak_fix_identities: None,
             cache_install_rid: None,
+            cache_version_updates: Vec::new(),
             cache_install_notice: None,
             cache_install_details: None,
             cache_install_locations: Vec::new(),

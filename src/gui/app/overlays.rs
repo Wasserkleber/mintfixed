@@ -88,7 +88,19 @@ impl App {
             reporter_open,
             self.install_operation_busy(),
         );
-        self.show_update_window(ctx, blocked);
+        // Cache updates describe refreshed metadata, not installation results.
+        // Show them while the automatic installation runs, but yield to recovery
+        // and crash/provider prompts. Release notifications wait their turn.
+        let cache_popup_blocked = recovery_open
+            || crash_open
+            || reporter_open
+            || self.window_provider_parameters.is_some()
+            || self.pak_fix_downloading();
+        self.show_cache_updates_window(ctx, cache_popup_blocked);
+        self.show_update_window(
+            ctx,
+            blocked || !self.install_state.cache_version_updates.is_empty(),
+        );
         if self.consolidation.is_none() {
             self.show_bitfix_conflict(ctx);
             self.show_native_mods(ctx);

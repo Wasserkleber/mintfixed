@@ -1,4 +1,5 @@
 //! dialogs GUI modules.
+pub(in crate::gui) mod cache_updates;
 pub(in crate::gui) mod group_removal;
 pub(in crate::gui) mod pak_fix_identity;
 pub(in crate::gui) mod pak_fix_recommendations;

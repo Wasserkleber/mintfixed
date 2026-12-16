@@ -1,6 +1,7 @@
 use super::{Message, MessageHandle};
 use crate::gui::app::state::ProblematicModKey;
 use crate::gui::diagnostics::{DiagnosticFailure, DiagnosticTarget};
+use crate::gui::dialogs::cache_updates::{self, VersionChange};
 use crate::gui::{App, LastAction, WindowProviderParameters, request_counter::RequestID};
 use crate::providers::{ModSpecification, ModStore, ProviderError};
 use std::collections::BTreeSet;
@@ -10,6 +11,7 @@ use tracing::{error, info, warn};
 pub struct UpdateCache {
     rid: RequestID,
     recovered_metadata: Vec<u32>,
+    version_changes: Vec<VersionChange>,
     history_capture: Vec<crate::state::installation_history::CacheVersionCapture>,
     // (references still missing metadata, cached mods, unavailable mod.io slugs)
     result: Result<(usize, usize, usize), ProviderError>,
@@ -24,6 +26,7 @@ impl UpdateCache {
         let history_capture =
             crate::state::installation_history::CacheVersionCapture::capture(&app.state);
         let referenced = crate::mod_identity::all_specs(&app.state.mod_data);
+        let before = cache_updates::capture(&referenced, &store);
         let strict = app.state.config.strict_cache_update;
         let mut retry_metadata = Vec::new();
         for id in app.status_state.metadata_failure_ids() {
@@ -46,12 +49,13 @@ impl UpdateCache {
             let res = async {
                 store.update_cache(&update).await?;
                 let mut missing = referenced
-                    .into_iter()
+                    .iter()
                     .filter(|spec| crate::providers::modio::is_valid_modio_url(&spec.url))
                     .filter(|spec| !store.has_cached_modio_metadata(spec))
                     // An unavailable mod is asked about on the same retry
                     // interval as in update_cache.
                     .filter(|spec| store.modio_retry_due(spec))
+                    .cloned()
                     .collect::<Vec<_>>();
                 missing.sort_by(|a, b| a.url.cmp(&b.url));
                 info!("recovering metadata for {} mod.io entries", missing.len());
@@ -131,16 +135,23 @@ impl UpdateCache {
                 Ok::<(usize, usize, usize), ProviderError>((remaining, cached, unavailable))
             }
             .await;
+            let version_changes = if res.is_ok() {
+                cache_updates::changes(before, cache_updates::capture(&referenced, &store))
+            } else {
+                Vec::new()
+            };
             tx.send(Message::UpdateCache(UpdateCache {
                 rid,
                 result: res,
                 recovered_metadata,
+                version_changes,
                 history_capture,
             }))
             .await
             .unwrap();
             ctx.request_repaint();
         });
+        app.install_state.cache_version_updates.clear();
         app.install_state.cache_recovery_progress = None;
         app.install_state.cache_recovery_last_advance = None;
         app.status_state.last_action = None;
@@ -153,6 +164,7 @@ impl UpdateCache {
 
     pub(super) fn receive(self, app: &mut App) {
         if Some(self.rid) == app.install_state.update_rid.as_ref().map(|r| r.rid) {
+            app.install_state.cache_version_updates = self.version_changes;
             if self.result.is_ok() && app.state.config.installation_history_enabled {
                 match crate::state::installation_history::record_cache_update(
                     &app.state.dirs.data_dir,
