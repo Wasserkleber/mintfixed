@@ -157,7 +157,46 @@ fn provider_not_found_message(url: &str) -> String {
     format!("could not find mod provider for {url}")
 }
 
+// Only transport failures, not HTTP status errors, decoding, or invalid URLs.
+pub(crate) fn is_transport_error(error: &reqwest::Error) -> bool {
+    !error.is_builder()
+        && !error.is_redirect()
+        && !error.is_status()
+        && !error.is_decode()
+        && (error.is_connect() || error.is_timeout() || error.is_body() || error.is_request())
+}
+
 impl ProviderError {
+    /// A failed request is not evidence that a specific mod is broken or missing.
+    pub(crate) fn network_failure_message(&self) -> Option<&'static str> {
+        let message = match self {
+            Self::DrgModioError { .. } | Self::ModCtxtModioError { .. } => {
+                "Could not reach mod.io."
+            }
+            Self::RequestFailed { .. } | Self::ResponseError { .. } | Self::FetchError { .. } => {
+                "Network request failed."
+            }
+            _ => return None,
+        };
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(error) = cause {
+            if let Some(error) = error.downcast_ref::<reqwest::Error>()
+                && is_transport_error(error)
+            {
+                return Some(message);
+            }
+            // Some middleware versions forward source() past the reqwest error.
+            if let Some(reqwest_middleware::Error::Reqwest(error)) =
+                error.downcast_ref::<reqwest_middleware::Error>()
+                && is_transport_error(error)
+            {
+                return Some(message);
+            }
+            cause = error.source();
+        }
+        None
+    }
+
     /// mod.io error reference 11005 means an expired or revoked access token.
     /// Do not confuse other authentication or permission errors with expiry.
     pub(crate) fn is_expired_modio_token(&self) -> bool {

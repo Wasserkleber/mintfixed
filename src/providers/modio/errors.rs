@@ -55,6 +55,8 @@ pub(crate) fn is_unavailable_error(error: &ProviderError) -> bool {
 pub enum DrgModioError {
     #[snafu(display("missing OAuth token"))]
     MissingOauthToken,
+    #[snafu(display("could not initialize mod.io HTTP client: {source}"))]
+    HttpClientInit { source: reqwest::Error },
     #[snafu(display("mod.io error: {source}"))]
     GenericModioError { source: modio::Error },
     #[snafu(display("failed to perform basic mod.io probe: {source}"))]
@@ -107,9 +109,10 @@ impl DrgModioError {
             | Self::FetchModFileFailed { source, .. }
             | Self::FetchModFailed { source, .. }
             | Self::FetchDependenciesFailed { source, .. } => source.error_ref() == Some(11005),
-            Self::MissingOauthToken | Self::GenericError { .. } | Self::ModFileNotFound { .. } => {
-                false
-            }
+            Self::MissingOauthToken
+            | Self::HttpClientInit { .. }
+            | Self::GenericError { .. }
+            | Self::ModFileNotFound { .. } => false,
         }
     }
 

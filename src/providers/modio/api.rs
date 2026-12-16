@@ -47,16 +47,12 @@ impl Middleware for LoggingMiddleware {
                         .and_then(|value| value.parse::<u64>().ok())
                 }
                 Err(reqwest_middleware::Error::Reqwest(error))
-                    if error.is_connect()
-                        || error.is_timeout()
-                        || error.is_body()
-                        || error.is_request() =>
+                    if crate::providers::is_transport_error(error) =>
                 {
-                    warn!(
-                        "transient mod.io request failure at {}: {error}",
-                        req.url().path()
-                    );
-                    None
+                    // A disconnected client must not sit through the HTTP status
+                    // retry backoff. The next explicit action can retry normally.
+                    warn!("mod.io transport failure at {}: {error}", req.url().path());
+                    return res;
                 }
                 _ => return res,
             };
@@ -129,7 +125,11 @@ pub trait DrgModio: Sync + Send {
 #[async_trait::async_trait]
 impl DrgModio for modio::Modio {
     fn with_parameters(parameters: &HashMap<String, String>) -> Result<Self, DrgModioError> {
-        let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .map_err(|source| DrgModioError::HttpClientInit { source })?;
+        let client = reqwest_middleware::ClientBuilder::new(http)
             .with::<LoggingMiddleware>(Default::default())
             .build();
         let modio = modio::Modio::new(
@@ -391,6 +391,7 @@ mod http_tests {
                     .unwrap()
                     .unwrap_err()
                     .into();
+            assert_eq!(error.network_failure_message(), None);
             assert_eq!(
                 error.is_expired_modio_token(),
                 expected,
@@ -483,6 +484,42 @@ mod http_tests {
         reqwest_middleware::ClientBuilder::new(reqwest::Client::new())
             .with(middleware)
             .build()
+    }
+
+    #[tokio::test]
+    async fn connection_failure_skips_retry_backoff_and_is_not_a_mod_error() {
+        use crate::providers::ProviderError;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let client = modio::Modio::host(
+            host,
+            modio::Credentials::with_token("".to_owned(), "test-token"),
+            reqwest_middleware::ClientBuilder::new(http)
+                .with::<LoggingMiddleware>(Default::default())
+                .build(),
+        )
+        .unwrap();
+        // The ordinary first retry delay is 2s; a connection refusal must
+        // finish without waiting for it, even with the default retry policy.
+        let error: ProviderError =
+            tokio::time::timeout(Duration::from_millis(1500), DrgModio::check(&client))
+                .await
+                .expect("connection failure entered retry backoff")
+                .unwrap_err()
+                .into();
+        assert_eq!(
+            error.network_failure_message(),
+            Some("Could not reach mod.io.")
+        );
+        assert!(!error.is_expired_modio_token());
+        assert!(!crate::providers::modio::is_unavailable_error(&error));
     }
 
     #[tokio::test]

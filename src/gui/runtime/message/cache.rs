@@ -243,7 +243,9 @@ impl UpdateCache {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    if let Some(action) = app.modio_not_found_action(&e) {
+                    if let Some(message) = e.network_failure_message() {
+                        app.status_state.last_action = Some(LastAction::failure(message.into()));
+                    } else if let Some(action) = app.modio_not_found_action(&e) {
                         app.status_state.last_action = Some(action);
                     } else if !app.report_expired_modio_token(&e) {
                         let id = e.opt_mod_id();

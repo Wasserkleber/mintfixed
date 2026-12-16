@@ -197,6 +197,33 @@ fn cache_with_gone_mod() -> ProviderCache {
     cache
 }
 
+#[tokio::test]
+async fn fully_cached_mod_and_dependency_resolve_without_network() {
+    let cache = cache_with_gone_mod();
+    // No API expectations: any network call fails the test.
+    let provider = ModioProvider::new(MockDrgModio::new());
+    for (url, expected_id, dependency_count) in [
+        ("https://mod.io/g/drg/m/working", 2, 1),
+        ("https://mod.io/g/drg/m/library", 3, 0),
+    ] {
+        let mut spec = ModSpecification::new(url.into());
+        loop {
+            match provider
+                .resolve_mod(&spec, false, cache.clone())
+                .await
+                .unwrap()
+            {
+                ModResponse::Redirect(next) => spec = next,
+                ModResponse::Resolve(info) => {
+                    assert_eq!(info.modio_id, Some(expected_id));
+                    assert_eq!(info.suggested_dependencies.len(), dependency_count);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Mock where every cached mod has an update and `refused` fails with `error`.
 fn mock_refusing(refused: u32, error: fn() -> DrgModioError) -> MockDrgModio {
     let mut mock = MockDrgModio::new();

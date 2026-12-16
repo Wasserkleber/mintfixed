@@ -274,6 +274,14 @@ impl Integrate {
                     // The worker has already logged the full original error.
                     app.status_state.last_action = Some(LastAction::game_files_in_use(&source));
                 }
+                Err(IntegrationError::ProviderError { source })
+                    if source.network_failure_message().is_some() =>
+                {
+                    tracing::error!("Installation failed: {source}");
+                    app.status_state.last_action = Some(LastAction::failure(
+                        source.network_failure_message().unwrap().into(),
+                    ));
+                }
                 Err(e) => {
                     let expired_token = match &e {
                         IntegrationError::ProviderError { source } => {

@@ -279,7 +279,11 @@ impl ResolveMods {
                             Some(LastAction::failure("no provider".into()));
                     }
                     Err(error) => {
-                        if !app.report_expired_modio_token(&error) {
+                        tracing::error!("Bitfix addition failed: {error}");
+                        if let Some(message) = error.network_failure_message() {
+                            app.status_state.last_action =
+                                Some(LastAction::failure(message.into()));
+                        } else if !app.report_expired_modio_token(&error) {
                             app.status_state
                                 .record_problematic_mod(error.opt_mod_id(), error.to_string());
                             app.status_state.last_action =
@@ -442,7 +446,9 @@ impl ResolveMods {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    if let Some(action) = app.modio_not_found_action(&e) {
+                    if let Some(message) = e.network_failure_message() {
+                        app.status_state.last_action = Some(LastAction::failure(message.into()));
+                    } else if let Some(action) = app.modio_not_found_action(&e) {
                         app.status_state.last_action = Some(action);
                     } else if !app.report_expired_modio_token(&e) {
                         app.status_state
