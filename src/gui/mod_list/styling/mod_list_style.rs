@@ -4,6 +4,36 @@ use eframe::egui::{self, Color32, Ui};
 
 pub(in crate::gui) use crate::state::group_palette::COLOR_OPTIONS;
 
+pub(in crate::gui) const COLOR_MENU_ROW_WIDTH: f32 = 112.0;
+pub(in crate::gui) const COLOR_MENU_ROW_HEIGHT: f32 = 18.0;
+
+// A floating scrollbar expands over the right-aligned row controls. Use a
+// compact solid scrollbar for the Mods, Bitfix and DLL lists only, preserving
+// each list's original UI ID.
+pub(in crate::gui) fn with_mod_list_scroll_style<R>(
+    ui: &mut Ui,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let previous = ui.spacing().scroll;
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating = false;
+    scroll.bar_width = 6.0;
+    scroll.bar_inner_margin = 4.0;
+    scroll.bar_outer_margin = 0.0;
+    let result = contents(ui);
+    ui.spacing_mut().scroll = previous;
+    result
+}
+
+/// Use the same non-overlay scrollbar across the three main mod lists.
+pub(in crate::gui) fn show_mod_list_scroll<R>(
+    ui: &mut Ui,
+    scroll: egui::ScrollArea,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::containers::scroll_area::ScrollAreaOutput<R> {
+    with_mod_list_scroll_style(ui, |ui| scroll.show(ui, contents))
+}
+
 fn accent(color: &str) -> Option<Color32> {
     Some(match color {
         "red" => Color32::from_rgb(217, 94, 95),
@@ -229,7 +259,7 @@ pub(in crate::gui) fn color_menu_option(
     let foreground = color_key
         .map(|key| swatch_color(Some(key), dark))
         .unwrap_or_else(|| ui.visuals().text_color());
-    let size = egui::vec2(112.0, 18.0);
+    let size = egui::vec2(COLOR_MENU_ROW_WIDTH, COLOR_MENU_ROW_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -298,5 +328,40 @@ mod group_palette_tests {
             assert!(accent(key).is_some(), "missing group accent: {key}");
         }
         assert_eq!(COLOR_OPTIONS.len(), 16);
+    }
+}
+
+#[cfg(test)]
+mod main_list_scroll_tests {
+    use super::*;
+
+    #[test]
+    fn list_scroll_style_preserves_ids_and_does_not_leak() {
+        for salt in [
+            "scroll_area",
+            "mintfixed_bitfix_scripts_page",
+            "mintfixed_native_mods_page",
+        ] {
+            let ctx = egui::Context::default();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let original = ui.spacing().scroll;
+                    let expected_id = ui.make_persistent_id(egui::Id::new(salt));
+                    let output = show_mod_list_scroll(
+                        ui,
+                        egui::ScrollArea::vertical().id_salt(salt),
+                        |ui| {
+                            let style = ui.spacing().scroll;
+                            assert!(!style.floating);
+                            assert_eq!(style.bar_width, 6.0);
+                            assert_eq!(style.bar_inner_margin, 4.0);
+                            assert_eq!(style.allocated_width(), 10.0);
+                        },
+                    );
+                    assert_eq!(output.id, expected_id);
+                    assert_eq!(ui.spacing().scroll, original);
+                });
+            });
+        }
     }
 }

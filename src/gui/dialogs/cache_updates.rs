@@ -89,7 +89,7 @@ impl App {
         let width = (ctx.screen_rect().width() - 40.0).clamp(200.0, 420.0);
         let max_height = (ctx.screen_rect().height() - 150.0).clamp(80.0, 320.0);
         let title = egui::RichText::new("Mod updates")
-    .color(widget_style::heading_color(&ctx.style().visuals));
+            .color(widget_style::heading_color(&ctx.style().visuals));
         egui::Window::new(title)
             .id(egui::Id::new("mintfixed_cache_version_updates_compact"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -148,18 +148,12 @@ impl App {
                                 let half = (arrow.width() * 0.3).min(5.0);
                                 let tip = center + egui::vec2(half, 0.0);
                                 let stroke = egui::Stroke::new(1.0, secondary);
-                                ui.painter().line_segment(
-                                    [center - egui::vec2(half, 0.0), tip],
-                                    stroke,
-                                );
-                                ui.painter().line_segment(
-                                    [tip - egui::vec2(3.0, 3.0), tip],
-                                    stroke,
-                                );
-                                ui.painter().line_segment(
-                                    [tip - egui::vec2(3.0, -3.0), tip],
-                                    stroke,
-                                );
+                                ui.painter()
+                                    .line_segment([center - egui::vec2(half, 0.0), tip], stroke);
+                                ui.painter()
+                                    .line_segment([tip - egui::vec2(3.0, 3.0), tip], stroke);
+                                ui.painter()
+                                    .line_segment([tip - egui::vec2(3.0, -3.0), tip], stroke);
                                 let label = if change.before == change.after {
                                     format!("{} (new file)", change.after)
                                 } else {

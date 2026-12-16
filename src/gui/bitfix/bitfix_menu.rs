@@ -702,9 +702,10 @@ impl App {
             let mut removed = Vec::new();
             let mut visible = 0;
             let mut move_request = None;
-            egui::ScrollArea::vertical()
-                .id_salt("mintfixed_bitfix_scripts_page")
-                .show(ui, |ui| {
+            mod_list_style::show_mod_list_scroll(
+                ui,
+                egui::ScrollArea::vertical().id_salt("mintfixed_bitfix_scripts_page"),
+                |ui| {
                     let mut target = None;
                     for (index, mc) in self.state.mod_data.bitfix_scripts.iter_mut().enumerate() {
                         let name = script_display_name(&mc.spec.url).to_owned();
@@ -828,7 +829,8 @@ impl App {
                             "No matching scripts."
                         });
                     }
-                });
+                },
+            );
             // Commit only after traversal. Resolve the stable ID against the live list.
             // Never combine a reorder with a removal using stale row indices.
             if can_reorder && removed.is_empty()

@@ -906,7 +906,7 @@ impl App {
         } else {
             scroll
         };
-        scroll.show(ui, |ui| {
+        mod_list_style::show_mod_list_scroll(ui, scroll, |ui| {
             group_controls::auto_scroll(ui, profile_name, sorting_config.is_none());
             if let Some(profile) = profiles.get_mut(profile) {
                 ui_profile(ui, profile);

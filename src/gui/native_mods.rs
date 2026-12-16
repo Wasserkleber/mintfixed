@@ -1238,9 +1238,10 @@ impl App {
             {
                 egui::DragAndDrop::clear_payload(ctx);
             }
-            egui::ScrollArea::vertical()
-                .id_salt("mintfixed_native_mods_page")
-                .show(ui, |ui| {
+            mod_list_style::show_mod_list_scroll(
+                ui,
+                egui::ScrollArea::vertical().id_salt("mintfixed_native_mods_page"),
+                |ui| {
                     let mut visible = 0;
                     let mut target = None;
                     for row in &rows {
@@ -1412,7 +1413,8 @@ impl App {
                                 }
                             });
                     }
-                });
+                },
+            );
         });
         if browse
             && let Some(files) = rfd::FileDialog::new()

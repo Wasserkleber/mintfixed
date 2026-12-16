@@ -158,6 +158,7 @@
                                     .and_then(|group| group.tint_color.clone());
                                 let (title_response, requested_color, remove_description, error_clicked) = group_header::render_contents(
                                     ui,
+                                    egui::Id::new(("mintfixed-group-color-popup", profile_name, group_entry_id.as_str())),
                                     group_title,
                                     group_member_count,
                                     group_issue_tooltip.as_deref(),
