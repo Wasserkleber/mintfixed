@@ -10,6 +10,7 @@ impl eframe::App for App {
         }
         self.prepare_diagnostics_lint();
         self.frame_begin(ctx);
+        self.poll_mod_updates(ctx);
         self.installation_history.poll_recovery(ctx);
         self.prepare_diagnostics_lint();
         self.sync_profile_status(ctx);

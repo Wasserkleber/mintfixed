@@ -358,6 +358,16 @@ impl App {
                 .insert(profile.to_owned(), (revision, issues));
         }
         let issues = &self.profile_issues[profile].1;
+        let updates: std::collections::BTreeMap<_, _> =
+            if self.state.mod_data.active_profile == profile_name {
+                self.mod_updates
+                    .visible
+                    .iter()
+                    .map(|(spec, update)| (spec.clone(), update.tooltip()))
+                    .collect()
+            } else {
+                Default::default()
+            };
         let ModData {
             profiles, groups, ..
         } = self.state.mod_data.deref_mut().deref_mut();
@@ -365,6 +375,7 @@ impl App {
         struct Ctx {
             needs_save: bool,
             open_badge_diagnostics: Option<crate::gui::diagnostics::BadgeDiagnostic>,
+            open_updates: bool,
             toggle_sorted_group: bool,
             show_target: Option<unavailable_mods::ResolvedTarget>,
             scroll_to_match: bool,
@@ -376,6 +387,7 @@ impl App {
         let mut ctx = Ctx {
             needs_save: false,
             open_badge_diagnostics: None,
+            open_updates: false,
             toggle_sorted_group: false,
             show_target: self
                 .status_state
@@ -875,6 +887,8 @@ impl App {
         }
         if let Some(section) = ctx.open_badge_diagnostics {
             self.open_mod_error_diagnostics(ui.ctx(), section);
+        } else if ctx.open_updates {
+            self.open_update_diagnostics(ui.ctx());
         }
         ctx.file_group
     }

@@ -208,10 +208,11 @@ enum OverviewRow {
     ModErrors,
     Versions,
     Metadata,
+    Updates,
 }
 
 impl OverviewRow {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::ModErrors,
         Self::Unavailable,
         Self::Dependencies,
@@ -220,6 +221,7 @@ impl OverviewRow {
         Self::Conflicts,
         Self::Fixes,
         Self::Installation,
+        Self::Updates,
     ];
 
     fn title(self) -> &'static str {
@@ -233,6 +235,7 @@ impl OverviewRow {
             Self::Conflicts => "Installed PAK conflicts",
             Self::Fixes => "PAK fix recommendations",
             Self::Installation => "Installation state",
+            Self::Updates => "Available updates",
         }
     }
 
@@ -272,6 +275,10 @@ impl OverviewRow {
                 line((-3.5, 3.5), (3.5, -3.5));
             }
 
+            Self::Updates => {
+                line((0., 5.), (0., -5.));
+                path(&[(-4., -1.), (0., -5.), (4., -1.)]);
+            }
             Self::Metadata => {
                 painter.circle_stroke(center, 5.5, stroke);
                 line((0., -3.), (0., 0.));
@@ -417,7 +424,11 @@ fn overview_row_with_actions(
     // Separate fixed hit targets for header actions; no overlapping toggle response.
     let mut click_rect = rect;
     if recheck_enabled.is_some() {
-        click_rect.max.x -= 48.0_f32.min(rect.width());
+        click_rect.max.x -= if matches!(row, OverviewRow::Updates) {
+            24.0_f32.min(rect.width())
+        } else {
+            48.0_f32.min(rect.width())
+        };
     }
     let response = ui
         .interact(click_rect, id.with("header"), egui::Sense::click())
@@ -493,37 +504,56 @@ fn overview_row_with_actions(
     );
     let mut recheck = false;
     if let Some(enabled) = recheck_enabled {
-        let button_width = ((rect.right() - click_rect.right()) * 0.5).max(0.0);
-        let browse_rect = egui::Rect::from_min_max(
-            egui::pos2(click_rect.right(), rect.top()),
-            egui::pos2(click_rect.right() + button_width, rect.bottom()),
-        );
-        let recheck_rect =
-            egui::Rect::from_min_max(egui::pos2(browse_rect.right(), rect.top()), rect.max);
-        if pak_fix_header_button(
-            ui,
-            browse_rect,
-            id.with("browse-pak-fixes"),
-            egui::Image::new(egui::include_image!(
-                "../../../assets/icons/pak_fix_browse.svg"
-            )),
-            true,
-            "Browse PAK fixes",
-        ) {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(
-                "https://github.com/Elytras/drg-pakfixes",
-            ));
+        if matches!(row, OverviewRow::Updates) {
+            let button_rect =
+                egui::Rect::from_min_max(egui::pos2(click_rect.right(), rect.top()), rect.max);
+            recheck = pak_fix_header_button(
+                ui,
+                button_rect,
+                id.with("update-cache"),
+                egui::Image::new(egui::include_image!(
+                    "../../../assets/icons/pak_fix_recheck.svg"
+                )),
+                enabled && ui.is_enabled(),
+                if enabled {
+                    "Update cache"
+                } else {
+                    "Wait for the current operation to finish or configure the DRG path in Settings."
+                },
+            );
+        } else {
+            let button_width = ((rect.right() - click_rect.right()) * 0.5).max(0.0);
+            let browse_rect = egui::Rect::from_min_max(
+                egui::pos2(click_rect.right(), rect.top()),
+                egui::pos2(click_rect.right() + button_width, rect.bottom()),
+            );
+            let recheck_rect =
+                egui::Rect::from_min_max(egui::pos2(browse_rect.right(), rect.top()), rect.max);
+            if pak_fix_header_button(
+                ui,
+                browse_rect,
+                id.with("browse-pak-fixes"),
+                egui::Image::new(egui::include_image!(
+                    "../../../assets/icons/pak_fix_browse.svg"
+                )),
+                true,
+                "Browse PAK fixes",
+            ) {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(
+                    "https://github.com/Elytras/drg-pakfixes",
+                ));
+            }
+            recheck = pak_fix_header_button(
+                ui,
+                recheck_rect,
+                id.with("recheck-pak-fixes"),
+                egui::Image::new(egui::include_image!(
+                    "../../../assets/icons/pak_fix_recheck.svg"
+                )),
+                enabled,
+                "Recheck local and upstream PAK fixes",
+            );
         }
-        recheck = pak_fix_header_button(
-            ui,
-            recheck_rect,
-            id.with("recheck-pak-fixes"),
-            egui::Image::new(egui::include_image!(
-                "../../../assets/icons/pak_fix_recheck.svg"
-            )),
-            enabled,
-            "Recheck local and upstream PAK fixes",
-        );
     }
     if open {
         egui::Frame::new()
@@ -673,6 +703,7 @@ impl App {
         let mut remove_error_target = None;
         let mut show_lint = false;
         let mut rescan_conflicts = false;
+        let mut update_cache_requested = false;
         // Keep wheel scrolling, but allocate no scrollbar or hover gutter.
         let mut painted_offset = 0.0;
         let scroll_output = egui::ScrollArea::vertical()
@@ -841,6 +872,55 @@ impl App {
                 }
                 }
             });
+            {
+                let mut unique = std::collections::BTreeMap::new();
+                for (spec, update) in &self.mod_updates.visible {
+                    unique.entry(update.mod_id).or_insert((spec, update));
+                }
+                let mut updates: Vec<_> = unique.into_values().collect();
+                updates.sort_by_key(|(_, update)| update.latest.name.to_lowercase());
+                let update_focus_id = egui::Id::new("mintfixed-mod-update-focus");
+                let update_focus = ui.ctx().data_mut(|data| data.get_temp::<String>(update_focus_id));
+                let focus_mod_id = update_focus.as_ref().and_then(|spec| self.mod_updates.visible.get(spec)).map(|update| update.mod_id);
+                let status = if updates.is_empty() {
+                    self.mod_updates.overview_status(self.active_profile_id().as_deref()).to_owned()
+                } else {
+                    format!("{} mod{}", updates.len(), if updates.len() == 1 { "" } else { "s" })
+                };
+                let tone = if updates.is_empty() && status != "No known updates" { RowTone::Neutral } else { RowTone::Healthy };
+                update_cache_requested = overview_row_with_actions(ui, OverviewRow::Updates, &status, tone,
+                    Some(!busy && self.state.config.drg_pak_path.is_some()), |ui| {
+                    if updates.is_empty() {
+                        ui.weak("No updates available");
+                        return;
+                    }
+                    for (index, (_, update)) in updates.into_iter().enumerate() {
+                        let row = mod_list_style::row_frame(ui, index, false, None, true, false).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(&update.latest.name).truncate());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(update.latest_label()).color(RowTone::Healthy.color(ui.visuals())));
+                                    // Paint the arrow rather than relying on a glyph in the active font.
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                                    let center = rect.center();
+                                    let stroke = egui::Stroke::new(1.2, widget_style::secondary_text_color(ui.visuals()));
+                                    let point = |x, y| center + egui::vec2(x, y);
+                                    ui.painter().line_segment([point(-4.0, 0.0), point(4.0, 0.0)], stroke);
+                                    ui.painter().line_segment([point(1.0, -3.0), point(4.0, 0.0)], stroke);
+                                    ui.painter().line_segment([point(1.0, 3.0), point(4.0, 0.0)], stroke);
+                                    ui.label(RichText::new(update.installed_label()).color(widget_style::subheading_color(ui.visuals())));
+                                });
+                            });
+                        });
+                        if focus_mod_id == Some(update.mod_id) {
+                            row.response.scroll_to_me(Some(Align::Center));
+                            ui.ctx().data_mut(|data| data.remove::<String>(update_focus_id));
+                        }
+                    }
+                });
+            }
             let store = &self.state.store;
             let total = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).count();
             // Recheck downloaded archives at most once per second while Diagnostics is visible.
@@ -1181,6 +1261,8 @@ impl App {
             self.diagnostics.section = Section::Lint;
         } else if rescan_conflicts {
             self.rescan_asset_conflicts(ui.ctx());
+        } else if update_cache_requested {
+            self.start_update_cache(ui.ctx());
         }
     }
 }
@@ -1568,6 +1650,21 @@ impl App {
         self.status_state.status_locations.clear();
         self.status_state.live_unavailable_details = false;
         focus_diagnostic_target(ctx, target);
+        ctx.request_repaint();
+    }
+
+    pub(in crate::gui) fn open_update_diagnostics(&mut self, ctx: &egui::Context) {
+        self.open_diagnostics(super::Section::Overview);
+        self.diagnostics.focus_unavailable = false;
+        self.status_state.status_details = None;
+        self.status_state.status_locations.clear();
+        self.status_state.live_unavailable_details = false;
+        ctx.data_mut(|data| {
+            data.remove::<(ModSpecification, Instant)>(egui::Id::new("mintfixed-mod-error-focus"))
+        });
+        for row in OverviewRow::ALL {
+            row.set_open(ctx, matches!(row, OverviewRow::Updates));
+        }
         ctx.request_repaint();
     }
 

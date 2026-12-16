@@ -271,7 +271,7 @@ fn release_notes_icon(ui: &mut egui::Ui, url: String, newer: bool) {
 }
 
 fn version_row(ui: &mut egui::Ui, index: usize, draw: impl FnOnce(&mut egui::Ui)) {
-    let fill = if index % 2 == 0 {
+    let fill = if index.is_multiple_of(2) {
         ui.visuals().faint_bg_color
     } else {
         Color32::TRANSPARENT
@@ -400,7 +400,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if state.check_updates_rid.is_some() {
                             ui.spinner();
-                            ui.colored_label(secondary, "Checking updates…");
+                            ui.colored_label(secondary, "Checking updatesâ€¦");
                         } else if let Some(checked) = state.last_checked {
                             let seconds = checked.elapsed().unwrap_or_default().as_secs();
                             ui.colored_label(secondary, checked_age(seconds))

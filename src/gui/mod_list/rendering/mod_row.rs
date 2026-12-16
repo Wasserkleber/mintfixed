@@ -291,6 +291,13 @@
                                 ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
                                 ui.ctx().request_repaint();
                             }
+                        } else if parent_enabled && enabled
+                            && let Some(tooltip) = updates.get(&mc.spec.url)
+                            && icon_buttons::mod_row_update_badge(ui).on_hover_text(tooltip).clicked()
+                        {
+                            ctx.open_updates = true;
+                            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));
+                            ui.ctx().request_repaint();
                         }
                         // Draw membership next to the name, before the trailing metadata tags.
                         if sorting_config.is_some() && let Some(group) = group {
@@ -378,6 +385,13 @@
                                 ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
                                 ui.ctx().request_repaint();
                             }
+                        } else if parent_enabled && enabled
+                            && let Some(tooltip) = updates.get(&mc.spec.url)
+                            && icon_buttons::mod_row_update_badge(ui).on_hover_text(tooltip).clicked()
+                        {
+                            ctx.open_updates = true;
+                            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));
+                            ui.ctx().request_repaint();
                         }
                         // Draw membership next to the name, before the trailing metadata tags.
                         if sorting_config.is_some() && let Some(group) = group {

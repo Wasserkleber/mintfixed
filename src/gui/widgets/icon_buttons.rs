@@ -183,6 +183,55 @@ pub(in crate::gui) fn mod_row_unavailable_badge(ui: &mut Ui) -> egui::Response {
     mod_row_issue_badge(ui, false)
 }
 
+pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui) -> egui::Response {
+    let (fill, hover, border, foreground) = if ui.visuals().dark_mode {
+        (
+            Color32::from_rgb(35, 57, 44),
+            Color32::from_rgb(44, 75, 55),
+            Color32::from_rgb(62, 102, 75),
+            Color32::from_rgb(151, 201, 164),
+        )
+    } else {
+        (
+            Color32::from_rgb(228, 243, 232),
+            Color32::from_rgb(211, 235, 219),
+            Color32::from_rgb(129, 177, 143),
+            Color32::from_rgb(40, 105, 66),
+        )
+    };
+    let text = ui.painter().layout_no_wrap(
+        "Update available".into(),
+        egui::FontId::proportional(11.0),
+        foreground,
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(24.0 + text.size().x, 16.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter()
+        .rect_filled(rect, 4.0, if response.hovered() { hover } else { fill });
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let center = egui::pos2(rect.left() + 10.5, rect.center().y);
+    let stroke = egui::Stroke::new(1.1, foreground);
+    let p = |x, y| center + egui::vec2(x, y);
+    ui.painter()
+        .line_segment([p(0.0, 4.0), p(0.0, -4.0)], stroke);
+    ui.painter()
+        .line_segment([p(-3.0, -1.0), p(0.0, -4.0)], stroke);
+    ui.painter()
+        .line_segment([p(0.0, -4.0), p(3.0, -1.0)], stroke);
+    let text_pos = egui::pos2(
+        rect.left() + 19.0,
+        rect.center().y - text.mesh_bounds.center().y,
+    );
+    ui.painter().galley(text_pos, text, foreground);
+    response
+}
+
 fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
     let (fill, hover_fill, border, foreground) = if !error {
         if ui.visuals().dark_mode {

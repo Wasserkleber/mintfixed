@@ -36,12 +36,14 @@ pub(in crate::gui) fn title(
 }
 
 // A double Option distinguishes "no selection" from the "None" color option.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::gui) fn render_contents(
     ui: &mut Ui,
     group_title: RichText,
     group_member_count: usize,
     unavailable_group_tooltip: Option<&str>,
     group_has_error: bool,
+    group_update_count: usize,
     selected_color: Option<&str>,
     group_description: Option<&str>,
 ) -> (bool, Option<Option<String>>, bool, bool) {
@@ -58,7 +60,7 @@ pub(in crate::gui) fn render_contents(
         .small()
         .weak(),
     );
-    let error_clicked = unavailable_group_tooltip.is_some_and(|tooltip| {
+    let mut error_clicked = unavailable_group_tooltip.is_some_and(|tooltip| {
         let badge = if group_has_error {
             icon_buttons::mod_row_error_badge(ui)
         } else {
@@ -66,6 +68,15 @@ pub(in crate::gui) fn render_contents(
         };
         icon_buttons::mod_row_issue_tooltip(badge, tooltip, group_has_error).clicked()
     });
+
+    if unavailable_group_tooltip.is_none() && group_update_count > 0 {
+        error_clicked = icon_buttons::mod_row_update_badge(ui)
+            .on_hover_text(format!(
+                "{group_update_count} mod update{} available\nOpen Diagnostics",
+                if group_update_count == 1 { "" } else { "s" }
+            ))
+            .clicked();
+    }
 
     let mut requested_color: Option<Option<String>> = None;
     let mut remove_description = false;

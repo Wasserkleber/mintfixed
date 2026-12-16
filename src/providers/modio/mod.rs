@@ -66,6 +66,41 @@ inventory::submit! {
     }
 }
 
+/// Independent, read-only remote metadata for startup update detection.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct LatestFile {
+    pub(crate) id: u32,
+    pub(crate) name: String,
+    pub(crate) version: Option<String>,
+    pub(crate) changelog: Option<String>,
+}
+
+pub(crate) async fn check_latest_files(
+    parameters: &HashMap<String, String>,
+    ids: BTreeSet<u32>,
+) -> Result<std::collections::BTreeMap<u32, LatestFile>, DrgModioError> {
+    let client = <::modio::Modio as DrgModio>::with_parameters(parameters)?;
+    let ids: Vec<_> = ids.into_iter().collect();
+    let mut latest = std::collections::BTreeMap::new();
+    // Use the existing API client/rate limiting and avoid touching ProviderCache.
+    for batch in ids.chunks(50) {
+        for item in client.fetch_mods_by_ids(batch.to_vec()).await? {
+            if let Some(file) = item.modfile {
+                latest.insert(
+                    item.id,
+                    LatestFile {
+                        id: file.id,
+                        name: item.name,
+                        version: file.version,
+                        changelog: file.changelog,
+                    },
+                );
+            }
+        }
+    }
+    Ok(latest)
+}
+
 pub struct ModioProvider<M: DrgModio> {
     modio: M,
 }

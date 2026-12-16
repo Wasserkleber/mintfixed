@@ -139,6 +139,7 @@ impl Integrate {
         rc: &mut RequestCounter,
         store: Arc<ModStore>,
         entries: Vec<crate::state::InstallEntry>,
+        refresh_updates: Vec<ModSpecification>,
         fsd_pak: PathBuf,
         config: MetaConfig,
         tx: Sender<Message>,
@@ -156,6 +157,7 @@ impl Integrate {
                     Arc::clone(&store),
                     ctx.clone(),
                     entries.clone(),
+                    refresh_updates,
                     fsd_pak,
                     config,
                     rid,
@@ -196,7 +198,10 @@ impl Integrate {
             app.status_state
                 .clear_recovered_downloads(&self.recovered_downloads);
             match self.result {
-                Ok((report, record, validated)) => {
+                Ok((report, mut record, validated)) => {
+                    if let Some(record) = &mut record {
+                        record.set_profile_id(app.install_state.install_profile_id.clone());
+                    }
                     app.status_state
                         .clear_install_mod_errors(&validated, report.asset_conflicts.is_some());
                     for finding in &report.mod_inspection_warnings {
@@ -208,6 +213,10 @@ impl Integrate {
                         .install_state
                         .installation_tracker
                         .set_record_with_history(&app.state, record, capture);
+                    if complete {
+                        app.mod_updates
+                            .installed(app.install_state.install_profile_id.as_deref());
+                    }
                     app.installation_history
                         .refresh_if_open(&app.state.dirs.data_dir);
                     let mut action = if complete && !report.mod_inspection_warnings.is_empty() {
@@ -355,6 +364,7 @@ async fn integrate_async(
     store: Arc<ModStore>,
     ctx: egui::Context,
     entries: Vec<crate::state::InstallEntry>,
+    refresh_updates: Vec<ModSpecification>,
     fsd_pak: PathBuf,
     config: MetaConfig,
     rid: RequestID,
@@ -370,6 +380,13 @@ async fn integrate_async(
     }
     if !config.native_mods_enabled {
         entries.retain(|entry| !crate::native_mods::is_native_spec(&entry.spec));
+    }
+    // This is the explicit installation path, never the startup checker.
+    if !refresh_updates.is_empty() {
+        for spec in refresh_updates {
+            store.resolve_mod(spec, true).await?;
+        }
+        store.save_cache_metadata()?;
     }
     let mut refreshed = HashSet::new();
     let (selection, paths, resolved) = loop {

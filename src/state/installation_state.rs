@@ -293,15 +293,22 @@ fn components(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_id: Option<String>,
     schema: u32,
     fingerprint: Fingerprint,
     components: BTreeMap<PathBuf, Option<ComponentStamp>>,
 }
 
 impl Record {
+    pub(crate) fn set_profile_id(&mut self, profile_id: Option<String>) {
+        self.profile_id = profile_id;
+    }
+
     pub(crate) fn capture(fingerprint: Fingerprint) -> Option<Self> {
         let components = components(&fingerprint, true)?;
         Some(Self {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint,
             components,
@@ -522,6 +529,90 @@ fn read_record(path: &Path) -> Option<Record> {
         .ok()
         .flatten()
         .filter(|r| r.schema == SCHEMA)
+}
+
+/// Read an existing verified installation only. Never infer a baseline from loose
+/// archives, a provider cache, or an installation that predates the record.
+/// Legacy records can be used only when their entire ordered selection matches.
+pub(crate) fn recorded_modio_update_candidates(
+    directory: &Path,
+    game_pak: &Path,
+    profile_id: &str,
+    selection: &[String],
+) -> Option<BTreeMap<String, (u32, u32)>> {
+    let record = read_record(&directory.join(FILE_NAME))?;
+    let matches_profile = match &record.profile_id {
+        Some(owner) => owner == profile_id,
+        None => record
+            .fingerprint
+            .entries
+            .iter()
+            .map(|entry| &entry.specification)
+            .eq(selection),
+    };
+    if !matches_profile {
+        return None;
+    }
+    let candidates = modio_update_candidates(&record.fingerprint.entries, selection);
+    if candidates.is_empty() {
+        return Some(candidates);
+    }
+    let verified = verified_installed_modio_files(&record, game_pak)?;
+    Some(
+        candidates
+            .into_iter()
+            .filter(|(_, file)| verified.contains(file))
+            .collect(),
+    )
+}
+
+fn modio_update_candidates(
+    entries: &[Entry],
+    selection: &[String],
+) -> BTreeMap<String, (u32, u32)> {
+    let enabled: std::collections::BTreeSet<_> = selection.iter().map(String::as_str).collect();
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let spec = &entry.specification;
+            if !enabled.contains(spec.as_str())
+                || !crate::providers::modio::is_valid_modio_url(spec)
+                || crate::providers::modio::pinned_file(spec).is_some()
+            {
+                return None;
+            }
+            let file = crate::providers::modio::pinned_file(entry.resolved.as_deref()?)?;
+            Some((spec.clone(), file))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn mod_update_candidates_exclude_pins_disabled_uninstalled_and_unknown_versions() {
+    let entry = |spec: &str, resolved: Option<&str>| Entry {
+        specification: spec.to_owned(),
+        resolved: resolved.map(str::to_owned),
+        local_digest: None,
+    };
+    let latest = "https://mod.io/g/drg/m/latest#1";
+    let pinned = "https://mod.io/g/drg/m/pinned#2/20";
+    let disabled = "https://mod.io/g/drg/m/disabled#3";
+    let unknown = "https://mod.io/g/drg/m/unknown#4";
+    let uninstalled = "https://mod.io/g/drg/m/uninstalled#5";
+    let local = "local.zip";
+    let entries = [
+        entry(latest, Some("https://mod.io/g/drg/m/latest#1/10")),
+        entry(pinned, Some(pinned)),
+        entry(disabled, Some("https://mod.io/g/drg/m/disabled#3/30")),
+        entry(unknown, None),
+        entry(local, None),
+    ];
+    let selection = [latest, pinned, unknown, uninstalled, local].map(str::to_owned);
+    assert_eq!(
+        modio_update_candidates(&entries, &selection),
+        BTreeMap::from([(latest.to_owned(), (1, 10))])
+    );
 }
 
 /// Immutable profile context at the moment an installation is requested.
@@ -1554,6 +1645,7 @@ mod tests {
     fn installation_state_detailed_changes_show_individual_selection_version_and_trust() {
         let before = fixture();
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before.clone(),
             components: BTreeMap::new(),
@@ -1608,6 +1700,7 @@ mod tests {
         let before = fixture();
         let mut desired = before.clone();
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before,
             components: BTreeMap::new(),
@@ -1846,6 +1939,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: fixture(),
             components: BTreeMap::new(),
@@ -1910,6 +2004,7 @@ mod tests {
     fn installation_state_reasons_build_order_version_and_component_changes() {
         let before = fixture();
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before.clone(),
             components: BTreeMap::new(),
@@ -1942,6 +2037,7 @@ mod tests {
         let mut components = BTreeMap::new();
         components.insert(path.clone(), Some(stamp.clone()));
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before.clone(),
             components: components.clone(),
@@ -1979,6 +2075,7 @@ mod tests {
             });
         }
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before.clone(),
             components: BTreeMap::new(),
@@ -2029,6 +2126,7 @@ mod tests {
             });
         }
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before.clone(),
             components: BTreeMap::new(),
@@ -2080,6 +2178,7 @@ mod tests {
             .map(|path| (PathBuf::from(path), stamp.clone()))
             .collect();
         let record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: before.clone(),
             components: components.clone(),
@@ -2129,6 +2228,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
         let mut record = Record {
+            profile_id: None,
             schema: SCHEMA,
             fingerprint: fixture(),
             components: BTreeMap::new(),

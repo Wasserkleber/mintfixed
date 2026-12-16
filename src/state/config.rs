@@ -167,6 +167,8 @@ pub struct Config {
     /// Keep a bounded, local history of changes between verified installations.
     #[serde(default = "default_true")]
     pub installation_history_enabled: bool,
+    #[serde(default = "default_true")]
+    pub check_mod_updates_on_startup: bool,
     #[serde(default)]
     pub installation_history_retention: HistoryRetention,
     /// Native (DLL) mods the user explicitly trusted: profile path -> SHA-256 of the file they
@@ -295,6 +297,7 @@ impl Default for Config!["0.0.0"] {
             strict_cache_update: false,
             archive_unused_on_update: false,
             installation_history_enabled: true,
+            check_mod_updates_on_startup: true,
             installation_history_retention: Default::default(),
             native_mods_trusted: Default::default(),
             native_mods_last_confirmation: None,

@@ -582,6 +582,19 @@ impl App {
                         rows.end_row(ui);
                     }
                     SettingsSection::Updates => {
+                        if scope == MainTab::Settings {
+                            ui.label("Mod updates on startup:");
+                            let config = &mut self.state.config;
+                            if ui.add(toggle_switch(&mut config.check_mod_updates_on_startup))
+                                .on_hover_text("Check mod.io for newer files of verified installed mods. No automatic downloads or installation.")
+                                .changed()
+                                && let Err(error) = config.save()
+                            {
+                                config.check_mod_updates_on_startup = !config.check_mod_updates_on_startup;
+                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save mod update setting: {error}")));
+                            }
+                            rows.end_row(ui);
+                        }
                         ui.label("Release settings:");
                         if ui.add(mint_text_button("Manage updates")).clicked() {
                             crate::gui::dialogs::update::request(ui.ctx());

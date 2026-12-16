@@ -106,6 +106,12 @@ impl App {
                 .as_ref()
                 .and_then(|path| mint_lib::DRGInstallation::from_pak_path(path).ok())
                 .is_some_and(|installation| installation.paks_path().join("mods_P.pak").is_file());
+        if !installing && !self.mod_updates.visible.is_empty() {
+            if pending && has_installation {
+                return "Apply changes & updates";
+            }
+            return "Install updates";
+        }
         install_button_label(pending, has_installation, installing, normal)
     }
 
@@ -327,38 +333,43 @@ impl App {
             )
             .clicked()
         {
-            // By default mods no profile uses stay cached, so adding one back needs no
-            // download; a failure to refresh one is only a warning
-            // (ModProvider::update_cache). Archiving them first is the opt-in setting.
-            let mut archived = Ok(0);
-            if self.state.config.archive_unused_on_update {
-                let mut referenced = crate::mod_identity::all_specs(&self.state.mod_data);
-                match crate::state::installation_history::historical_specs(
-                    &self.state.dirs.data_dir,
-                ) {
-                    Ok(pins) => {
-                        referenced.extend(pins);
-                        archived = self.state.store.archive_unreferenced(&referenced);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "Skipping cache archive: historical references could not be read");
-                    }
-                }
-            }
-            match archived {
-                Ok(archived) => {
-                    message::UpdateCache::send(self, ctx);
-                    if archived > 0 {
-                        self.status_state.last_action = Some(LastAction::success(format!(
-                            "Archived {archived} unused cached mods; updating cache"
-                        )));
-                    }
+            self.start_update_cache(ctx);
+        }
+    }
+
+    pub(in crate::gui) fn start_update_cache(&mut self, ctx: &egui::Context) {
+        if self.diagnostics_busy() || self.state.config.drg_pak_path.is_none() {
+            return;
+        }
+        // By default mods no profile uses stay cached, so adding one back needs no
+        // download; a failure to refresh one is only a warning
+        // (ModProvider::update_cache). Archiving them first is the opt-in setting.
+        let mut archived = Ok(0);
+        if self.state.config.archive_unused_on_update {
+            let mut referenced = crate::mod_identity::all_specs(&self.state.mod_data);
+            match crate::state::installation_history::historical_specs(&self.state.dirs.data_dir) {
+                Ok(pins) => {
+                    referenced.extend(pins);
+                    archived = self.state.store.archive_unreferenced(&referenced);
                 }
                 Err(error) => {
-                    self.status_state.last_action = Some(LastAction::failure(format!(
-                        "Cache cleanup failed: {error}"
+                    tracing::warn!(%error, "Skipping cache archive: historical references could not be read");
+                }
+            }
+        }
+        match archived {
+            Ok(archived) => {
+                message::UpdateCache::send(self, ctx);
+                if archived > 0 {
+                    self.status_state.last_action = Some(LastAction::success(format!(
+                        "Archived {archived} unused cached mods; updating cache"
                     )));
                 }
+            }
+            Err(error) => {
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Cache cleanup failed: {error}"
+                )));
             }
         }
     }
@@ -574,6 +585,7 @@ impl App {
             self.status_state.last_action =
                 Some(match uninstall(pak_path, mods, &self.state.dirs.data_dir) {
                     Ok(()) => {
+                        self.mod_updates.clear();
                         crate::state::installation_history::record_dll_history(
                             &self.state,
                             pak_path,

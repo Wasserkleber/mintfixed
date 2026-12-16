@@ -1,4 +1,5 @@
 mod mod_list;
+mod mod_updates;
 use mod_list::edit_history;
 use mod_list::find_string;
 use mod_list::group_drop_target;
@@ -307,6 +308,7 @@ pub struct App {
     crash_monitor: Option<crash_notice::CrashMonitor>,
     lint_state: LintUiState,
     install_state: InstallUiState,
+    mod_updates: mod_updates::ModUpdates,
     search: SearchUiState,
     update_state: UpdateUiState,
     status_state: StatusUiState,
@@ -493,6 +495,7 @@ impl App {
             crash_monitor: None,
             lint_state: Default::default(),
             install_state: Default::default(),
+            mod_updates: Default::default(),
             search: Default::default(),
             update_state: UpdateUiState {
                 prefs: update_preferences,

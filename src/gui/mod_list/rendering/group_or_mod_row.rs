@@ -82,6 +82,11 @@
                                 (n, m) => Some(format!("{n} mod{} with errors; {m} unavailable", if n == 1 { "" } else { "s" })),
                             }
                         });
+                        let group_update_count = if *enabled && group_issue_tooltip.is_none() {
+                            groups.get(group_name).map_or(0, |group| {
+                                group.mods.iter().filter(|mc| member_overrides.enabled(mc) && updates.contains_key(&mc.spec.url)).count()
+                            })
+                        } else { 0 };
                         // Match children even when the collapsing group does not render their rows.
                         let search_needle = self.search.search_string.to_lowercase();
                         let matching_mod_in_group = !search_needle.trim().is_empty()
@@ -157,12 +162,18 @@
                                     group_member_count,
                                     group_issue_tooltip.as_deref(),
                                     group_has_error,
+                                    group_update_count,
                                     selected_color.as_deref(),
                                     group_description.as_deref(),
                                 );
                                 title_clicked = clicked;
                                 if error_clicked {
-                                    ctx.open_badge_diagnostics = group_diagnostic;
+                                    if group_diagnostic.is_none() && group_update_count > 0 {
+                                        ctx.open_updates = true;
+                                        ui.ctx().data_mut(|data| data.remove::<String>(egui::Id::new("mintfixed-mod-update-focus")));
+                                    } else {
+                                        ctx.open_badge_diagnostics = group_diagnostic;
+                                    }
                                     ui.ctx().data_mut(|data| data.remove::<(ModSpecification, Instant)>(egui::Id::new("mintfixed-mod-error-focus")));
                                 }
                                 if remove_description
