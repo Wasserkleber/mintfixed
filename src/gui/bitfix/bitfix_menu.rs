@@ -277,15 +277,11 @@ impl App {
             self.diagnostics.take_force_conflict_scan(),
         );
         self.install_state.install_profile_id = self.active_profile_id();
-        let refresh_updates = self
-            .mod_updates
-            .refresh_specs(self.install_state.install_profile_id.as_deref(), &mods);
         self.mod_updates.begin_install();
         self.install_state.integrate_rid = Some(message::Integrate::send(
             &mut self.request_counter,
             self.state.store.clone(),
             mods,
-            refresh_updates,
             fsd_pak,
             config,
             self.tx.clone(),

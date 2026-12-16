@@ -106,12 +106,6 @@ impl App {
                 .as_ref()
                 .and_then(|path| mint_lib::DRGInstallation::from_pak_path(path).ok())
                 .is_some_and(|installation| installation.paks_path().join("mods_P.pak").is_file());
-        if !installing && !self.mod_updates.visible.is_empty() {
-            if pending && has_installation {
-                return "Apply changes & updates";
-            }
-            return "Install updates";
-        }
         install_button_label(pending, has_installation, installing, normal)
     }
 
@@ -313,19 +307,24 @@ impl App {
         &mut self,
         ui: &mut Ui,
         ctx: &egui::Context,
-        pending: bool,
+        _pending: bool,
     ) {
-        let update_cache_tooltip = if pending {
-            self.install_state
-                .installation_tracker
-                .update_cache_tooltip()
+        let update_cache_tooltip = self
+            .install_state
+            .installation_tracker
+            .update_cache_tooltip();
+        let cache_button = if self.mod_updates.visible.is_empty() {
+            crate::gui::mint_text_button("Update cache")
         } else {
-            "Check cached mods for updates, then install the active profile".to_owned()
+            let accent =
+                crate::gui::mod_list_style::swatch_color(Some("green"), ui.visuals().dark_mode);
+            crate::gui::mint_text_button(RichText::new("Update cache").color(accent))
+                .stroke(egui::Stroke::new(1.0, accent))
         };
         if ui
             .add_enabled(
                 !self.diagnostics_busy() && self.state.config.drg_pak_path.is_some(),
-                crate::gui::mint_text_button("Update cache"),
+                cache_button,
             )
             .on_hover_text(update_cache_tooltip.as_str())
             .on_disabled_hover_text(

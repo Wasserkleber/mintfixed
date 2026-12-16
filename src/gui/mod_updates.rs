@@ -4,18 +4,16 @@ use crate::providers::{
     ModSpecification,
     modio::{self, LatestFile},
 };
-use crate::state::{InstallEntry, State};
+use crate::state::{State, installation_state::ModioUpdateCandidates as Candidates};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::mpsc,
 };
 
 const FILE_NAME: &str = "mod_updates.json";
 const SCHEMA: u32 = 1;
-
-type Candidates = BTreeMap<String, (u32, u32)>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct AvailableUpdate {
@@ -297,17 +295,20 @@ impl ModUpdates {
         }
     }
 
-    pub(super) fn installed(&mut self, profile_id: Option<&str>) {
-        // Clear resolved update badges, but preserve the completed check status
-        // for the installed profile. Never manufacture a successful check.
-        match &mut self.snapshot {
-            Some(snapshot) if Some(snapshot.profile_id.as_str()) == profile_id => {
-                snapshot.updates.clear();
-            }
-            _ => self.snapshot = None,
-        }
-        self.visible.clear();
+    pub(super) fn installed(&mut self, profile_id: Option<&str>, candidates: Option<&Candidates>) {
         self.view_revision = None;
+        // A normal reinstall may have used exactly the same cached mod files.
+        // Retain only comparisons that still match the actual installed file.
+        if let (Some(snapshot), Some(profile_id), Some(candidates)) =
+            (&mut self.snapshot, profile_id, candidates)
+            && snapshot.retain_verified(profile_id, candidates)
+        {
+            self.visible
+                .retain(|spec, _| snapshot.updates.contains_key(spec));
+            return;
+        }
+        self.snapshot = None;
+        self.visible.clear();
     }
 
     pub(super) fn clear(&mut self) {
@@ -317,27 +318,6 @@ impl ModUpdates {
         self.snapshot = None;
         self.visible.clear();
         self.view_revision = None;
-    }
-
-    /// Only explicit installation may refresh the normal resolution cache.
-    pub(super) fn refresh_specs(
-        &self,
-        profile_id: Option<&str>,
-        entries: &[InstallEntry],
-    ) -> Vec<ModSpecification> {
-        if self.snapshot.as_ref().map(|s| s.profile_id.as_str()) != profile_id
-            || profile_id.is_none()
-        {
-            return Vec::new();
-        }
-        let mut seen = BTreeSet::new();
-        entries
-            .iter()
-            .filter_map(|entry| {
-                let update = self.visible.get(&entry.spec.url)?;
-                seen.insert(update.mod_id).then(|| entry.spec.clone())
-            })
-            .collect()
     }
 
     pub(super) fn begin_install(&mut self) {
@@ -489,7 +469,7 @@ mod tests {
         assert!(!updates.take_startup_check(true, false));
         assert!(updates.take_startup_check(true, true));
         updates.begin_install();
-        updates.installed(Some("p"));
+        updates.installed(Some("p"), Some(&Candidates::new()));
         updates.clear();
         assert!(!updates.take_startup_check(true, true));
     }
@@ -502,20 +482,26 @@ mod tests {
     }
 
     #[test]
-    fn installation_clears_badges_without_losing_completed_check_status() {
+    fn reinstalling_the_same_cached_file_keeps_its_update_badge() {
         let snapshot = Snapshot::new("p".into(), &candidates(), &BTreeMap::from([(1, file(11))]));
         let mut updates = ModUpdates {
             visible: snapshot.updates.clone(),
-            snapshot: Some(snapshot),
+            snapshot: Some(snapshot.clone()),
             ..Default::default()
         };
-        updates.installed(Some("p"));
+        updates.installed(Some("p"), Some(&candidates()));
+        assert_eq!(updates.visible, snapshot.updates);
+        assert_eq!(updates.snapshot, Some(snapshot));
+
+        let installed = Candidates::from([("example".into(), (1, 11))]);
+        updates.installed(Some("p"), Some(&installed));
         assert!(updates.visible.is_empty());
         assert!(updates.snapshot.as_ref().unwrap().updates.is_empty());
         assert_eq!(updates.overview_status(Some("p")), "No known updates");
-        updates.installed(Some("other"));
+
+        updates.installed(Some("other"), Some(&installed));
         assert_eq!(updates.overview_status(Some("other")), "Not checked");
-        updates.installed(Some("other"));
+        updates.installed(Some("other"), Some(&installed));
         assert_eq!(updates.overview_status(Some("other")), "Not checked");
     }
 
@@ -604,26 +590,38 @@ mod tests {
     }
 
     #[test]
-    fn explicit_install_refreshes_only_deduplicated_detected_latest_entries() {
-        let snapshot = Snapshot::new("p".into(), &candidates(), &BTreeMap::from([(1, file(11))]));
-        let state = ModUpdates {
+    fn only_obsolete_update_badges_are_removed_after_installation() {
+        let previous = Candidates::from([
+            ("unchanged".into(), (1, 10)),
+            ("updated".into(), (2, 20)),
+            ("removed".into(), (3, 30)),
+        ]);
+        let latest = BTreeMap::from([(1, file(11)), (2, file(21)), (3, file(31))]);
+        let snapshot = Snapshot::new("p".into(), &previous, &latest);
+        let mut updates = ModUpdates {
             visible: snapshot.updates.clone(),
             snapshot: Some(snapshot),
             ..Default::default()
         };
-        let specs = [
-            ModSpecification::new("example".into()),
-            ModSpecification::new("example".into()),
-            ModSpecification::new("pinned".into()),
-        ];
-        assert_eq!(
-            state.refresh_specs(Some("p"), &InstallEntry::requested(&specs)),
-            vec![specs[0].clone()]
-        );
-        assert!(
-            state
-                .refresh_specs(Some("other"), &InstallEntry::requested(&specs))
-                .is_empty()
-        );
+        let installed =
+            Candidates::from([("unchanged".into(), (1, 10)), ("updated".into(), (2, 21))]);
+        updates.installed(Some("p"), Some(&installed));
+        assert_eq!(updates.visible.len(), 1);
+        assert!(updates.visible.contains_key("unchanged"));
+        assert_eq!(updates.snapshot.as_ref().unwrap().updates, updates.visible);
+    }
+
+    #[test]
+    fn unverifiable_installation_does_not_claim_a_checked_update_status() {
+        let snapshot = Snapshot::new("p".into(), &candidates(), &BTreeMap::from([(1, file(11))]));
+        let mut updates = ModUpdates {
+            visible: snapshot.updates.clone(),
+            snapshot: Some(snapshot),
+            ..Default::default()
+        };
+        updates.installed(Some("p"), None);
+        assert!(updates.visible.is_empty());
+        assert!(updates.snapshot.is_none());
+        assert_eq!(updates.overview_status(Some("p")), "Not checked");
     }
 }

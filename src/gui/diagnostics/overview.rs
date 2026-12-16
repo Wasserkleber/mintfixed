@@ -404,7 +404,7 @@ fn overview_row(
     tone: RowTone,
     body: impl FnOnce(&mut Ui),
 ) {
-    overview_row_with_actions(ui, row, status, tone, None, body);
+    overview_row_with_actions(ui, row, status, tone, None, false, body);
 }
 
 fn overview_row_with_actions(
@@ -413,6 +413,7 @@ fn overview_row_with_actions(
     status: &str,
     tone: RowTone,
     recheck_enabled: Option<bool>,
+    highlight_cache_update: bool,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
     let id = row.id();
@@ -507,6 +508,20 @@ fn overview_row_with_actions(
         if matches!(row, OverviewRow::Updates) {
             let button_rect =
                 egui::Rect::from_min_max(egui::pos2(click_rect.right(), rect.top()), rect.max);
+            if highlight_cache_update && enabled && ui.is_enabled() {
+                let accent = mod_list_style::swatch_color(Some("green"), ui.visuals().dark_mode);
+                ui.painter().rect_filled(
+                    button_rect.shrink(1.0),
+                    3_u8,
+                    widget_style::blend(ui.visuals().panel_fill, accent, 25),
+                );
+                ui.painter().rect_stroke(
+                    button_rect.shrink(1.0),
+                    3_u8,
+                    egui::Stroke::new(1.0, accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
             recheck = pak_fix_header_button(
                 ui,
                 button_rect,
@@ -516,7 +531,7 @@ fn overview_row_with_actions(
                 )),
                 enabled && ui.is_enabled(),
                 if enabled {
-                    "Update cache"
+                    "Check cached mods for updates."
                 } else {
                     "Wait for the current operation to finish or configure the DRG path in Settings."
                 },
@@ -889,7 +904,7 @@ impl App {
                 };
                 let tone = if updates.is_empty() && status != "No known updates" { RowTone::Neutral } else { RowTone::Healthy };
                 update_cache_requested = overview_row_with_actions(ui, OverviewRow::Updates, &status, tone,
-                    Some(!busy && self.state.config.drg_pak_path.is_some()), |ui| {
+                    Some(!busy && self.state.config.drg_pak_path.is_some()), !updates.is_empty(), |ui| {
                     if updates.is_empty() {
                         ui.weak("No updates available");
                         return;
@@ -1077,7 +1092,7 @@ impl App {
             let can_recheck_fixes = !self.diagnostics_busy();
             let recheck_fixes = overview_row_with_actions(
                 ui, OverviewRow::Fixes, &fix_status,
-                if has_fixes { RowTone::Info } else if fix_status == "Check failed" { RowTone::Warning } else { RowTone::Neutral }, Some(can_recheck_fixes), |ui| {
+                if has_fixes { RowTone::Info } else if fix_status == "Check failed" { RowTone::Warning } else { RowTone::Neutral }, Some(can_recheck_fixes), false, |ui| {
                     self.show_pak_fix_recommendations(ui, &profile);
                 });
             if recheck_fixes {

@@ -305,6 +305,18 @@ impl Record {
         self.profile_id = profile_id;
     }
 
+    /// The new installation's actual Latest mod.io files, for reconciling
+    /// informational update badges without refreshing provider metadata.
+    pub(crate) fn installed_modio_update_candidates(&self) -> Option<ModioUpdateCandidates> {
+        let selection: Vec<_> = self
+            .fingerprint
+            .entries
+            .iter()
+            .map(|entry| entry.specification.clone())
+            .collect();
+        verified_update_candidates(self, &self.fingerprint.game_pak, &selection)
+    }
+
     pub(crate) fn capture(fingerprint: Fingerprint) -> Option<Self> {
         let components = components(&fingerprint, true)?;
         Some(Self {
@@ -490,6 +502,7 @@ fn is_native_component(path: &Path) -> bool {
 // Read the actual post-filter integration manifest, not the desired profile fingerprint.
 // A skipped entry can be present in the fingerprint but absent from the archive.
 type InstalledModioFiles = std::collections::BTreeSet<(u32, u32)>;
+pub(crate) type ModioUpdateCandidates = BTreeMap<String, (u32, u32)>;
 
 fn verified_modio_files_from_pak(
     pak_path: &Path,
@@ -539,7 +552,7 @@ pub(crate) fn recorded_modio_update_candidates(
     game_pak: &Path,
     profile_id: &str,
     selection: &[String],
-) -> Option<BTreeMap<String, (u32, u32)>> {
+) -> Option<ModioUpdateCandidates> {
     let record = read_record(&directory.join(FILE_NAME))?;
     let matches_profile = match &record.profile_id {
         Some(owner) => owner == profile_id,
@@ -553,11 +566,19 @@ pub(crate) fn recorded_modio_update_candidates(
     if !matches_profile {
         return None;
     }
+    verified_update_candidates(&record, game_pak, selection)
+}
+
+fn verified_update_candidates(
+    record: &Record,
+    game_pak: &Path,
+    selection: &[String],
+) -> Option<ModioUpdateCandidates> {
     let candidates = modio_update_candidates(&record.fingerprint.entries, selection);
     if candidates.is_empty() {
         return Some(candidates);
     }
-    let verified = verified_installed_modio_files(&record, game_pak)?;
+    let verified = verified_installed_modio_files(record, game_pak)?;
     Some(
         candidates
             .into_iter()
@@ -566,10 +587,7 @@ pub(crate) fn recorded_modio_update_candidates(
     )
 }
 
-fn modio_update_candidates(
-    entries: &[Entry],
-    selection: &[String],
-) -> BTreeMap<String, (u32, u32)> {
+fn modio_update_candidates(entries: &[Entry], selection: &[String]) -> ModioUpdateCandidates {
     let enabled: std::collections::BTreeSet<_> = selection.iter().map(String::as_str).collect();
     entries
         .iter()
@@ -1324,11 +1342,7 @@ impl Tracker {
     }
 
     pub(crate) fn update_cache_tooltip(&self) -> String {
-        let description = "Check cached mods for updates, then install the active profile";
-        match self.pending_tooltip() {
-            Some(pending) => format!("{description}\n{pending}"),
-            None => description.into(),
-        }
+        "Check cached mods for updates.".into()
     }
 
     pub(crate) fn refresh(&mut self, state: &State, ctx: &egui::Context) -> bool {
@@ -1607,7 +1621,7 @@ mod tests {
         );
         assert_eq!(
             tracker.update_cache_tooltip(),
-            "Check cached mods for updates, then install the active profile"
+            "Check cached mods for updates."
         );
         assert!(tracker.pending_reasons().is_empty());
 
@@ -1620,7 +1634,7 @@ mod tests {
         assert_eq!(tracker.tooltip(), pending);
         assert_eq!(
             tracker.update_cache_tooltip(),
-            format!("Check cached mods for updates, then install the active profile\n{pending}")
+            "Check cached mods for updates."
         );
         assert!(!tracker.tooltip().contains("\n\n"));
         assert!(!tracker.update_cache_tooltip().contains("\n\n"));
@@ -1632,11 +1646,14 @@ mod tests {
             reasons: (1..=10).map(|n| format!("Change {n}")).collect(),
             ..Default::default()
         };
-        for tooltip in [tracker.tooltip(), tracker.update_cache_tooltip()] {
-            assert!(tooltip.contains("- Change 8"));
-            assert!(!tooltip.contains("- Change 9"));
-            assert!(tooltip.ends_with("+2 more (see Diagnostics)"));
-        }
+        let tooltip = tracker.tooltip();
+        assert!(tooltip.contains("- Change 8"));
+        assert!(!tooltip.contains("- Change 9"));
+        assert!(tooltip.ends_with("+2 more (see Diagnostics)"));
+        assert_eq!(
+            tracker.update_cache_tooltip(),
+            "Check cached mods for updates."
+        );
         assert_eq!(tracker.pending_reasons().len(), 10);
         assert_eq!(tracker.pending_reasons()[9], "Change 10");
     }
@@ -1793,10 +1810,9 @@ mod tests {
             tracker.tooltip(),
             "Installation required\n- Mintfixed build changed\n- Crash Reporter updated (1.8.1 -> 1.9.0)"
         );
-        assert!(
-            tracker
-                .update_cache_tooltip()
-                .contains("Crash Reporter updated (1.8.1 -> 1.9.0)")
+        assert_eq!(
+            tracker.update_cache_tooltip(),
+            "Check cached mods for updates."
         );
         assert_eq!(tracker.pending_reasons().len(), 4);
         assert_eq!(tracker.diagnostic_changes().count(), 3);

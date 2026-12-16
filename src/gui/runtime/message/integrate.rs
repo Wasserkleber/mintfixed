@@ -12,7 +12,7 @@ use crate::integrate::IntegrationError;
 use crate::providers::{
     FetchProgress, ModInfo, ModResolution, ModSpecification, ModStore, ProviderError,
 };
-use crate::state::installation_state::{Fingerprint, Record};
+use crate::state::installation_state::{Fingerprint, ModioUpdateCandidates, Record};
 use mint_lib::mod_info::MetaConfig;
 use std::{
     collections::{HashMap, HashSet},
@@ -123,6 +123,7 @@ type IntegrationResult = (
     crate::installation::report::InstallReport,
     Option<Record>,
     Vec<ProblematicModKey>,
+    Option<ModioUpdateCandidates>,
 );
 
 #[derive(Debug)]
@@ -139,7 +140,6 @@ impl Integrate {
         rc: &mut RequestCounter,
         store: Arc<ModStore>,
         entries: Vec<crate::state::InstallEntry>,
-        refresh_updates: Vec<ModSpecification>,
         fsd_pak: PathBuf,
         config: MetaConfig,
         tx: Sender<Message>,
@@ -157,7 +157,6 @@ impl Integrate {
                     Arc::clone(&store),
                     ctx.clone(),
                     entries.clone(),
-                    refresh_updates,
                     fsd_pak,
                     config,
                     rid,
@@ -198,7 +197,7 @@ impl Integrate {
             app.status_state
                 .clear_recovered_downloads(&self.recovered_downloads);
             match self.result {
-                Ok((report, mut record, validated)) => {
+                Ok((report, mut record, validated, update_candidates)) => {
                     if let Some(record) = &mut record {
                         record.set_profile_id(app.install_state.install_profile_id.clone());
                     }
@@ -214,8 +213,10 @@ impl Integrate {
                         .installation_tracker
                         .set_record_with_history(&app.state, record, capture);
                     if complete {
-                        app.mod_updates
-                            .installed(app.install_state.install_profile_id.as_deref());
+                        app.mod_updates.installed(
+                            app.install_state.install_profile_id.as_deref(),
+                            update_candidates.as_ref(),
+                        );
                     }
                     app.installation_history
                         .refresh_if_open(&app.state.dirs.data_dir);
@@ -378,7 +379,6 @@ async fn integrate_async(
     store: Arc<ModStore>,
     ctx: egui::Context,
     entries: Vec<crate::state::InstallEntry>,
-    refresh_updates: Vec<ModSpecification>,
     fsd_pak: PathBuf,
     config: MetaConfig,
     rid: RequestID,
@@ -394,13 +394,6 @@ async fn integrate_async(
     }
     if !config.native_mods_enabled {
         entries.retain(|entry| !crate::native_mods::is_native_spec(&entry.spec));
-    }
-    // This is the explicit installation path, never the startup checker.
-    if !refresh_updates.is_empty() {
-        for spec in refresh_updates {
-            store.resolve_mod(spec, true).await?;
-        }
-        store.save_cache_metadata()?;
     }
     let mut refreshed = HashSet::new();
     let (selection, paths, resolved) = loop {
@@ -495,7 +488,10 @@ async fn integrate_async(
         } else {
             None
         };
-        Ok((report, record, validated))
+        let update_candidates = record
+            .as_ref()
+            .and_then(Record::installed_modio_update_candidates);
+        Ok((report, record, validated, update_candidates))
     })
     .await?
 }
