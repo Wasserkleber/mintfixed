@@ -524,7 +524,16 @@ impl App {
                             );
                             ui.ctx().request_repaint_after(Duration::from_secs(1));
                             let summary = format!("({}): {}", last_action.timeago(), message);
-                            if status_message(ui, &summary) {
+                            let hover_details = if message == GAME_FILES_IN_USE_MESSAGE {
+                                last_action.details.as_deref()
+                            } else {
+                                None
+                            };
+                            if text_controls::status_message_with_details(
+                                ui,
+                                &summary,
+                                hover_details,
+                            ) {
                                 if let Some(target) = last_action.diagnostic_target {
                                     self.open_diagnostic_target(ui.ctx(), target);
                                     return;
@@ -598,6 +607,14 @@ impl App {
                         } else {
                             "Successfully uninstalled mods".into()
                         })
+                    }
+                    Err(e) if is_game_file_sharing_violation(&e) => {
+                        let action = LastAction::game_files_in_use(&e);
+                        tracing::error!(
+                            "Uninstallation failed: {}",
+                            action.details.as_deref().unwrap_or_default()
+                        );
+                        action
                     }
                     Err(e) => LastAction::failure(format!("Failed to uninstall mods: {e}")),
                 });

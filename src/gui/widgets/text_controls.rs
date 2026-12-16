@@ -88,6 +88,14 @@ pub(in crate::gui) fn description_help_button(
 // A single-line, width-bounded status label. Never let diagnostics reserve toolbar space.
 // Hover exposes the unabridged message; clicking opens the copyable details window.
 pub(in crate::gui) fn status_message(ui: &mut Ui, message: &str) -> bool {
+    status_message_with_details(ui, message, None)
+}
+
+pub(in crate::gui) fn status_message_with_details(
+    ui: &mut Ui,
+    message: &str,
+    details: Option<&str>,
+) -> bool {
     let width = ui.available_width();
     if width < 18.0 {
         return false;
@@ -102,6 +110,10 @@ pub(in crate::gui) fn status_message(ui: &mut Ui, message: &str) -> bool {
     .on_hover_ui_at_pointer(|ui| {
         ui.set_max_width(500.0);
         ui.label(message);
+        if let Some(details) = details {
+            ui.separator();
+            ui.label(details);
+        }
         ui.small("Click to open and copy the complete message");
     })
     .on_hover_cursor(egui::CursorIcon::PointingHand)

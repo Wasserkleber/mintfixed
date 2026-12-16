@@ -315,6 +315,75 @@ pub struct App {
     resolve_state: ResolveUiState,
 }
 
+const GAME_FILES_IN_USE_MESSAGE: &str = "Game files are in use. Close DRG and retry.";
+
+// fs-err wraps the original OS error in a custom io::Error. Inspect the
+// inner error, not localized Display strings or a particular DLL filename.
+fn contains_sharing_violation(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if io.raw_os_error() == Some(32) {
+                return true;
+            }
+            if let Some(inner) = io.get_ref() {
+                error = inner;
+                continue;
+            }
+        }
+        match error.source() {
+            Some(source) => error = source,
+            None => return false,
+        }
+    }
+}
+
+fn is_game_file_sharing_violation(error: &(dyn std::error::Error + 'static)) -> bool {
+    cfg!(windows) && contains_sharing_violation(error)
+}
+
+#[cfg(test)]
+mod game_file_sharing_tests {
+    use super::*;
+
+    #[test]
+    fn detects_direct_and_wrapped_sharing_violations() {
+        assert!(contains_sharing_violation(
+            &std::io::Error::from_raw_os_error(32)
+        ));
+        let wrapped = std::io::Error::other(std::io::Error::from_raw_os_error(32));
+        assert!(contains_sharing_violation(&wrapped));
+        assert!(!contains_sharing_violation(
+            &std::io::Error::from_raw_os_error(5)
+        ));
+        assert!(!contains_sharing_violation(&std::io::Error::other(
+            "os error 32"
+        )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_fs_err_sharing_violation_and_preserves_original_details() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("locked.dll");
+        let _lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let error = fs_err::write(&path, b"test").unwrap_err();
+        assert!(is_game_file_sharing_violation(&error));
+        let action = LastAction::game_files_in_use(&error);
+        let details = action.details.as_deref().unwrap();
+        assert!(details.contains(&error.to_string()));
+        assert!(details.contains(&std::io::Error::from_raw_os_error(32).to_string()));
+        assert!(
+            matches!(action.status, LastActionStatus::Failure(ref msg) if msg == GAME_FILES_IN_USE_MESSAGE)
+        );
+    }
+}
+
 struct LastAction {
     profile_id: Option<String>,
     diagnostic_target: Option<diagnostics::DiagnosticTarget>,
@@ -326,6 +395,22 @@ struct LastAction {
     status: LastActionStatus,
 }
 impl LastAction {
+    fn game_files_in_use(error: &(dyn std::error::Error + 'static)) -> Self {
+        let mut action = Self::failure(GAME_FILES_IN_USE_MESSAGE.into());
+        let mut details = error.to_string();
+        let mut cause = error.source();
+        while let Some(source) = cause {
+            let description = source.to_string();
+            if !details.contains(&description) {
+                details.push_str("\nCaused by: ");
+                details.push_str(&description);
+            }
+            cause = source.source();
+        }
+        action.details = Some(details);
+        action
+    }
+
     fn success(msg: String) -> Self {
         Self::from_status(LastActionStatus::Success(msg))
     }

@@ -268,6 +268,12 @@ impl Integrate {
                     }
                     app.status_state.last_action = Some(action);
                 }
+                Err(IntegrationError::IoError { source })
+                    if crate::gui::is_game_file_sharing_violation(&source) =>
+                {
+                    // The worker has already logged the full original error.
+                    app.status_state.last_action = Some(LastAction::game_files_in_use(&source));
+                }
                 Err(e) => {
                     let expired_token = match &e {
                         IntegrationError::ProviderError { source } => {
