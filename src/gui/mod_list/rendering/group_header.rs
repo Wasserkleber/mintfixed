@@ -46,11 +46,10 @@ pub(in crate::gui) fn render_contents(
     group_update_count: usize,
     selected_color: Option<&str>,
     group_description: Option<&str>,
-) -> (bool, Option<Option<String>>, bool, bool) {
-    let title_clicked = ui
+) -> (egui::Response, Option<Option<String>>, bool, bool) {
+    let title_response = ui
         .add(egui::Label::new(group_title).sense(egui::Sense::click()))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked();
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.label(
         RichText::new(format!(
             "{} mod{}",
@@ -124,7 +123,7 @@ pub(in crate::gui) fn render_contents(
         }
     });
     (
-        title_clicked,
+        title_response,
         requested_color,
         remove_description,
         error_clicked,

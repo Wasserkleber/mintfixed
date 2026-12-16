@@ -175,8 +175,99 @@ fn show_issue_tinted_row<R>(
     egui::InnerResponse { inner, response }
 }
 
+// Context-menu moves insert at the top of the destination list.
+// The current group is never offered as a destination.
+fn context_move_targets(source: Option<&str>, destinations: &[String]) -> Vec<Target> {
+    let mut targets: Vec<_> = destinations
+        .iter()
+        .filter(|name| source != Some(name.as_str()))
+        .map(|name| Target {
+            group: Some(name.clone()),
+            slot: 0,
+        })
+        .collect();
+    if source.is_some() {
+        targets.push(Target {
+            group: None,
+            slot: 0,
+        });
+    }
+    targets
+}
+
+#[derive(Clone, Copy)]
+enum ContextEntryAction {
+    Toggle,
+    Remove,
+}
+
+fn style_entry_menu(ui: &mut Ui) {
+    crate::gui::widget_style::apply_menu_selection(ui);
+    // Buttons and submenu triggers both use TextStyle::Button. Keep their
+    // foreground fixed across interaction states so hover doesn't make a
+    // submenu label appear larger or bolder than its neighbours.
+    let spacing = ui.spacing_mut();
+    spacing.button_padding = egui::vec2(6.0, 2.0);
+    spacing.item_spacing.y = 2.0;
+    let dark_mode = ui.visuals().dark_mode;
+    let visuals = ui.visuals_mut();
+    visuals.button_frame = true;
+    let widgets = &mut visuals.widgets;
+    let foreground = if dark_mode {
+        egui::Color32::from_gray(180)
+    } else {
+        egui::Color32::from_gray(75)
+    };
+    widgets.open = widgets.hovered;
+    widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.fg_stroke.color = foreground;
+        state.bg_stroke = egui::Stroke::NONE;
+        state.expansion = 0.0;
+    }
+}
+
+// The same compact actions are used by mod names, group headers and sorted badges.
+fn entry_menu_actions(ui: &mut Ui, enabled: bool, remove_hint: &str) -> Option<ContextEntryAction> {
+    if ui
+        .button(if enabled { "Disable" } else { "Enable" })
+        .clicked()
+    {
+        ui.close_menu();
+        return Some(ContextEntryAction::Toggle);
+    }
+    if ui.button("Remove").on_hover_text(remove_hint).clicked() {
+        ui.close_menu();
+        return Some(ContextEntryAction::Remove);
+    }
+    None
+}
+
+fn group_context_menu(response: &egui::Response, enabled: bool) -> Option<ContextEntryAction> {
+    let mut action = None;
+    response.context_menu(|ui| {
+        style_entry_menu(ui);
+        action = entry_menu_actions(
+            ui,
+            enabled,
+            "Detach group from this profile without deleting the shared group.",
+        );
+    });
+    action
+}
+
 // Inline badge: the group's color belongs to the badge, not the mod controls.
-fn sorted_group_label(ui: &mut Ui, group: &str, enabled: bool, tint: Option<&str>) -> bool {
+fn sorted_group_label(
+    ui: &mut Ui,
+    group: &str,
+    enabled: bool,
+    tint: Option<&str>,
+) -> Option<ContextEntryAction> {
     let text = if enabled {
         group.to_owned()
     } else {
@@ -201,26 +292,11 @@ fn sorted_group_label(ui: &mut Ui, group: &str, enabled: bool, tint: Option<&str
         })
         .inner
         .on_hover_text(if enabled {
-            format!("Group: {group}\nRight-click to change this group's enabled state in the current profile.")
+            format!("Group: {group}\nRight-click for group actions.")
         } else {
-            format!("Group: {group}\nDisabled in this profile. Member settings are preserved.\nRight-click to enable the group.")
+            format!("Group: {group}\nDisabled in this profile. Member settings are preserved.\nRight-click for group actions.")
         });
-    let mut toggle = false;
-    response.context_menu(|ui| {
-        ui.strong(group);
-        if ui
-            .button(if enabled {
-                "Disable group in this profile"
-            } else {
-                "Enable group in this profile"
-            })
-            .clicked()
-        {
-            toggle = true;
-            ui.close_menu();
-        }
-    });
-    toggle
+    group_context_menu(&response, enabled)
 }
 
 impl App {
@@ -382,6 +458,7 @@ impl App {
             btn_remove: Option<(Option<String>, usize, GroupRemovalMode)>,
             add_deps: Option<Vec<ModSpecification>>,
             drag: Option<(Drag, Target)>,
+            menu_move: Option<(Drag, Target)>,
             file_group: Option<(String, group_controls::GroupFilePosition)>,
         }
         let mut ctx = Ctx {
@@ -398,6 +475,7 @@ impl App {
             btn_remove: None,
             add_deps: None,
             drag: None,
+            menu_move: None,
             file_group: None,
         };
 
@@ -407,21 +485,113 @@ impl App {
                 .map(|(name, group)| (name.clone(), group.tint_color.clone()))
                 .collect();
 
-            let move_destinations: Vec<_> = if sorting_config.is_some() {
-                profile
-                    .mods
-                    .iter()
-                    .filter_map(|item| match item {
-                        ModOrGroup::Group { group_name, .. } => groups
-                            .get(group_name)
-                            .map(|group| (group_name.clone(), group.mods.len())),
-                        _ => None,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
+            // Snapshot attached groups before borrowing individual rows mutably.
+            // Manual and sorted views use the same destination list.
+            let move_destinations: Vec<_> = profile
+                .mods
+                .iter()
+                .filter_map(|item| match item {
+                    ModOrGroup::Group { group_name, .. } => {
+                        groups.get(group_name).map(|_| group_name.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let group_profile_indices: std::collections::BTreeMap<String, usize> = profile
+                .mods
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| match item {
+                    ModOrGroup::Group { id, .. } => Some((id.clone(), index)),
+                    _ => None,
+                })
+                .collect();
+
+            let move_menu = |ctx: &mut Ctx,
+                             response: &egui::Response,
+                             group: Option<&str>,
+                             row_index: usize,
+                             mod_id: &str,
+                             spec: &str,
+                             enabled: bool| {
+                let mut toggle = false;
+                response.context_menu(|ui| {
+                    style_entry_menu(ui);
+                    match entry_menu_actions(
+                        ui,
+                        enabled,
+                        if group.is_some() {
+                            "Remove mod from the shared group (all profiles)."
+                        } else {
+                            "Remove mod from this profile."
+                        },
+                    ) {
+                        Some(ContextEntryAction::Toggle) => {
+                            toggle = true;
+                            return;
+                        }
+                        Some(ContextEntryAction::Remove) => {
+                            ctx.btn_remove = Some((
+                                group.map(str::to_owned),
+                                row_index,
+                                GroupRemovalMode::Confirm,
+                            ));
+                            return;
+                        }
+                        None => {}
+                    }
+                    Drag::local_name_menu(ui, spec);
+
+                    let mut targets = context_move_targets(group, &move_destinations);
+                    // The ungrouped target is a direct action, not a group destination.
+                    let ungrouped = targets.iter().position(|target| target.group.is_none())
+                        .map(|index| targets.remove(index));
+                    if let Some(target) = ungrouped
+                        && ui.button("Move out of group")
+                            .on_hover_text("Move to the profile list. Changes to shared groups affect all profiles using them.")
+                            .clicked()
+                    {
+                        ctx.menu_move = Some((
+                            Drag::for_sorted_move(profile_name, group, row_index, mod_id),
+                            target,
+                        ));
+                        ui.close_menu();
+                        return;
+                    }
+                    if targets.is_empty() {
+                        ui.add_enabled(false, egui::Button::new("Move to group"))
+                            .on_disabled_hover_text("No other groups available in this profile");
+                        return;
+                    }
+                    ui.menu_button("Move to group", |ui| {
+                        style_entry_menu(ui);
+                        for target in targets {
+                            let Some(name) = target.group.as_deref() else {
+                                continue;
+                            };
+                                    let tint =
+                                        group_tint_snapshot.get(name).and_then(|t| t.as_deref());
+                                    let color = mod_list_style::group_header_text_color(ui, tint)
+                                        .unwrap_or_else(|| ui.visuals().text_color());
+                            let label = egui::RichText::new(name).color(color);
+                            if ui
+                                .button(label)
+                                .on_hover_text(
+                                    "Changes to shared groups affect all profiles using them.",
+                                )
+                                .clicked()
+                            {
+                                ctx.menu_move = Some((
+                                    Drag::for_sorted_move(profile_name, group, row_index, mod_id),
+                                    target,
+                                ));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+                toggle
             };
-            let profile_end = profile.mods.len();
             // Share one per-source snapshot between headers, sorted rows and members.
             let row_metadata =
                 std::cell::RefCell::new(HashMap::<ModSpecification, Option<ModInfo>>::new());
@@ -786,12 +956,18 @@ impl App {
             }
         }
 
+        // A right-click always moves the clicked mod, never a stale drag selection.
+        let is_menu_move = ctx.menu_move.is_some();
         if ui.is_enabled()
-            && let Some((source, dest)) = ctx.drag
+            && let Some((source, dest)) = ctx.menu_move.or(ctx.drag)
         {
             let before = self.state.mod_data.deref().deref().clone();
             let destination_group = dest.group.clone();
-            let selected_ids = Drag::dragged_mod_ids(ui.ctx(), &source);
+            let selected_ids = if is_menu_move {
+                Vec::new()
+            } else {
+                Drag::dragged_mod_ids(ui.ctx(), &source)
+            };
             let batch_size = selected_ids.len();
             let result = if !source.is_group && batch_size > 1 {
                 source.apply_batch(
@@ -812,6 +988,11 @@ impl App {
                         Some(LastAction::warning(format!(
                             "Moved {moved} mods; skipped {skipped} duplicate(s)"
                         )))
+                    } else if is_menu_move {
+                        Some(LastAction::success(match &destination_group {
+                            Some(name) => format!("Moved mod to \"{name}\""),
+                            None => "Moved mod to the profile list".to_owned(),
+                        }))
                     } else if batch_size > 1 && moved > 0 {
                         Some(LastAction::success(match &destination_group {
                             Some(name) => format!("Moved {moved} mods to \"{name}\""),
@@ -897,6 +1078,29 @@ impl App {
 #[cfg(test)]
 mod unavailable_badge_tests {
     use super::*;
+
+    #[test]
+    fn context_move_targets_exclude_source_and_insert_at_top() {
+        let groups = vec!["A".to_owned(), "B".to_owned()];
+        let targets = context_move_targets(Some("A"), &groups);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].group.as_deref(), Some("B"));
+        assert_eq!(targets[0].slot, 0);
+        assert!(targets[1].group.is_none());
+        assert_eq!(targets[1].slot, 0);
+
+        let targets = context_move_targets(None, &groups);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].group.as_deref(), Some("A"));
+        assert_eq!(targets[0].slot, 0);
+        assert_eq!(targets[1].slot, 0);
+        assert!(targets.iter().all(|target| target.group.is_some()));
+        assert!(context_move_targets(None, &[]).is_empty());
+        let only_source = context_move_targets(Some("A"), &["A".to_owned()]);
+        assert_eq!(only_source.len(), 1);
+        assert!(only_source[0].group.is_none());
+        assert_eq!(only_source[0].slot, 0);
+    }
 
     #[test]
     fn disabled_mod_badges_hide_errors_and_warnings() {

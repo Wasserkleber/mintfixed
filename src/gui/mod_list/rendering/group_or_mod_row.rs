@@ -156,7 +156,7 @@
                                 let selected_color = groups
                                     .get(group_name)
                                     .and_then(|group| group.tint_color.clone());
-                                let (clicked, requested_color, remove_description, error_clicked) = group_header::render_contents(
+                                let (title_response, requested_color, remove_description, error_clicked) = group_header::render_contents(
                                     ui,
                                     group_title,
                                     group_member_count,
@@ -166,7 +166,18 @@
                                     selected_color.as_deref(),
                                     group_description.as_deref(),
                                 );
-                                title_clicked = clicked;
+                                title_clicked = title_response.clicked();
+                                match group_context_menu(&title_response, *enabled) {
+                                    Some(ContextEntryAction::Toggle) => {
+                                        *enabled = !*enabled;
+                                        ctx.needs_save = true;
+                                        ui.ctx().request_repaint();
+                                    }
+                                    Some(ContextEntryAction::Remove) => {
+                                        ctx.btn_remove = Some((None, row_index, GroupRemovalMode::Confirm));
+                                    }
+                                    None => {}
+                                }
                                 if error_clicked {
                                     if group_diagnostic.is_none() && group_update_count > 0 {
                                         ctx.open_updates = true;

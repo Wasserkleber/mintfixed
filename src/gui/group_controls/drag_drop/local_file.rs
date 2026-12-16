@@ -65,7 +65,7 @@ pub(super) fn decorate_name(
     spec: &str,
     selecting: bool,
 ) -> egui::Response {
-    let response = response.on_hover_ui(|ui| {
+    response.on_hover_ui(|ui| {
         let path = absolute_path(spec);
         let (action, warning) = local_name_hint(&path, selecting);
         ui.horizontal(|ui| {
@@ -83,8 +83,15 @@ pub(super) fn decorate_name(
             }
         });
         ui.label(display_local_path(&path.to_string_lossy()));
-    });
-    response.context_menu(|ui| {
+    })
+}
+
+impl Drag {
+    /// Append local actions to the mod row's existing context menu.
+    pub(in crate::gui) fn local_name_menu(ui: &mut egui::Ui, spec: &str) {
+        if !Self::is_local_mod_path(spec) {
+            return;
+        }
         if ui.button("Open file location").clicked() {
             reveal(spec);
             ui.close_menu();
@@ -95,8 +102,7 @@ pub(super) fn decorate_name(
             crate::gui::LastAction::queue_success(ui.ctx(), "File path copied to clipboard".into());
             ui.close_menu();
         }
-    });
-    response
+    }
 }
 
 pub(super) fn reveal(spec: &str) {
