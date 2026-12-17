@@ -465,6 +465,27 @@ fn build(
     Ok(staged)
 }
 
+/// Delete Mintfixed's copy of the library. The generation an earlier install published is a
+/// separate copy; revoking the library's trust (`withdraw_untrusted`) is what stops it.
+pub fn remove_library(data_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(library_dir(data_dir)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The mode was set to Off: UE4SS must not start at the next game launch, before any Install.
+/// Plain native mods keep their authorization.
+pub fn withdraw_installation(
+    installation: &mint_lib::DRGInstallation,
+    data_dir: &Path,
+) -> std::io::Result<()> {
+    let storage = super::storage_dir(data_dir, installation);
+    withdraw(&storage)?;
+    prune_generations(&storage, None);
+    Ok(())
+}
+
 /// Take authorization away: no `mint_ue4ss.txt`, so the hook loads no runtime.
 pub fn withdraw(storage: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(storage.join(MANIFEST)) {
@@ -1027,6 +1048,24 @@ pub(crate) mod tests {
         );
         assert!(ue4ss.is_empty() && rt.is_none());
         assert_eq!(skipped.last().unwrap().reason, UE4SS_LIBRARY_MISSING_REASON);
+    }
+
+    #[test]
+    fn removing_the_library_deletes_only_mintfixeds_copy() {
+        let f = Fixture::new();
+        let release = f.release();
+        import_library(&release, &f.data()).unwrap();
+        remove_library(&f.data()).unwrap();
+        assert!(!library_dir(&f.data()).exists());
+        assert!(
+            release.join("ue4ss/UE4SS.dll").is_file(),
+            "the source folder is untouched"
+        );
+        assert_eq!(
+            library_status(&f.data(), &BTreeMap::new()).unwrap(),
+            LibraryStatus::Missing
+        );
+        remove_library(&f.data()).unwrap(); // nothing there: fine
     }
 
     #[test]

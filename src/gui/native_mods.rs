@@ -15,6 +15,8 @@ use std::time::SystemTime;
 use crate::gui::*;
 use crate::native_mods::{is_native_spec, is_trusted};
 
+mod ue4ss_library;
+
 pub(in crate::gui) const REDIRECT_HINT: &str =
     "Native DLL mods cannot be added here. Open the DLLs tab in the navigation header.";
 
@@ -33,6 +35,7 @@ pub(in crate::gui) struct NativeModsUi {
     seen_revision: Option<u64>,
     input: String,
     search: String,
+    library: ue4ss_library::LibraryUi,
 }
 
 /// An install held for the confirmation, with what the dialog shows: every native DLL as hashed
@@ -90,14 +93,21 @@ pub(in crate::gui) fn not_in_mods_list(spec: &ModSpecification) -> bool {
     bitfix_menu::is_lua_spec(spec) || is_native_spec(spec)
 }
 
-/// A DLL's hash for display: `Err(())` while a worker thread computes it.
-type DisplaySha = Result<Option<String>, ()>;
+/// A DLL's hash for display and whether it is a UE4SS mod (by its exports).
+#[derive(Clone)]
+struct Hashed {
+    sha: String,
+    ue4ss: bool,
+}
+
+/// `Err(())` while a worker thread computes it; `Ok(None)` for a missing or unreadable file.
+type DisplaySha = Result<Option<Hashed>, ()>;
 
 /// SHA-256 of a DLL for the page, never for authorization (the page asks every frame). Keyed by
 /// size and mtime; a new stamp is hashed on a worker thread, so a frame never reads a file.
 fn display_sha(ctx: &egui::Context, path: &str) -> DisplaySha {
     type Stamp = (SystemTime, u64);
-    type Cache = HashMap<String, (Stamp, Option<Option<String>>)>;
+    type Cache = HashMap<String, (Stamp, Option<Option<Hashed>>)>;
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let Some(stamp) = std::fs::metadata(path)
         .ok()
@@ -115,7 +125,14 @@ fn display_sha(ctx: &egui::Context, path: &str) -> DisplaySha {
     cache.insert(path.to_owned(), (stamp, None));
     let (path, ctx) = (path.to_owned(), ctx.clone());
     std::thread::spawn(move || {
-        let sha = crate::native_mods::sha256_file(Path::new(&path)).ok();
+        // Native DLLs are small: one read gives the hash and the export check. Display only.
+        let sha = std::fs::read(&path).ok().map(|bytes| {
+            use sha2::{Digest, Sha256};
+            Hashed {
+                sha: hex::encode(Sha256::digest(&bytes)),
+                ue4ss: crate::native_mods::ue4ss::is_ue4ss_mod(&bytes),
+            }
+        });
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cache.get_or_insert_with(HashMap::new).get_mut(&path)
             && entry.0 == stamp
@@ -150,15 +167,19 @@ fn trust_with(trusted: &BTreeMap<String, String>, path: &str, sha: Option<&str>)
     }
 }
 
-/// For display only: the hash may come from the size/mtime cache.
+/// For display only: the hash may come from the size/mtime cache. The flag: a UE4SS mod.
 fn trust_of(
     ctx: &egui::Context,
     trusted: &BTreeMap<String, String>,
     path: &str,
-) -> (Trust, Option<String>) {
+) -> (Trust, Option<String>, bool) {
     match display_sha(ctx, path) {
-        Ok(sha) => (trust_with(trusted, path, sha.as_deref()), sha),
-        Err(()) => (Trust::Hashing, None),
+        Ok(h) => {
+            let sha = h.as_ref().map(|h| h.sha.clone());
+            let ue4ss = h.is_some_and(|h| h.ue4ss);
+            (trust_with(trusted, path, sha.as_deref()), sha, ue4ss)
+        }
+        Err(()) => (Trust::Hashing, None, false),
     }
 }
 
@@ -223,6 +244,8 @@ struct Row {
     group: Option<(String, String, bool)>,
     trust: Trust,
     sha: Option<String>,
+    /// Exports `start_mod` and `uninstall_mod`: runs on the UE4SS library.
+    ue4ss: bool,
 }
 
 impl Row {
@@ -515,6 +538,7 @@ impl App {
             self.open_native_review(path);
         }
         self.show_native_review(ctx);
+        self.show_ue4ss_library_review(ctx);
         self.show_native_install_confirmation(ctx);
     }
 
@@ -904,7 +928,7 @@ impl App {
         let mut push =
             |mc: &crate::state::ModConfig, enabled: bool, group: Option<(String, String, bool)>| {
                 if is_native_spec(&mc.spec) {
-                    let (trust, sha) = trust_of(ctx, trusted, &mc.spec.url);
+                    let (trust, sha, ue4ss) = trust_of(ctx, trusted, &mc.spec.url);
                     rows.push(Row {
                         id: mc.id.clone(),
                         path: mc.spec.url.clone(),
@@ -912,6 +936,7 @@ impl App {
                         group,
                         trust,
                         sha,
+                        ue4ss,
                     });
                 }
             };
@@ -1064,6 +1089,17 @@ impl App {
         let status = installation
             .as_ref()
             .and_then(|i| crate::native_mods::load_status(i, &data_dir));
+        let ue4ss_published = installation
+            .as_ref()
+            .and_then(|i| crate::native_mods::published_ue4ss(i, &data_dir));
+        let library = self.ue4ss_library_view();
+        let library_hint = ue4ss_library::mod_hint(
+            &library,
+            &self.state.config.native_mods_trusted,
+            self.state.config.ue4ss_library_mode,
+        );
+        let ue4ss_mods = rows.iter().filter(|r| r.ue4ss && r.effective()).count();
+        let mut library_action = None;
         let elsewhere = installation
             .as_ref()
             .is_some_and(|i| crate::native_mods::points_elsewhere(i, &data_dir));
@@ -1210,7 +1246,7 @@ impl App {
                             !trust_busy && !self.state.config.native_mods_trusted.is_empty(),
                             mint_text_button("Revoke all trust"),
                         )
-                        .on_hover_text("Revoke trust for every DLL in every profile and withdraw its installation authorization.")
+                        .on_hover_text("Revoke trust for every DLL in every profile, and for the UE4SS library, and withdraw their installation authorization.")
                         .on_disabled_hover_text(if trust_busy { BUSY_HINT } else { "No trusted DLLs" })
                         .clicked();
                         ui.add_space(12.0);
@@ -1225,6 +1261,7 @@ impl App {
                         }
                     });
                 });
+            library_action = self.ue4ss_library_section(ui, &library, ue4ss_mods, fill);
             if elsewhere {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
@@ -1249,6 +1286,11 @@ impl App {
                             continue;
                         }
                         let entry = installed.iter().find(|e| e.source == row.path);
+                        let ue4ss_entry = ue4ss_published.as_ref().and_then(|m| {
+                            m.files.iter().find(|f| {
+                                f.kind == mint_lib::ue4ss_manifest::Kind::Mod && f.source == row.path
+                            })
+                        });
                         let frame = mod_list_style::row_frame(ui, visible, false, None, false, false);
                         visible += 1;
                         let key = drag_key(&row.id);
@@ -1269,9 +1311,19 @@ impl App {
                                     status.as_ref().and_then(|(_, rows)| crate::native_mods::status_for(rows, e))
                                 });
                                 // Compact trust tooltip; hashes remain in the Review dialog.
-                                let load_hint = match entry {
-                                    None => "Not installed".to_owned(),
-                                    Some(e) => {
+                                let load_hint = match (entry, ue4ss_entry) {
+                                    (None, Some(f)) => ue4ss_library::installed_hint(
+                                        row.sha.as_deref(),
+                                        f,
+                                        ue4ss_published.as_ref(),
+                                        status.as_ref().map(|(_, rows)| rows.as_slice()),
+                                    ),
+                                    (None, None) if row.ue4ss => match library_hint {
+                                        Some(why) => format!("Not installed: {why}"),
+                                        None => "Not installed: runs on the UE4SS library after the next Install".to_owned(),
+                                    },
+                                    (None, None) => "Not installed".to_owned(),
+                                    (Some(e), _) => {
                                         let current = row.sha.as_deref() == Some(e.sha256.as_str());
                                         let present = installation.as_ref().is_some_and(|i| crate::native_mods::copy_present(i, &data_dir, e));
                                         if !present {
@@ -1295,6 +1347,10 @@ impl App {
                                         }
                                         ui.label(RichText::new(trust_text).color(trust_color))
                                             .on_hover_text(&detail);
+                                        if row.ue4ss {
+                                            ui.label(RichText::new("UE4SS").small().color(widget_style::secondary_text_color(ui.visuals())))
+                                                .on_hover_text("A UE4SS mod: it runs on the UE4SS library, which Mintfixed starts for it.");
+                                        }
                                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                                             native_dll_drag_handle(ui, &key, row_origin, can_reorder && row.group.is_none());
                                             let remove_hint = match &row.group {
@@ -1452,7 +1508,13 @@ impl App {
             }
         }
         if revoke_all {
-            let count = self.state.config.native_mods_trusted.len();
+            let count = self
+                .state
+                .config
+                .native_mods_trusted
+                .keys()
+                .filter(|k| k.as_str() != mint_lib::ue4ss_manifest::LIBRARY_TRUST_KEY)
+                .count();
             let label = if count == 1 { "DLL" } else { "DLLs" };
             self.change_native_trust(
                 BTreeMap::clear,
@@ -1462,6 +1524,9 @@ impl App {
         }
         if let Some(path) = review {
             self.open_native_review(path);
+        }
+        if let Some(action) = library_action {
+            self.apply_ue4ss_library_action(action);
         }
         // Resolve against live profile IDs only after rendering; do not combine with removal.
         if remove.is_none()
@@ -1756,6 +1821,7 @@ mod tests {
             group: Some(("Shared Utilities".into(), "group".into(), true)),
             trust: Trust::Untrusted,
             sha: None,
+            ue4ss: false,
         };
         assert!(native_row_matches(&row, "somemod"));
         assert!(native_row_matches(&row, "shared utilities"));

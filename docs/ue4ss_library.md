@@ -63,18 +63,33 @@ a mod writes at run time (`.log`, `.txt`, `.json`, `.dmp`, `.csv`) are allowed, 
 works. The hook records one `UE4SS` row in `mint_load_status.txt`. A mod that fails inside UE4SS is
 invisible to the hook; read `UE4SS.log` in the generation folder.
 
+## In the DLLs tab
+
+A **UE4SS library** section sits between the import panel and the DLL list:
+
+- *Install UE4SS…* / *Replace…* picks a release folder (the one holding `UE4SS.dll`, or its parent
+  with the `ue4ss` folder), copies it into Mintfixed's data folder and opens the review.
+- *Review* hashes the library afresh and shows its files and tree hash; *Trust UE4SS* records that
+  hash, *Revoke trust* removes it and withdraws a published generation at once.
+- *Remove* deletes Mintfixed's copy and revokes its trust. UE4SS mods stay in the profile.
+- The mode selector: *Auto*, *Always on*, *Off*. *Off* withdraws UE4SS from the next game launch
+  immediately; the others apply at the next Install. The mode is part of the install fingerprint,
+  so changing it marks the install out of date.
+- A status line says what is missing for UE4SS mods to run.
+
+A UE4SS mod's row carries a `UE4SS` badge. Its hover says whether it is installed on UE4SS, the
+runtime's outcome at the last game start, or why it will not run (library missing, untrusted or off).
+With DLL mods switched off, UE4SS never starts, whatever its mode.
+
 ## Not in this change
 
-- **The DLLs tab.** There is no button yet to import the library, review it, change the mode or
-  show its status; the backend functions exist (`native_mods::ue4ss::import_library`,
-  `library_status`). The tab also does not yet show a UE4SS mod as installed, because it reads
-  `mint_installed.txt`, which a UE4SS mod is deliberately not in.
-- **Staleness.** The install fingerprint (`state/installation_state.rs`) does not yet include the
-  UE4SS manifest, the library or the mode, so changing them does not mark the install out of date;
-  run Install again. `crash_context.json` does not list UE4SS mods either.
-- **Pak mods that require UE4SS** (a flag and lint on the Mods tab). `always` is the interim.
+- The install confirmation lists UE4SS mods like other DLLs and does not show the library; a UE4SS
+  mod it marks *Trusted* is still skipped if the library cannot run (the install report says so).
+- `crash_context.json` does not list UE4SS mods.
+- **Pak mods that require UE4SS** (a flag and lint on the Mods tab). `Always on` is the interim.
 - UE4SS Lua mods and folder mods (only single-DLL C++ mods are recognised), mod.io or HTTP
-  sources, downloading UE4SS, and crash attribution of UE4SS mods.
+  sources, downloading UE4SS, and crash attribution of UE4SS mods. The library's version is not
+  read from `UE4SS.dll`; the tab shows its tree hash.
 
 ## To verify on a real install
 

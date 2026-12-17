@@ -88,7 +88,12 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let (native, ue4ss_mods, ue4ss_runtime) = crate::native_mods::ue4ss::split(
         native,
         config.native_data_dir.as_deref(),
-        config.ue4ss_mode,
+        // With DLL mods switched off no native code runs, UE4SS included, whatever its mode.
+        if config.native_mods_enabled {
+            config.ue4ss_mode
+        } else {
+            mint_lib::ue4ss_manifest::LibraryMode::Off
+        },
         &config.native_mods_trusted,
         &mut report.skipped,
     );

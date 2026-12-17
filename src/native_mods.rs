@@ -714,7 +714,28 @@ fn publish_checked_with(
     if !new.is_empty() {
         info!("native mods: {} DLL(s) installed", new.len());
     }
+    if let Some(staged) = &staged {
+        info!(
+            "UE4SS: {} published with {} mod(s)",
+            staged.manifest.root,
+            staged.mod_count()
+        );
+    }
     Ok(())
+}
+
+/// The UE4SS generation the hook is allowed to load now, if the game's pointer authorizes this
+/// storage folder and its manifest validates. For display only.
+pub fn published_ue4ss(
+    installation: &DRGInstallation,
+    data_dir: &Path,
+) -> Option<mint_lib::ue4ss_manifest::Manifest> {
+    let dir = storage_dir(data_dir, installation);
+    if !points_to(installation, &dir) {
+        return None;
+    }
+    let text = std::fs::read_to_string(dir.join(mint_lib::ue4ss_manifest::MANIFEST)).ok()?;
+    mint_lib::ue4ss_manifest::parse(&text).ok()
 }
 
 /// The DLLs the hook is allowed to load now. Empty when there are none or the list is invalid
@@ -1616,6 +1637,24 @@ mod tests {
         assert!(g.ue4ss_manifest().is_none());
         assert!(!g.dir.join("ue4ss-1").exists());
         assert!(ue4ss::library_dir(&g.data).join("UE4SS.dll").is_file());
+    }
+
+    #[test]
+    fn the_tab_sees_the_published_generation_and_mode_off_withdraws_it() {
+        let g = game();
+        assert!(published_ue4ss(&g.installation, &g.data).is_none());
+        let ue = g.ue4ss_mod("Cool.dll");
+        let plan = Plan {
+            mods: vec![ue.clone()],
+            runtime: Some(g.library()),
+        };
+        g.publish_ue4ss(&[], &plan, &Mutex::new(None)).unwrap();
+        let m = published_ue4ss(&g.installation, &g.data).unwrap();
+        assert!(m.files.iter().any(|f| f.source == ue.0));
+        ue4ss::withdraw_installation(&g.installation, &g.data).unwrap();
+        assert!(published_ue4ss(&g.installation, &g.data).is_none());
+        assert!(!g.dir.join("ue4ss-1").exists());
+        assert!(g.authorized(), "plain native authorization is left alone");
     }
 
     #[test]

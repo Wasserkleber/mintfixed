@@ -120,6 +120,9 @@ pub(crate) struct Fingerprint {
     /// Native DLL trust: a granted or revoked trust changes what an install would do.
     #[serde(default)]
     native_mods_trusted: std::collections::BTreeMap<String, String>,
+    /// When the UE4SS library is staged. Old fingerprints predate it and mean the default.
+    #[serde(default)]
+    ue4ss_library_mode: mint_lib::ue4ss_manifest::LibraryMode,
     entries: Vec<Entry>,
 }
 
@@ -177,6 +180,7 @@ impl Fingerprint {
             bitfix_enabled: config.bitfix_enabled,
             native_mods_enabled: config.native_mods_enabled,
             native_mods_trusted: config.native_mods_trusted.clone(),
+            ue4ss_library_mode: config.ue4ss_mode,
             entries,
         })
     }
@@ -365,6 +369,9 @@ impl Record {
         }
         if before.native_mods_trusted != desired.native_mods_trusted {
             reasons.push("DLL trust changed".into());
+        }
+        if before.ue4ss_library_mode != desired.ue4ss_library_mode {
+            reasons.push("UE4SS library mode changed".into());
         }
         let is_dll = |entry: &&Entry| {
             crate::native_mods::is_native_spec(&ModSpecification::new(entry.specification.clone()))
@@ -1004,10 +1011,15 @@ fn detailed_changes(
                 (Some(_), None) => (Removed, "Trust revoked"),
                 _ => (Modified, "Trusted file digest changed"),
             };
+            let label = if path == mint_lib::ue4ss_manifest::LIBRARY_TRUST_KEY {
+                "UE4SS library"
+            } else {
+                path.as_str()
+            };
             rows.push(PendingChange::new(
                 "DLL Mods",
                 tone,
-                Some(path),
+                Some(label),
                 description,
             ));
         }
@@ -1912,6 +1924,7 @@ mod tests {
             bitfix_enabled: false,
             native_mods_enabled: true,
             native_mods_trusted: Default::default(),
+            ue4ss_library_mode: Default::default(),
             entries: vec![
                 Entry {
                     specification: "first".into(),
