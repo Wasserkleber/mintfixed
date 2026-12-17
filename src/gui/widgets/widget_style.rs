@@ -12,14 +12,46 @@ pub(in crate::gui) fn blend(base: Color32, tint: Color32, percent: u16) -> Color
     )
 }
 
-// Match the Diagnostics section selector, without changing global text selection.
-pub(in crate::gui) fn selection_button_fill(visuals: &egui::Visuals) -> Color32 {
-    let accent = if visuals.dark_mode {
+/// Shared Mintfixed green accent for local selection controls.
+pub(in crate::gui) fn selection_accent(visuals: &egui::Visuals) -> Color32 {
+    if visuals.dark_mode {
         Color32::from_rgb(49, 126, 89)
     } else {
         Color32::from_rgb(45, 119, 82)
-    };
-    blend(visuals.widgets.inactive.weak_bg_fill, accent, 32)
+    }
+}
+
+// Match the Diagnostics section selector, without changing global text selection.
+pub(in crate::gui) fn selection_button_fill(visuals: &egui::Visuals) -> Color32 {
+    blend(
+        visuals.widgets.inactive.weak_bg_fill,
+        selection_accent(visuals),
+        32,
+    )
+}
+
+/// Restrained, theme-aware background for the active selection toolbar.
+pub(in crate::gui) fn selection_toolbar_fill(visuals: &egui::Visuals) -> Color32 {
+    blend(visuals.panel_fill, selection_accent(visuals), 14)
+}
+
+/// Native checkbox geometry and interaction, with a selection-only green outline.
+/// The scope prevents changing regular checkboxes, toggles, or other row controls.
+pub(in crate::gui) fn selection_checkbox(ui: &mut Ui, checked: &mut bool) -> egui::Response {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        let accent = selection_accent(visuals);
+        let outline = blend(accent, visuals.text_color(), 30);
+        let hover = blend(accent, visuals.text_color(), 48);
+        visuals.widgets.inactive.bg_stroke.color = outline;
+        visuals.widgets.inactive.bg_stroke.width = 1.0;
+        visuals.widgets.hovered.bg_stroke.color = hover;
+        visuals.widgets.hovered.bg_stroke.width = 1.0;
+        visuals.widgets.active.bg_stroke.color = hover;
+        visuals.widgets.active.bg_stroke.width = 1.0;
+        ui.add(egui::Checkbox::without_text(checked))
+    })
+    .inner
 }
 
 /// Apply the same accent to native selectable widgets in a popup or local row.
@@ -405,6 +437,40 @@ mod diagnostic_row_geometry_tests {
                         assert_eq!(ui.spacing().item_spacing.y, 2.0);
                     });
                 }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod selection_mode_style_tests {
+    use super::*;
+
+    #[test]
+    fn selection_mode_uses_green_in_both_themes() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let accent = selection_accent(&visuals);
+            assert!(accent.g() > accent.r() && accent.g() > accent.b());
+            assert_eq!(
+                selection_button_fill(&visuals),
+                blend(visuals.widgets.inactive.weak_bg_fill, accent, 32),
+            );
+            assert_eq!(
+                selection_toolbar_fill(&visuals),
+                blend(visuals.panel_fill, accent, 14),
+            );
+        }
+    }
+
+    #[test]
+    fn selection_checkbox_does_not_leak_widget_styles() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let before = ui.visuals().widgets.inactive.bg_stroke;
+                let mut checked = false;
+                let _ = selection_checkbox(ui, &mut checked);
+                assert_eq!(ui.visuals().widgets.inactive.bg_stroke, before);
             });
         });
     }

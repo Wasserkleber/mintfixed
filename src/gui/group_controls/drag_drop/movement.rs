@@ -144,11 +144,11 @@ impl Drag {
                 egui::pos2(rect.left() + 1.0, rect.top() + 3.0),
                 egui::pos2(rect.left() + 3.5, rect.bottom() - 3.0),
             );
-            let accent = if ui.visuals().dark_mode {
-                egui::Color32::from_rgb(102, 164, 228)
-            } else {
-                egui::Color32::from_rgb(58, 117, 186)
-            };
+            let accent = crate::gui::widget_style::blend(
+                crate::gui::widget_style::selection_accent(ui.visuals()),
+                ui.visuals().text_color(),
+                30,
+            );
             ui.painter()
                 .rect_filled(marker, egui::CornerRadius::same(2), accent);
         }

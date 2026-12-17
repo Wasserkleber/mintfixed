@@ -130,8 +130,7 @@ impl Drag {
             return;
         }
         let mut selected = Self::is_selected(ui.ctx(), profile, key);
-        if ui
-            .add(egui::Checkbox::without_text(&mut selected))
+        if crate::gui::widget_style::selection_checkbox(ui, &mut selected)
             .on_hover_text("Select mod (Shift+click for a range)")
             .changed()
         {
@@ -149,8 +148,7 @@ impl Drag {
             })
         });
         let mut all = count == ids.len();
-        if ui
-            .add(egui::Checkbox::without_text(&mut all))
+        if crate::gui::widget_style::selection_checkbox(ui, &mut all)
             .on_hover_text("Select or deselect all group members, including collapsed mods")
             .changed()
         {

@@ -198,16 +198,12 @@ pub(in crate::gui) fn selected_row_frame(ui: &Ui, frame: egui::Frame) -> egui::F
     } else {
         frame.fill
     };
-    let accent = if ui.visuals().dark_mode {
-        Color32::from_rgb(62, 103, 153)
-    } else {
-        Color32::from_rgb(137, 181, 222)
-    };
+    let accent = crate::gui::widget_style::selection_accent(ui.visuals());
     frame
         .fill(mix(
             base,
             accent,
-            if ui.visuals().dark_mode { 27 } else { 20 },
+            if ui.visuals().dark_mode { 27 } else { 14 },
         ))
         .stroke(egui::Stroke::NONE)
         .corner_radius(4)

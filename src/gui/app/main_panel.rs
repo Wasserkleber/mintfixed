@@ -238,11 +238,19 @@ impl App {
                 // Match the 17 px history icons plus native button padding.
                 let select_height = (17.0 + 2.0 * ui.spacing().button_padding.y)
                     .max(ui.spacing().interact_size.y);
-                let select_button = mint_text_button(if selecting { "Exit" } else { "Select" })
-                    .min_size(egui::vec2(44.0, select_height));
+                let select_button = widget_style::selection_button(
+                    ui,
+                    selecting,
+                    if selecting { "Exit selection" } else { "Select" },
+                )
+                .min_size(egui::vec2(44.0, select_height));
                 if ui
                     .add_enabled(history_enabled, select_button)
-                    .on_hover_text("Select multiple mods. Ctrl+click toggles; Shift+click selects a range. Esc exits. Switches to Manual sorting when needed.")
+                    .on_hover_text(if selecting {
+                        "Exit selection mode (Esc)"
+                    } else {
+                        "Select multiple mods. Ctrl+click toggles; Shift+click selects a range. Switches to Manual sorting when needed."
+                    })
                     .clicked()
                 {
                     if !selecting && self.get_sorting_config().is_some() {
