@@ -128,7 +128,7 @@ impl InstallReport {
         summary
     }
 
-    pub fn details(&self) -> String {
+    fn detail_lines(&self) -> Vec<String> {
         let mut lines = vec![self.summary()];
         lines.extend(
             self.diagnostics_errors
@@ -142,6 +142,17 @@ impl InstallReport {
                 entry.name, entry.location, entry.reason
             ));
         }
+        lines
+    }
+
+    /// User-facing status details, without asset-conflict bookkeeping.
+    pub fn status_details(&self) -> String {
+        self.detail_lines().join("\n")
+    }
+
+    /// Full installation details for logging.
+    pub fn details(&self) -> String {
+        let mut lines = self.detail_lines();
         if let Some(count) = self.asset_conflicts.filter(|count| *count > 0) {
             let noun = if count == 1 { "conflict" } else { "conflicts" };
             lines.push(format!("{count} asset {noun} resolved."));
@@ -256,6 +267,37 @@ mod tests {
             report.summary(),
             "Installed 1 mod. Installed 1 Bitfix script. Skipped 0 duplicates."
         );
+    }
+
+    #[test]
+    fn status_details_exclude_asset_conflicts_but_keep_other_install_details() {
+        let mut report = InstallReport {
+            installed: 197,
+            native_installed: 4,
+            bitfix_scripts_installed: 7,
+            crash_reporter_installed: true,
+            ..Default::default()
+        };
+        let expected = "Installed 186 mods and 4 DLLs. Installed 7 Bitfix scripts. Skipped 0 duplicates. Installed BP-Crash-Reporter.";
+        for conflicts in [None, Some(0), Some(1), Some(214)] {
+            report.asset_conflicts = conflicts;
+            assert_eq!(report.status_details(), expected);
+        }
+
+        report
+            .diagnostics_errors
+            .push("Example component failure".into());
+        report.skipped.push(super::SkippedMod {
+            name: "Example".into(),
+            location: "profile".into(),
+            reason: "same resolved mod file",
+        });
+        let status = report.status_details();
+        assert!(status.contains("Installation component: Example component failure"));
+        assert!(status.contains("Skipped \"Example\" at profile: same resolved mod file."));
+        assert!(!status.contains("asset conflict"));
+        assert!(report.details().contains("214 asset conflicts resolved."));
+        assert!(report.details().contains("See mint.log"));
     }
 
     #[test]

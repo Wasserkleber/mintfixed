@@ -233,7 +233,7 @@ impl Integrate {
                             report.summary()
                         ))
                     };
-                    action.details = Some(report.details());
+                    action.details = Some(report.status_details());
                     app.status_state.last_action = Some(action);
                 }
                 Err(ref e)
