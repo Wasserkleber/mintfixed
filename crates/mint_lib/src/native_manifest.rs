@@ -62,7 +62,7 @@ pub fn mod_name(installed: &str) -> Option<&str> {
 /// One path component that Windows and Linux both take as written: not empty, `.` or `..` (those
 /// end in a dot), no trailing dot or space (Windows drops them), no reserved device name, no
 /// separator, stream or other character Windows refuses.
-fn is_safe_component(s: &str) -> bool {
+pub fn is_safe_component(s: &str) -> bool {
     !s.is_empty()
         && !s.ends_with(['.', ' '])
         && !is_reserved_device(s)

@@ -39,6 +39,12 @@ pub(crate) const NATIVE_NONLOCAL_REASON: &str = "native DLL mods must be local f
 pub(crate) const NATIVE_UNREADABLE_REASON: &str = "native DLL could not be read";
 pub(crate) const NATIVE_UNTRUSTED_REASON: &str =
     "native DLL not trusted (never reviewed, or the file changed since)";
+pub(crate) const UE4SS_LIBRARY_OFF_REASON: &str =
+    "UE4SS mod needs the UE4SS library, which is turned off";
+pub(crate) const UE4SS_LIBRARY_MISSING_REASON: &str =
+    "UE4SS mod needs the UE4SS library, which is not installed";
+pub(crate) const UE4SS_LIBRARY_UNTRUSTED_REASON: &str =
+    "UE4SS mod needs the UE4SS library, which is not trusted (never reviewed, or it changed since)";
 
 #[derive(Debug)]
 pub(crate) struct SkippedMod {

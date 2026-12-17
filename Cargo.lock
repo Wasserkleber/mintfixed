@@ -3301,6 +3301,7 @@ dependencies = [
  "mockall",
  "modio",
  "obake",
+ "object",
  "opener",
  "path-slash",
  "postcard",

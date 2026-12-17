@@ -226,6 +226,9 @@ pub struct MetaConfig {
     /// `None` where there is none: then no native mod can be installed.
     #[serde(skip)]
     pub native_data_dir: Option<std::path::PathBuf>,
+    /// Integration-only: when the UE4SS background library is staged (`docs/ue4ss_library.md`).
+    #[serde(skip)]
+    pub ue4ss_mode: crate::ue4ss_manifest::LibraryMode,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MetaMod {

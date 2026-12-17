@@ -34,6 +34,8 @@ use windows::{
     core::{HSTRING, PCSTR},
 };
 
+mod ue4ss;
+
 pub const API_VERSION: u32 = 1;
 
 /// Mirrors `MintApi` in `native/mint_native_mod.h`. Append only, forever: a built mod reads
@@ -197,6 +199,9 @@ pub fn load_all() {
         rows: Vec::new(),
     };
     load_dir(&dir, &mut status);
+    // The UE4SS background library, if the last Install staged it. After the native mods, under
+    // the same pointer: with no pointer `resolve_storage` returned above and nothing loads.
+    ue4ss::load(&dir, &mut status);
 }
 
 /// This game session's loader status, rewritten whole (temporary file, then rename) at every step,

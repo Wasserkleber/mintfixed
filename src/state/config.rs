@@ -178,6 +178,11 @@ pub struct Config {
     /// Last explicitly confirmed ordered DLL snapshot; not a trust or authorization grant.
     #[serde(default)]
     pub native_mods_last_confirmation: Option<String>,
+    /// When the UE4SS background library is staged: only while an enabled UE4SS mod needs it
+    /// (`auto`, the default), always, or never. The library's own trust is the tree hash under
+    /// `mint_lib::ue4ss_manifest::LIBRARY_TRUST_KEY` in `native_mods_trusted`.
+    #[serde(default)]
+    pub ue4ss_library_mode: mint_lib::ue4ss_manifest::LibraryMode,
 }
 
 /// User-selected bounds for history records. The physical mod
@@ -301,6 +306,7 @@ impl Default for Config!["0.0.0"] {
             installation_history_retention: Default::default(),
             native_mods_trusted: Default::default(),
             native_mods_last_confirmation: None,
+            ue4ss_library_mode: Default::default(),
         }
     }
 }
@@ -314,6 +320,7 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
             native_mods_trusted: value.native_mods_trusted.clone(),
             native_mods_approved: None,
             native_data_dir: None,
+            ue4ss_mode: value.ue4ss_library_mode,
         }
     }
 }
@@ -321,6 +328,24 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
 #[cfg(test)]
 mod state_config_save_failure_tests {
     use super::*;
+
+    #[test]
+    fn ue4ss_library_mode_defaults_to_auto_for_new_and_legacy_configurations() {
+        use mint_lib::ue4ss_manifest::LibraryMode;
+        let fresh = <Config!["0.0.0"]>::default();
+        assert_eq!(fresh.ue4ss_library_mode, LibraryMode::Auto);
+        let mut legacy = serde_json::to_value(&fresh).unwrap();
+        legacy.as_object_mut().unwrap().remove("ue4ss_library_mode");
+        let loaded: Config!["0.0.0"] = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.ue4ss_library_mode, LibraryMode::Auto);
+        for (mode, text) in [
+            (LibraryMode::Auto, "auto"),
+            (LibraryMode::Always, "always"),
+            (LibraryMode::Off, "off"),
+        ] {
+            assert_eq!(serde_json::to_value(mode).unwrap(), text);
+        }
+    }
 
     #[test]
     fn native_mods_master_switch_defaults_off_and_preserves_legacy_authorization() {

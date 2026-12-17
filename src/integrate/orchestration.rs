@@ -82,7 +82,18 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &mut report.skipped,
     )?;
     report.installed -= native_count - native.len();
-    report.native_installed = native.len();
+    // UE4SS mods run on the UE4SS library, not beside the plain native mods; one that cannot run
+    // (library off, missing or untrusted) is skipped loudly here, like an untrusted DLL.
+    let trusted_count = native.len();
+    let (native, ue4ss_mods, ue4ss_runtime) = crate::native_mods::ue4ss::split(
+        native,
+        config.native_data_dir.as_deref(),
+        config.ue4ss_mode,
+        &config.native_mods_trusted,
+        &mut report.skipped,
+    );
+    report.installed -= trusted_count - native.len() - ue4ss_mods.len();
+    report.native_installed = native.len() + ue4ss_mods.len();
     let Ok(installation) = DRGInstallation::from_pak_path(&path_pak) else {
         return Err(IntegrationError::DrgInstallationNotFound {
             path: path_pak.as_ref().to_path_buf(),
@@ -217,11 +228,20 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         .iter()
         .map(|m| (m.info.spec.url.clone(), m.path.clone(), m.sha256.clone()))
         .collect();
-    // Native mods are listed (as Sandbox) so the lobby shows them and is tagged [MODDED].
+    let ue4ss_plan = crate::native_mods::ue4ss::Plan {
+        mods: ue4ss_mods
+            .iter()
+            .map(|m| (m.info.spec.url.clone(), m.path.clone(), m.sha256.clone()))
+            .collect(),
+        runtime: ue4ss_runtime,
+    };
+    // Native mods, UE4SS mods included, are listed (as Sandbox) so the lobby shows them and is
+    // tagged [MODDED].
     let meta_mods: Vec<_> = mods
         .iter()
         .cloned()
         .chain(native.into_iter().map(|m| (m.info, m.path)))
+        .chain(ue4ss_mods.into_iter().map(|m| (m.info, m.path)))
         .collect();
     let meta = bundle_writer::meta_bytes(config, bitfix_active, &meta_mods);
     let cache_root = cache_dir.filter(|root| metadata_cache::enabled(root));
@@ -293,7 +313,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 &mods,
                 &mintfixed_crash_vanilla_pak,
                 &path_mod_pak,
-                (&native_files, native_data_dir.as_deref()),
+                (&native_files, native_data_dir.as_deref(), &ue4ss_plan),
                 InstallAttribution {
                     prepared: None,
                     ownership: None,
@@ -677,7 +697,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             &mods,
             &mintfixed_crash_vanilla_pak,
             &path_mod_pak,
-            (&native_files, native_data_dir.as_deref()),
+            (&native_files, native_data_dir.as_deref(), &ue4ss_plan),
             InstallAttribution {
                 prepared: None,
                 ownership: None,
@@ -873,7 +893,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &mods,
         &mintfixed_crash_vanilla_pak,
         &path_mod_pak,
-        (&native_files, native_data_dir.as_deref()),
+        (&native_files, native_data_dir.as_deref(), &ue4ss_plan),
         InstallAttribution {
             prepared: Some(&crash_indexes),
             ownership: Some(&ownership),
@@ -897,7 +917,11 @@ fn finish_install(
     mods: &[(ModInfo, PathBuf)],
     mintfixed_crash_vanilla_pak: &Path,
     path_mod_pak: &Path,
-    (native_files, native_data_dir): (&[crate::native_mods::NativeFile], Option<&Path>),
+    (native_files, native_data_dir, ue4ss_plan): (
+        &[crate::native_mods::NativeFile],
+        Option<&Path>,
+        &crate::native_mods::ue4ss::Plan,
+    ),
     attribution: InstallAttribution<'_>,
     mut report: crate::installation::report::InstallReport,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
@@ -973,6 +997,6 @@ fn finish_install(
     }
     // Last: the pak (whose meta lists these DLLs) and the crash context are in place. Only now
     // may the hook run them.
-    crate::native_mods::publish(installation, native_data_dir, native_files)?;
+    crate::native_mods::publish_with(installation, native_data_dir, native_files, ue4ss_plan)?;
     Ok(report)
 }

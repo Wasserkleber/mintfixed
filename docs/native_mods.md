@@ -275,6 +275,11 @@ its DLL:
   detour or thunk it replaced (what it found there, which may be another mod's or MINT's own hook),
   never overwrite it and never restore an older one on its own.
 
+## UE4SS
+
+UE4SS mods are native DLLs too, but they run on the UE4SS background library instead of the table
+below. See [`ue4ss_library.md`](ue4ss_library.md).
+
 ## Not in v1
 
 - Loading mods from mod.io or HTTP. v1 takes local files only, so the trusted hash is of a file the

@@ -43,6 +43,8 @@ use crate::installation::report::{
 use crate::integrate::IntegrationError;
 use crate::providers::{ModInfo, ModSpecification};
 
+pub mod ue4ss;
+
 const OWNED: &str = "mint_owned.txt";
 /// A copy that could not be deleted (the game had it loaded) is renamed to this, plus a digit when
 /// that name is taken, and removed by the next install. The hook only loads allowlisted names,
@@ -446,6 +448,7 @@ pub fn withdraw_all(data_dir: &Path) -> std::io::Result<()> {
             }
         }
         remove_if_present(&storage.join(MANIFEST))?;
+        ue4ss::withdraw(&storage)?;
     }
     Ok(())
 }
@@ -484,35 +487,61 @@ pub fn publish(
     data_dir: Option<&Path>,
     mods: &[NativeFile],
 ) -> Result<(), IntegrationError> {
-    publish_checked(installation, data_dir, mods, &LIVE_TRUST)
+    publish_with(installation, data_dir, mods, &ue4ss::Plan::default())
+}
+
+/// `publish`, and the UE4SS generation for the mods that run on the UE4SS library
+/// (`ue4ss::split` decides which those are). Its manifest is written before the pointer, so the
+/// one commit point covers both.
+pub fn publish_with(
+    installation: &DRGInstallation,
+    data_dir: Option<&Path>,
+    mods: &[NativeFile],
+    ue4ss: &ue4ss::Plan,
+) -> Result<(), IntegrationError> {
+    publish_checked_with(installation, data_dir, mods, ue4ss, &LIVE_TRUST)
 }
 
 /// Every fallible step (validation, ownership records, copies and their verification, cleanup
 /// bookkeeping, the allowlist) comes before the game's pointer is written, which is the one
 /// commit point: an error from here always leaves native loading off.
+#[cfg(test)]
 fn publish_checked(
     installation: &DRGInstallation,
     data_dir: Option<&Path>,
     mods: &[NativeFile],
     live: &Mutex<Option<BTreeMap<String, String>>>,
 ) -> Result<(), IntegrationError> {
+    publish_checked_with(installation, data_dir, mods, &ue4ss::Plan::default(), live)
+}
+
+fn publish_checked_with(
+    installation: &DRGInstallation,
+    data_dir: Option<&Path>,
+    mods: &[NativeFile],
+    ue4ss_plan: &ue4ss::Plan,
+    live: &Mutex<Option<BTreeMap<String, String>>>,
+) -> Result<(), IntegrationError> {
     // Normally gone already (`disable`); a caller that skipped it still never leaves the old
     // pointer live while files change.
     disable(installation)?;
     clean_legacy(installation);
+    let wants_ue4ss = ue4ss_plan.runtime.is_some();
     let dir = match data_dir {
         Some(data_dir) => storage_dir(data_dir, installation),
-        None if mods.is_empty() => return Ok(()),
+        None if mods.is_empty() && !wants_ue4ss => return Ok(()),
         None => return Err(storage_or_err(None, installation).unwrap_err()),
     };
     // The pointer must hold a plain absolute path, or the hook refuses it.
-    if !mods.is_empty() && !manifest::is_absolute_path(&dir.to_string_lossy()) {
+    if (!mods.is_empty() || wants_ue4ss) && !manifest::is_absolute_path(&dir.to_string_lossy()) {
         return Err(err(format!(
             "the native mod folder {} is not a plain absolute path",
             dir.display()
         )));
     }
     remove_if_present(&dir.join(MANIFEST))?;
+    // Both allowlists go first; the UE4SS one is only written again once its generation verified.
+    ue4ss::withdraw(&dir)?;
     let mut owned = read_owned(&dir)?;
     let owned_before = owned.clone();
     // What is on disk, by identity: on a case-sensitive Linux disk two spellings can both exist.
@@ -555,7 +584,7 @@ fn publish_checked(
         });
     }
 
-    if !new.is_empty() {
+    if !new.is_empty() || wants_ue4ss {
         fs::create_dir_all(&dir)?;
         let id = installation_id(installation);
         write_atomic(&dir.join(INSTALL_ID), &format!("{id}\n"))?;
@@ -614,21 +643,53 @@ fn publish_checked(
     }
     write_owned(&dir, &owned)?;
 
+    // The UE4SS generation: a whole, verified folder beside the copies. Nothing authorizes it
+    // yet; its manifest is written below, right before the pointer.
+    let staged = ue4ss::stage(&dir, ue4ss_plan)?;
+
     // The commit point. Trust may have been revoked while this install ran on its copy of the
     // config; the GUI holds this lock while it changes trust and prunes.
-    if !new.is_empty() {
+    if !new.is_empty() || staged.is_some() {
         let live = live.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(live) = live.as_ref()
-            && let Some(e) = new
+        if let Some(live) = live.as_ref() {
+            if let Some(e) = new
                 .iter()
                 .find(|e| !is_trusted(live, &e.source, Some(&e.sha256)))
-        {
-            return Err(err(format!(
-                "trust for {} changed during installation; no native mod will load. Run Install again",
-                e.source
-            )));
+            {
+                return Err(err(format!(
+                    "trust for {} changed during installation; no native mod will load. Run Install again",
+                    e.source
+                )));
+            }
+            if let Some(staged) = &staged {
+                let runtime_tree = ue4ss_plan.runtime.as_ref().map(|r| r.tree_sha256.as_str());
+                if !is_trusted(
+                    live,
+                    mint_lib::ue4ss_manifest::LIBRARY_TRUST_KEY,
+                    runtime_tree,
+                ) {
+                    return Err(err(
+                        "trust for the UE4SS library changed during installation; UE4SS will not load. Run Install again"
+                            .into(),
+                    ));
+                }
+                if let Some(e) = staged.manifest.files.iter().find(|f| {
+                    f.kind == mint_lib::ue4ss_manifest::Kind::Mod
+                        && !is_trusted(live, &f.source, Some(&f.sha256))
+                }) {
+                    return Err(err(format!(
+                        "trust for {} changed during installation; it will not load. Run Install again",
+                        e.source
+                    )));
+                }
+            }
         }
-        write_atomic(&dir.join(MANIFEST), &manifest::render(&new))?;
+        if !new.is_empty() {
+            write_atomic(&dir.join(MANIFEST), &manifest::render(&new))?;
+        }
+        if let Some(staged) = &staged {
+            staged.publish(&dir)?;
+        }
         let pointer = Bootstrap {
             install_id: installation_id(installation),
             storage: dir.to_string_lossy().into_owned(),
@@ -640,8 +701,11 @@ fn publish_checked(
         )?;
     }
 
-    // Nothing fallible after the commit.
-    if new.is_empty() && owned.is_empty() {
+    // Nothing fallible after the commit. Generations other than the published one are removed
+    // best-effort (a folder the game still holds stays, unlisted and so unable to load).
+    let left_behind =
+        ue4ss::prune_generations(&dir, staged.as_ref().map(|s| s.manifest.root.as_str()));
+    if new.is_empty() && owned.is_empty() && staged.is_none() && left_behind == 0 {
         for file in [INSTALL_ID, GAME, STATUS] {
             std::fs::remove_file(dir.join(file)).ok();
         }
@@ -754,6 +818,8 @@ pub fn prune(
         remove_if_present(&bootstrap_path(installation))?;
         warn!("native mods: authorization from another application data folder withdrawn");
     }
+    // The UE4SS generation is withdrawn whole when a mod or the library it lists lost trust.
+    ue4ss::withdraw_untrusted(&dir, trusted)?;
     let (keep, drop): (Vec<_>, Option<Vec<String>>) = match read_allowlist(&dir) {
         Ok(entries) => {
             let (keep, drop): (Vec<_>, Vec<_>) = entries
@@ -1359,5 +1425,209 @@ mod tests {
         assert!(!g.authorized());
         assert!(!g.dir.join("mintmod_a.dll").exists(), "owned, so removed");
         assert!(outside.exists());
+    }
+
+    // ---- UE4SS background library ----
+
+    use super::ue4ss::{self, Plan, Runtime};
+    use mint_lib::ue4ss_manifest::{self as ue4ss_manifest, LIBRARY_TRUST_KEY};
+
+    const UE4SS_MOD: [&str; 2] = ["start_mod", "uninstall_mod"];
+
+    impl Game {
+        /// Import a UE4SS library into this game's application data and return what an install
+        /// would stage, as the integrator builds it after the user trusted it.
+        fn library(&self) -> Runtime {
+            let release = self.tmp.path().join("release");
+            fs::create_dir_all(release.join("ue4ss")).unwrap();
+            fs::write(release.join("ue4ss/UE4SS.dll"), b"runtime").unwrap();
+            fs::write(release.join("ue4ss/UE4SS-settings.ini"), b"[Overrides]\n").unwrap();
+            let imported = ue4ss::import_library(&release, &self.data).unwrap();
+            Runtime {
+                dir: ue4ss::library_dir(&self.data),
+                tree_sha256: imported.tree_sha256,
+            }
+        }
+        fn ue4ss_mod(&self, name: &str) -> NativeFile {
+            let bytes = ue4ss::tests::pe_with_exports(&UE4SS_MOD);
+            self.file(name, &bytes)
+        }
+        fn publish_ue4ss(
+            &self,
+            mods: &[NativeFile],
+            plan: &Plan,
+            live: &Mutex<Option<BTreeMap<String, String>>>,
+        ) -> Result<(), IntegrationError> {
+            publish_checked_with(&self.installation, Some(&self.data), mods, plan, live)
+        }
+        fn ue4ss_manifest(&self) -> Option<ue4ss_manifest::Manifest> {
+            let text = std::fs::read_to_string(self.dir.join(ue4ss_manifest::MANIFEST)).ok()?;
+            Some(ue4ss_manifest::parse(&text).unwrap())
+        }
+    }
+
+    #[test]
+    fn a_ue4ss_install_authorizes_only_a_verified_generation_and_uninstall_removes_it() {
+        let g = game();
+        let rt = g.library();
+        let ue = g.ue4ss_mod("Cool.dll");
+        let plan = Plan {
+            mods: vec![ue.clone()],
+            runtime: Some(rt),
+        };
+        g.publish_ue4ss(&[], &plan, &Mutex::new(None)).unwrap();
+
+        assert!(
+            g.authorized(),
+            "the pointer is the commit and is written last"
+        );
+        let m = g.ue4ss_manifest().unwrap();
+        assert_eq!(m.root, "ue4ss-1");
+        let root = g.dir.join(&m.root);
+        ue4ss_manifest::verify_tree(&root, &m, &|p| sha256_file(p)).unwrap();
+        // A UE4SS mod is never in the plain native allowlist: that loader would refuse it.
+        assert!(g.allowed().is_empty());
+        assert!(!g.dir.join(MANIFEST).exists());
+        // The library stays where Mintfixed keeps it, outside the storage folder.
+        assert!(ue4ss::library_dir(&g.data).join("UE4SS.dll").is_file());
+
+        // The next install is a new generation and the old one goes.
+        g.publish_ue4ss(&[], &plan, &Mutex::new(None)).unwrap();
+        assert_eq!(g.ue4ss_manifest().unwrap().root, "ue4ss-2");
+        assert!(!g.dir.join("ue4ss-1").exists());
+
+        // Nothing wanted any more (the mode, or no UE4SS mod left): all of it is withdrawn.
+        g.publish(&[]).unwrap();
+        assert!(!g.authorized());
+        assert!(g.ue4ss_manifest().is_none());
+        assert!(!g.dir.exists(), "an empty storage folder is removed");
+        assert!(
+            ue4ss::library_dir(&g.data).join("UE4SS.dll").is_file(),
+            "the library is kept"
+        );
+    }
+
+    #[test]
+    fn plain_native_mods_and_ue4ss_mods_install_side_by_side() {
+        let g = game();
+        let plain = g.file("plain.dll", b"MZ plain");
+        let plan = Plan {
+            mods: vec![g.ue4ss_mod("Cool.dll")],
+            runtime: Some(g.library()),
+        };
+        g.publish_ue4ss(std::slice::from_ref(&plain), &plan, &Mutex::new(None))
+            .unwrap();
+        assert!(g.authorized());
+        assert_eq!(g.allowed(), ["mintmod_plain.dll"]);
+        assert_eq!(g.ue4ss_manifest().unwrap().root, "ue4ss-1");
+        // Dropping the UE4SS mod keeps the plain one.
+        g.publish_ue4ss(
+            std::slice::from_ref(&plain),
+            &Plan::default(),
+            &Mutex::new(None),
+        )
+        .unwrap();
+        assert!(g.authorized());
+        assert_eq!(g.allowed(), ["mintmod_plain.dll"]);
+        assert!(g.ue4ss_manifest().is_none());
+        assert!(!g.dir.join("ue4ss-1").exists());
+    }
+
+    #[test]
+    fn a_failed_ue4ss_install_leaves_nothing_loadable() {
+        let g = game();
+        let mut rt = g.library();
+        let plan = |rt: Runtime| Plan {
+            mods: vec![g.ue4ss_mod("Cool.dll")],
+            runtime: Some(rt),
+        };
+
+        // A library that is not the one that was reviewed.
+        rt.tree_sha256 = "0".repeat(64);
+        assert!(g.publish_ue4ss(&[], &plan(rt), &Mutex::new(None)).is_err());
+        assert!(!g.authorized());
+        assert!(g.ue4ss_manifest().is_none());
+        assert!(!g.dir.join("ue4ss-1").exists());
+
+        // A previously good install is withdrawn first and stays withdrawn.
+        let good = plan(g.library());
+        g.publish_ue4ss(&[], &good, &Mutex::new(None)).unwrap();
+        assert!(g.authorized());
+        let mut bad = plan(g.library());
+        bad.mods[0].2 = "f".repeat(64); // the mod changed after it was confirmed
+        assert!(g.publish_ue4ss(&[], &bad, &Mutex::new(None)).is_err());
+        assert!(!g.authorized());
+        assert!(g.ue4ss_manifest().is_none());
+    }
+
+    #[test]
+    fn a_revoke_during_a_ue4ss_install_stops_the_publish() {
+        let g = game();
+        let rt = g.library();
+        let ue = g.ue4ss_mod("Cool.dll");
+        let plan = Plan {
+            mods: vec![ue.clone()],
+            runtime: Some(rt.clone()),
+        };
+        let trusted = |library: bool, the_mod: bool| {
+            let mut t = BTreeMap::new();
+            if library {
+                t.insert(LIBRARY_TRUST_KEY.to_string(), rt.tree_sha256.clone());
+            }
+            if the_mod {
+                t.insert(ue.0.clone(), ue.2.clone());
+            }
+            Mutex::new(Some(t))
+        };
+        for (library, the_mod) in [(false, true), (true, false), (false, false)] {
+            assert!(
+                g.publish_ue4ss(&[], &plan, &trusted(library, the_mod))
+                    .is_err()
+            );
+            assert!(!g.authorized(), "library {library}, mod {the_mod}");
+            assert!(g.ue4ss_manifest().is_none());
+        }
+        g.publish_ue4ss(&[], &plan, &trusted(true, true)).unwrap();
+        assert!(g.authorized());
+    }
+
+    #[test]
+    fn prune_withdraws_the_ue4ss_generation_when_trust_is_revoked() {
+        let g = game();
+        let rt = g.library();
+        let ue = g.ue4ss_mod("Cool.dll");
+        let plan = Plan {
+            mods: vec![ue.clone()],
+            runtime: Some(rt.clone()),
+        };
+        g.publish_ue4ss(&[], &plan, &Mutex::new(None)).unwrap();
+        let mut trusted = BTreeMap::new();
+        trusted.insert(LIBRARY_TRUST_KEY.to_string(), rt.tree_sha256.clone());
+        trusted.insert(ue.0.clone(), ue.2.clone());
+
+        // Still trusted: untouched.
+        prune(&g.installation, &g.data, &trusted).unwrap();
+        assert!(g.ue4ss_manifest().is_some());
+        assert!(g.authorized());
+
+        // The mod is revoked: UE4SS no longer starts, with the library untouched.
+        trusted.remove(&ue.0);
+        prune(&g.installation, &g.data, &trusted).unwrap();
+        assert!(g.ue4ss_manifest().is_none());
+        assert!(!g.dir.join("ue4ss-1").exists());
+        assert!(ue4ss::library_dir(&g.data).join("UE4SS.dll").is_file());
+    }
+
+    #[test]
+    fn moving_the_data_folder_withdraws_the_ue4ss_manifest_too() {
+        let g = game();
+        let plan = Plan {
+            mods: vec![g.ue4ss_mod("Cool.dll")],
+            runtime: Some(g.library()),
+        };
+        g.publish_ue4ss(&[], &plan, &Mutex::new(None)).unwrap();
+        withdraw_all(&g.data).unwrap();
+        assert!(!g.authorized());
+        assert!(g.ue4ss_manifest().is_none());
     }
 }
