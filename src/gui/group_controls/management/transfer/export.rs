@@ -19,6 +19,7 @@ pub(super) fn show_export(
             }
             if let Some(message) = &export_editor.success {
                 ui.colored_label(egui::Color32::from_rgb(100, 200, 120), message);
+                crate::gui::reveal_export::button(ui, "group");
             }
             if let Some(error) = &export_editor.error {
                 ui.colored_label(ui.visuals().warn_fg_color, error);

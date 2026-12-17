@@ -77,6 +77,7 @@ pub(in crate::gui) fn ui<E, N>(
                         match result {
                             Ok(message) => {
                                 ui.colored_label(egui::Color32::from_rgb(100, 200, 120), message);
+                                crate::gui::reveal_export::button(ui, "profile");
                             }
                             Err(message) => {
                                 ui.colored_label(ui.visuals().warn_fg_color, message);

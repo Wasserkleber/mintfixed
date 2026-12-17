@@ -227,6 +227,7 @@ pub(in crate::gui) fn controls(
                     } else {
                         format!("Exported group \"{name}\" to {}", path.display())
                     };
+                    crate::gui::reveal_export::remember(ui.ctx(), "group", &path);
                     export_editor.success = Some(message.clone());
                     export_editor.error = None;
                     success_message = Some(message);

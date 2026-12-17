@@ -42,6 +42,7 @@ use app::state::{
 mod runtime;
 use runtime::{message, missing_local_files, request_counter, unavailable_mods};
 mod group_controls;
+mod reveal_export;
 use text_controls::{description_help_button, mint_text_button, status_message};
 mod lint;
 use group_controls::{Drag, Target};

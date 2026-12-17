@@ -17,9 +17,10 @@ pub(in crate::gui) fn copy_options(
         let finished = active.lock().ok().and_then(|mut slot| slot.take());
         if let Some(result) = finished {
             job = None;
-            feedback = Some(
-                result.map(|path| format!("Exported portable profile ZIP to {}", path.display())),
-            );
+            feedback = Some(result.map(|path| {
+                crate::gui::reveal_export::remember(ui.ctx(), "profile", &path);
+                format!("Exported portable profile ZIP to {}", path.display())
+            }));
         } else {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -137,6 +138,7 @@ pub(in crate::gui) fn copy_options(
             feedback = Some(contents.and_then(|contents| {
                 // Only copy after the TXT file has been saved successfully.
                 let path = save_profile_export(&selected, kind, &contents)?;
+                crate::gui::reveal_export::remember(ui.ctx(), "profile", &path);
                 if matches!(kind, ProfileExportKind::Txt) {
                     ui.ctx().copy_text(contents);
                     Ok(format!(
