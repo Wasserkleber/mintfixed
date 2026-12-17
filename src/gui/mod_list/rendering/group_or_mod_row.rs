@@ -1,17 +1,18 @@
 |ctx: &mut Ctx,
                                ui: &mut Ui,
                                mc: &mut ModOrGroup,
-                               row_index: usize| {
+                               row_index: usize,
+                               removal_hover: &mod_list_style::RemovalHover| {
                 ui.scope(|ui| {
                     ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                     ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-                    if icon_buttons::delete_button(ui)
+                    let response = icon_buttons::delete_button(ui)
                         .on_hover_text_at_pointer(match &*mc {
                             ModOrGroup::Group { .. } => "Detach group from profile",
                             ModOrGroup::Individual(_) => "Remove mod from profile",
-                        })
-                        .clicked()
-                    {
+                        });
+                    removal_hover.record(&response);
+                    if response.clicked() {
                         ctx.btn_remove = Some((None, row_index, GroupRemovalMode::Confirm));
                     };
                 });
@@ -233,7 +234,7 @@
                                         } else {
                                             base_frame
                                         };
-                                        show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
+                                        show_issue_tinted_row(ui, frame, &row_tint, true, |ui, removal_hover| {
                                                 ui.set_min_width(ui.available_width());
 ui.push_id(("group", group_name.as_str(), index), |ui| {
                                         ui.horizontal(|ui| {
@@ -243,10 +244,10 @@ ui.push_id(("group", group_name.as_str(), index), |ui| {
                                             ui.scope(|ui| {
                                                 ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                                                 ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-                                                if icon_buttons::delete_button(ui)
-                                                    .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.")
-                                                    .clicked()
-                                                {
+                                                let response = icon_buttons::delete_button(ui)
+                                                    .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.");
+                                                removal_hover.record(&response);
+                                                if response.clicked() {
                                                     let mode = GroupRemovalMode::from_delete_button(
                                                         ui.input(|input| input.modifiers),
                                                     );

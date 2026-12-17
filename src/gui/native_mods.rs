@@ -1255,7 +1255,7 @@ impl App {
                         let row_response = ui.push_id((&row.id, row.group.as_ref().map(|g| &g.1)), |ui| {
                             paint_native_dll_drag_row(ui, &key, |ui| {
                                 let row_origin = ui.next_widget_position();
-                                frame.show(ui, |ui| {
+                                mod_list_style::show_removal_hover_row(ui, frame, |ui, removal_hover| {
                                 ui.set_min_width(ui.available_width());
                                 // Bitfix-style compact DLL row: remove, enable, copy, glyph, name.
                                 let (trust_text, trust_color, trust_hint) = match row.trust {
@@ -1301,9 +1301,11 @@ impl App {
                                                 Some((group, ..)) => format!("Remove from shared group {group}: from EVERY profile that uses it (asks first)"),
                                                 None => "Remove from this profile".to_owned(),
                                             };
-                                            if ui.add_enabled_ui(!busy, |ui| {
-                                                icon_buttons::delete_button(ui).on_hover_text_at_pointer(remove_hint).clicked()
-                                            }).inner {
+                                            let response = ui.add_enabled_ui(!busy, |ui| {
+                                                icon_buttons::delete_button(ui).on_hover_text_at_pointer(remove_hint)
+                                            }).inner;
+                                            removal_hover.record(&response);
+                                            if response.clicked() {
                                                 remove = Some((row.id.clone(), row.group.as_ref().map(|g| g.0.clone()), row.path.clone()));
                                             }
                                             let mut enabled = row.enabled;

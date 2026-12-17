@@ -156,23 +156,24 @@ fn show_issue_tinted_row<R>(
     frame: egui::Frame,
     row_tint: &std::cell::Cell<ModRowTint>,
     tint_individual: bool,
-    render: impl FnOnce(&mut Ui) -> R,
+    render: impl FnOnce(&mut Ui, &mod_list_style::RemovalHover) -> R,
 ) -> egui::InnerResponse<R> {
     row_tint.set(ModRowTint::None);
-    let mut prepared = frame.begin(ui);
-    let inner = render(&mut prepared.content_ui);
-    if tint_individual && let Some(accent) = row_tint.get().accent(ui.visuals().dark_mode) {
-        let visuals = ui.visuals();
-        let base = if prepared.frame.fill == egui::Color32::TRANSPARENT {
-            visuals.panel_fill
-        } else {
-            prepared.frame.fill
-        };
-        prepared.frame.fill =
-            crate::gui::widget_style::blend(base, accent, if visuals.dark_mode { 24 } else { 14 });
-    }
-    let response = prepared.end(ui);
-    egui::InnerResponse { inner, response }
+    mod_list_style::show_removal_hover_row_with_style(ui, frame, render, |ui, frame| {
+        if tint_individual && let Some(accent) = row_tint.get().accent(ui.visuals().dark_mode) {
+            let visuals = ui.visuals();
+            let base = if frame.fill == egui::Color32::TRANSPARENT {
+                visuals.panel_fill
+            } else {
+                frame.fill
+            };
+            frame.fill = crate::gui::widget_style::blend(
+                base,
+                accent,
+                if visuals.dark_mode { 24 } else { 14 },
+            );
+        }
+    })
 }
 
 // Context-menu moves insert at the top of the destination list.
@@ -693,37 +694,43 @@ impl App {
                     match (&mut profile.mods[profile_index], *member_index) {
                         (ModOrGroup::Individual(mc), None) => {
                             let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
-                                show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.scope(|ui| {
-                                            ui.visuals_mut().widgets.hovered.weak_bg_fill =
-                                                colors::DARK_RED;
-                                            ui.visuals_mut().widgets.active.weak_bg_fill =
-                                                colors::DARKER_RED;
-                                            if icon_buttons::delete_button(ui)
-                                                .on_hover_text_at_pointer("Delete mod")
-                                                .clicked()
-                                            {
-                                                ctx.btn_remove = Some((
-                                                    None,
-                                                    profile_index,
-                                                    GroupRemovalMode::Confirm,
-                                                ));
-                                            }
+                                show_issue_tinted_row(
+                                    ui,
+                                    frame,
+                                    &row_tint,
+                                    true,
+                                    |ui, removal_hover| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.scope(|ui| {
+                                                ui.visuals_mut().widgets.hovered.weak_bg_fill =
+                                                    colors::DARK_RED;
+                                                ui.visuals_mut().widgets.active.weak_bg_fill =
+                                                    colors::DARKER_RED;
+                                                let response = icon_buttons::delete_button(ui)
+                                                    .on_hover_text_at_pointer("Delete mod");
+                                                removal_hover.record(&response);
+                                                if response.clicked() {
+                                                    ctx.btn_remove = Some((
+                                                        None,
+                                                        profile_index,
+                                                        GroupRemovalMode::Confirm,
+                                                    ));
+                                                }
+                                            });
+                                            ui_mod(
+                                                &mut ctx,
+                                                ui,
+                                                None,
+                                                None,
+                                                true,
+                                                profile_index,
+                                                mc,
+                                                None,
+                                            );
                                         });
-                                        ui_mod(
-                                            &mut ctx,
-                                            ui,
-                                            None,
-                                            None,
-                                            true,
-                                            profile_index,
-                                            mc,
-                                            None,
-                                        );
-                                    });
-                                });
+                                    },
+                                );
                             });
                             if ctx
                                 .show_target
@@ -751,7 +758,7 @@ impl App {
                                 continue;
                             };
                             let row = ui.push_id(("sorted-member", id.clone(), mc.id.clone()), |ui| {
-                                show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
+                                show_issue_tinted_row(ui, frame, &row_tint, true, |ui, removal_hover| {
                                     ui.set_min_width(ui.available_width());
                                     // Bound the cross-axis to a single row, just like ui.horizontal().
                                     // with_layout alone would inherit the remaining scroll viewport.
@@ -759,10 +766,10 @@ impl App {
                                         ui.scope(|ui| {
                                             ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                                             ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-                                            if icon_buttons::delete_button(ui)
-                                                .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.")
-                                                .clicked()
-                                            {
+                                            let response = icon_buttons::delete_button(ui)
+                                                .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.");
+                                            removal_hover.record(&response);
+                                            if response.clicked() {
                                                 let mode = GroupRemovalMode::from_delete_button(ui.input(|input| input.modifiers));
                                                 ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
                                             }
@@ -841,17 +848,23 @@ impl App {
                     };
                     let row =
                         Drag::paint_row(ui, profile_name, None, index, &drag_preview_key, |ui| {
-                            show_issue_tinted_row(ui, frame, &row_tint, true, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    let (key, is_group) = match item {
-                                        ModOrGroup::Individual(mc) => (mc.id.as_str(), false),
-                                        ModOrGroup::Group { id, .. } => (id.as_str(), true),
-                                    };
-                                    Drag::handle(ui, profile_name, None, index, key, is_group);
-                                    ui_item(&mut ctx, ui, item, index);
-                                });
-                            })
+                            show_issue_tinted_row(
+                                ui,
+                                frame,
+                                &row_tint,
+                                true,
+                                |ui, removal_hover| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let (key, is_group) = match item {
+                                            ModOrGroup::Individual(mc) => (mc.id.as_str(), false),
+                                            ModOrGroup::Group { id, .. } => (id.as_str(), true),
+                                        };
+                                        Drag::handle(ui, profile_name, None, index, key, is_group);
+                                        ui_item(&mut ctx, ui, item, index, removal_hover);
+                                    });
+                                },
+                            )
                         });
                     // The group header already handles its three drop zones.
                     // Do not paint a second, competing profile-row marker on top

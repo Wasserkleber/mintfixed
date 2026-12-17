@@ -99,6 +99,257 @@ mod matching_color_stripe_tests {
     }
 }
 
+// mintfixed-removal-hover-v2
+// Each frame records its own real trash-button response. An expanded group's
+// paint range includes its children, while a child's range excludes siblings.
+#[derive(Default)]
+pub(in crate::gui) struct RemovalHover {
+    hovered: std::cell::Cell<bool>,
+}
+
+impl RemovalHover {
+    pub(in crate::gui) fn record(&self, response: &egui::Response) {
+        self.hovered
+            .set(response.enabled() && response.hovered() && response.contains_pointer());
+    }
+}
+
+fn removal_hover_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(103, 42, 48)
+    } else {
+        Color32::from_rgb(246, 184, 190)
+    }
+}
+
+fn removal_hover_accent(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(228, 70, 82)
+    } else {
+        Color32::from_rgb(205, 48, 62)
+    }
+}
+
+// Reuse the same color blend as group-member controls. Unlike changing only
+// their widget visuals, this also reaches already-painted drag handles, custom
+// switches, icons, explicit text colors, and disabled ComboBox foregrounds.
+fn tint_removal_color(color: &mut Color32, dark: bool) {
+    if *color == Color32::PLACEHOLDER || color.a() == 0 {
+        return;
+    }
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    let tinted = mix(
+        Color32::from_rgb(r, g, b),
+        removal_hover_accent(dark),
+        if dark { 40 } else { 34 },
+    );
+    *color = Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), a);
+}
+
+fn tint_removal_shapes(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    start: egui::layers::ShapeIdx,
+    dark: bool,
+) {
+    ctx.graphics_mut(|graphics| {
+        let Some(list) = graphics.get_mut(layer) else {
+            return;
+        };
+        let end = list.next_idx().0;
+        for index in start.0..end {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                egui::epaint::shape_transform::adjust_colors(&mut clipped.shape, move |color| {
+                    tint_removal_color(color, dark);
+                });
+            });
+        }
+    });
+}
+
+pub(in crate::gui) fn show_removal_hover_row<R>(
+    ui: &mut Ui,
+    frame: egui::Frame,
+    render: impl FnOnce(&mut Ui, &RemovalHover) -> R,
+) -> egui::InnerResponse<R> {
+    show_removal_hover_row_with_style(ui, frame, render, |_, _| {})
+}
+
+pub(in crate::gui) fn show_removal_hover_row_with_style<R>(
+    ui: &mut Ui,
+    frame: egui::Frame,
+    render: impl FnOnce(&mut Ui, &RemovalHover) -> R,
+    finish_style: impl FnOnce(&Ui, &mut egui::Frame),
+) -> egui::InnerResponse<R> {
+    let mut prepared = frame.begin(ui);
+    // Capture only this row's paint range, after the frame's background slot.
+    // A group range naturally includes the child frames rendered in its body.
+    // Popups, menus and tooltips on other layers are deliberately untouched.
+    let layer = prepared.content_ui.layer_id();
+    let start = ui
+        .ctx()
+        .graphics_mut(|graphics| graphics.entry(layer).next_idx());
+    let hover = RemovalHover::default();
+    let inner = render(&mut prepared.content_ui, &hover);
+    finish_style(ui, &mut prepared.frame);
+    if hover.hovered.get() {
+        let dark = ui.visuals().dark_mode;
+        // Destructive intent takes precedence over selection/diagnostic tint.
+        prepared.frame.fill = removal_hover_fill(dark);
+        tint_removal_shapes(ui.ctx(), layer, start, dark);
+    }
+    let response = prepared.end(ui);
+    egui::InnerResponse { inner, response }
+}
+
+#[cfg(test)]
+mod removal_hover_tests {
+    use super::*;
+
+    #[test]
+    fn removal_hover_is_row_local_and_not_sticky() {
+        let hover = RemovalHover::default();
+        assert!(!hover.hovered.get());
+        hover.hovered.set(true);
+        assert!(!RemovalHover::default().hovered.get());
+    }
+
+    #[test]
+    fn removal_hover_tracks_real_pointer_and_ignores_disabled_button() {
+        fn frame(
+            ctx: &egui::Context,
+            events: Vec<egui::Event>,
+            enabled: bool,
+        ) -> (egui::Rect, bool) {
+            let mut result = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(320.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_removal_hover_row(ui, egui::Frame::default(), |ui, hover| {
+                            let button = ui.add_enabled(enabled, egui::Button::new("Trash"));
+                            hover.record(&button);
+                            result = Some((button.rect, hover.hovered.get()));
+                        });
+                    });
+                },
+            );
+            result.unwrap()
+        }
+        let ctx = egui::Context::default();
+        let (button, _) = frame(&ctx, vec![], true);
+        assert!(frame(&ctx, vec![egui::Event::PointerMoved(button.center())], true).1);
+        assert!(
+            !frame(
+                &ctx,
+                vec![egui::Event::PointerMoved(egui::pos2(300.0, 180.0))],
+                true
+            )
+            .1
+        );
+        assert!(
+            !frame(
+                &ctx,
+                vec![egui::Event::PointerMoved(button.center())],
+                false
+            )
+            .1
+        );
+    }
+
+    #[test]
+    fn removal_hover_preserves_alpha_and_transparent_placeholders() {
+        let mut transparent = Color32::TRANSPARENT;
+        let mut placeholder = Color32::PLACEHOLDER;
+        let mut translucent = Color32::from_rgba_unmultiplied(90, 90, 90, 80);
+        let original = translucent;
+        tint_removal_color(&mut transparent, true);
+        tint_removal_color(&mut placeholder, true);
+        tint_removal_color(&mut translucent, true);
+        assert_eq!(transparent, Color32::TRANSPARENT);
+        assert_eq!(placeholder, Color32::PLACEHOLDER);
+        assert_eq!(translucent.a(), original.a());
+        assert_ne!(translucent, original);
+    }
+
+    #[test]
+    fn removal_hover_tints_controls_and_group_children_but_not_siblings() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("test-removal-row"));
+            let menu = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("test-menu"));
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(20.0, 20.0));
+            let gray = Color32::from_gray(80);
+            let add = |list: &mut egui::layers::PaintList| {
+                list.add(rect, egui::Shape::rect_filled(rect, 0_u8, gray))
+            };
+            let start = ctx.graphics_mut(|graphics| {
+                let list = graphics.entry(layer);
+                add(list); // preceding unrelated row
+                let start = list.next_idx();
+                add(list); // group header control
+                add(list); // expanded member background
+                add(list); // expanded member dropdown
+                add(graphics.entry(menu)); // popup on another layer
+                start
+            });
+            tint_removal_shapes(ctx, layer, start, true);
+            ctx.graphics_mut(|graphics| {
+                add(graphics.entry(layer));
+            }); // next sibling
+            let fills = |list: &egui::layers::PaintList| {
+                list.all_entries()
+                    .map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(rect) => rect.fill,
+                        _ => panic!("expected a rectangle"),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            ctx.graphics(|graphics| {
+                let colors = fills(graphics.get(layer).unwrap());
+                assert_eq!(colors[0], gray);
+                assert!(colors[1..4].iter().all(|color| color.r() > color.g()));
+                assert_eq!(colors[4], gray);
+                assert_eq!(fills(graphics.get(menu).unwrap()), vec![gray]);
+            });
+        });
+    }
+
+    #[test]
+    fn removal_hover_is_stronger_than_diagnostic_tints() {
+        for dark in [true, false] {
+            let base = if dark {
+                Color32::from_gray(30)
+            } else {
+                Color32::from_gray(240)
+            };
+            let mut foreground = base;
+            tint_removal_color(&mut foreground, dark);
+            assert!(foreground.r() > foreground.g());
+            let diagnostic = mix(
+                base,
+                if dark {
+                    Color32::from_rgb(146, 49, 56)
+                } else {
+                    Color32::from_rgb(211, 85, 92)
+                },
+                if dark { 24 } else { 14 },
+            );
+            let red = removal_hover_fill(dark);
+            assert!(
+                red.r().saturating_sub(red.g()) > diagnostic.r().saturating_sub(diagnostic.g())
+            );
+        }
+    }
+}
+
 pub(in crate::gui) fn row_frame(
     ui: &Ui,
     visual_index: usize,

@@ -718,15 +718,16 @@ impl App {
                         let row = ui.push_id(&id, |ui| {
                             paint_bitfix_drag_row(ui, &id, |ui| {
                                 let row_origin = ui.next_widget_position();
-                                frame.show(ui, |ui| {
+                                mod_list_style::show_removal_hover_row(ui, frame, |ui, removal_hover| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         bitfix_drag_handle(ui, &id, row_origin, can_reorder);
-                                        if ui.add_enabled_ui(can_edit, |ui| {
+                                        let response = ui.add_enabled_ui(can_edit, |ui| {
                                             icon_buttons::delete_button(ui)
                                                 .on_hover_text_at_pointer("Remove Bitfix script")
-                                                .clicked()
-                                        }).inner {
+                                        }).inner;
+                                        removal_hover.record(&response);
+                                        if response.clicked() {
                                             removed.push(index);
                                         }
                                         if ui.add_enabled_ui(can_edit, |ui| {
