@@ -44,6 +44,7 @@ use crate::integrate::IntegrationError;
 use crate::providers::{ModInfo, ModSpecification};
 
 pub mod ue4ss;
+pub mod ue4ss_download;
 
 const OWNED: &str = "mint_owned.txt";
 /// A copy that could not be deleted (the game had it loaded) is renamed to this, plus a digit when

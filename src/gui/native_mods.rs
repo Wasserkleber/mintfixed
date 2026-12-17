@@ -538,6 +538,7 @@ impl App {
             self.open_native_review(path);
         }
         self.show_native_review(ctx);
+        self.poll_ue4ss_download(ctx);
         self.show_ue4ss_library_review(ctx);
         self.show_native_install_confirmation(ctx);
     }

@@ -67,8 +67,13 @@ invisible to the hook; read `UE4SS.log` in the generation folder.
 
 A **UE4SS library** section sits between the import panel and the DLL list:
 
-- *Install UE4SS…* / *Replace…* picks a release folder (the one holding `UE4SS.dll`, or its parent
-  with the `ue4ss` folder), copies it into Mintfixed's data folder and opens the review.
+- *Download* (*Update* once installed) fetches the player zip of a GitHub release of
+  `UE4SS-RE/RE-UE4SS` and imports it; the selector beside it chooses *Experimental* (the rolling
+  `experimental-latest` pre-release, the default) or *Stable* (the newest non-pre-release). See
+  "Downloading" below.
+- *Install UE4SS…* / *Replace…* picks a release folder you already have (the one holding
+  `UE4SS.dll`, or its parent with the `ue4ss` folder), copies it into Mintfixed's data folder and
+  opens the review.
 - *Review* hashes the library afresh and shows its files and tree hash; *Trust UE4SS* records that
   hash, *Revoke trust* removes it and withdraws a published generation at once.
 - *Remove* deletes Mintfixed's copy and revokes its trust. UE4SS mods stay in the profile.
@@ -81,6 +86,25 @@ A UE4SS mod's row carries a `UE4SS` badge. Its hover says whether it is installe
 runtime's outcome at the last game start, or why it will not run (library missing, untrusted or off).
 With DLL mods switched off, UE4SS never starts, whatever its mode.
 
+## Downloading
+
+*Download* asks GitHub only when clicked; Mintfixed never checks in the background. It reads the
+release of the chosen channel, takes the one `UE4SS*.zip` that is not a `zDEV-` developer build
+(zero or several candidates are an error, not a guess) and downloads it from
+`github.com/UE4SS-RE/RE-UE4SS/releases/download/` only. The size is checked against the release
+metadata and capped at 128 MiB.
+
+The zip is unpacked into a scratch folder beside the library and every entry is checked: no path
+may leave the folder, no symbolic links, no names that differ only by case, at most 5000 entries
+and 512 MiB of real unpacked bytes. The folder then goes through the same import as a hand-picked
+one (it drops `dwmapi.dll`, `Mods/`, logs and dumps), and the scratch folder is removed.
+
+Nothing is trusted by downloading. The review shows the tree hash of what was copied and the user
+trusts exactly that. `experimental-latest` is replaced upstream, so a later download usually has a
+different hash and is reviewed again; Mintfixed pins no hash because the point is to follow the
+newest build. The tab shows no version: the release tag and asset name appear only in the status
+line right after a download.
+
 ## Not in this change
 
 - The install confirmation lists UE4SS mods like other DLLs and does not show the library; a UE4SS
@@ -88,7 +112,7 @@ With DLL mods switched off, UE4SS never starts, whatever its mode.
 - `crash_context.json` does not list UE4SS mods.
 - **Pak mods that require UE4SS** (a flag and lint on the Mods tab). `Always on` is the interim.
 - UE4SS Lua mods and folder mods (only single-DLL C++ mods are recognised), mod.io or HTTP
-  sources, downloading UE4SS, and crash attribution of UE4SS mods. The library's version is not
+  sources, and crash attribution of UE4SS mods. The library's version is not
   read from `UE4SS.dll`; the tab shows its tree hash.
 
 ## To verify on a real install

@@ -5,12 +5,17 @@
 //! trust machinery (`change_native_trust`: save, live trust, prune) covers it unchanged. The UE4SS
 //! mods themselves stay ordinary rows of the tab, with their own per-file review.
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use mint_lib::ue4ss_manifest::{self as manifest, LIBRARY_TRUST_KEY, LibraryMode, Manifest};
 
 use super::{BUSY_HINT, native_warning_icon};
 use crate::gui::*;
+use crate::native_mods::ue4ss_download::{self, Channel, Downloaded};
 use crate::native_mods::{StatusRow, is_trusted, ue4ss};
+
+/// A download running in the background; the task fills the slot, the page takes it.
+type DownloadSlot = Arc<Mutex<Option<Result<Downloaded, String>>>>;
 
 #[derive(Default)]
 pub(super) struct LibraryUi {
@@ -18,6 +23,9 @@ pub(super) struct LibraryUi {
     /// on the library, so the page never hashes it per frame.
     view: Option<LibraryView>,
     review: Option<LibraryReview>,
+    /// Which release the Download button fetches. Kept for the session only.
+    channel: Channel,
+    download: Option<DownloadSlot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +48,7 @@ struct LibraryReview {
 
 pub(super) enum LibraryAction {
     Install,
+    Download(Channel),
     Review,
     Remove,
     Mode(LibraryMode),
@@ -171,7 +180,7 @@ impl App {
         ue4ss_mods: usize,
         fill: egui::Color32,
     ) -> Option<LibraryAction> {
-        let busy = self.install_operation_busy();
+        let busy = self.install_operation_busy() || self.native_mods.library.download.is_some();
         let trusted = &self.state.config.native_mods_trusted;
         let mode = self.state.config.ue4ss_library_mode;
         let present = matches!(library, LibraryView::Present { .. });
@@ -206,10 +215,37 @@ impl App {
                             {
                                 action = Some(LibraryAction::Review);
                             }
+                            let downloading = self.native_mods.library.download.is_some();
+                            ui.add_enabled_ui(!downloading, |ui| {
+                                let mut channel = self.native_mods.library.channel;
+                                egui::ComboBox::from_id_salt("mintfixed_ue4ss_library_channel")
+                                    .selected_text(channel.label())
+                                    .show_ui(ui, |ui| {
+                                        for c in Channel::ALL {
+                                            ui.selectable_value(&mut channel, c, c.label())
+                                                .on_hover_text(c.hint());
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(channel.hint());
+                                self.native_mods.library.channel = channel;
+                                let label = match (downloading, present) {
+                                    (true, _) => "Downloading...",
+                                    (false, true) => "Update",
+                                    (false, false) => "Download",
+                                };
+                                if ui
+                                    .add(mint_text_button(label))
+                                    .on_hover_text("Download UE4SS from its GitHub releases (UE4SS-RE/RE-UE4SS), copy it into Mintfixed's data folder and open the review. Nothing runs until you trust the files.")
+                                    .clicked()
+                                {
+                                    action = Some(LibraryAction::Download(channel));
+                                }
+                            });
                             let label = if present { "Replace..." } else { "Install UE4SS..." };
                             if ui
                                 .add(mint_text_button(label))
-                                .on_hover_text("Select a UE4SS release folder: the one with UE4SS.dll, or its parent with the ue4ss folder. Mintfixed copies it into its own data folder and keeps only this newest copy. It must then be reviewed and trusted.")
+                                .on_hover_text("Or select a UE4SS release folder you already have: the one with UE4SS.dll, or its parent with the ue4ss folder. Mintfixed copies it into its own data folder and keeps only this newest copy. It must then be reviewed and trusted.")
                                 .clicked()
                             {
                                 action = Some(LibraryAction::Install);
@@ -286,16 +322,8 @@ impl App {
                     }
                     (_, LibraryView::Missing, _) => String::new(),
                     (_, LibraryView::Unreadable(_), _) => "Install UE4SS again.".to_owned(),
-                    (_, _, Some(LibraryTrust::Untrusted | LibraryTrust::Changed)) => {
-                        "Review and trust it before UE4SS mods can run.".to_owned()
-                    }
-                    (LibraryMode::Always, ..) => {
-                        "Always on: UE4SS starts with every Install, with or without UE4SS mods.".to_owned()
-                    }
-                    _ if ue4ss_mods > 0 => {
-                        format!("Auto: UE4SS starts for {mods} after the next Install.")
-                    }
-                    _ => "Auto: UE4SS starts only when an enabled UE4SS mod needs it.".to_owned(),
+                    (_, _, Some(LibraryTrust::Untrusted | LibraryTrust::Changed)) => String::new(),
+                    _ => String::new(),
                 };
                 if !line.is_empty() {
                     ui.weak(line);
@@ -309,8 +337,13 @@ impl App {
             self.status_state.last_action = Some(LastAction::failure(BUSY_HINT.into()));
             return;
         }
+        // The download imports into the library folder in the background: nothing else touches it.
+        if self.native_mods.library.download.is_some() {
+            return;
+        }
         match action {
             LibraryAction::Install => self.install_ue4ss_library(),
+            LibraryAction::Download(channel) => self.start_ue4ss_download(channel),
             LibraryAction::Review => self.open_ue4ss_library_review(),
             LibraryAction::Remove => self.remove_ue4ss_library(),
             LibraryAction::Mode(mode) => self.set_ue4ss_library_mode(mode),
@@ -327,9 +360,52 @@ impl App {
         let data_dir = self.state.dirs.data_dir.clone();
         // Importing authorizes nothing: the copy has a new tree hash, which must be trusted.
         let result = ue4ss::import_library(&folder, &data_dir);
+        self.finish_ue4ss_import(result.map(|imported| (imported, String::new())));
+    }
+
+    /// Download the channel's release in the background. The result is taken by
+    /// `poll_ue4ss_download`, which runs every frame while the dialogs are drawn.
+    fn start_ue4ss_download(&mut self, channel: Channel) {
+        if self.native_mods.library.download.is_some() {
+            return;
+        }
+        let slot: DownloadSlot = Arc::new(Mutex::new(None));
+        let task = Arc::clone(&slot);
+        let data_dir = self.state.dirs.data_dir.clone();
+        tokio::spawn(async move {
+            let result = ue4ss_download::download_and_import(channel, data_dir).await;
+            if let Ok(mut guard) = task.lock() {
+                *guard = Some(result);
+            }
+        });
+        self.native_mods.library.download = Some(slot);
+        self.status_state.last_action = Some(LastAction::info(format!(
+            "Downloading UE4SS ({})...",
+            channel.label().to_lowercase()
+        )));
+    }
+
+    pub(super) fn poll_ue4ss_download(&mut self, ctx: &egui::Context) {
+        let Some(slot) = self.native_mods.library.download.clone() else {
+            return;
+        };
+        let done = slot.lock().ok().and_then(|mut guard| guard.take());
+        let Some(result) = done else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        };
+        self.native_mods.library.download = None;
+        self.finish_ue4ss_import(result.map(|d| {
+            let what = format!(" ({}, {})", d.tag, d.asset);
+            (d.imported, what)
+        }));
+    }
+
+    /// An import from a folder or a download: show the review of exactly what was copied.
+    fn finish_ue4ss_import(&mut self, result: Result<(ue4ss::Imported, String), String>) {
         self.native_mods.library.view = None;
         match result {
-            Ok(imported) => {
+            Ok((imported, what)) => {
                 let files = imported.files.len();
                 self.native_mods.library.review = Some(LibraryReview {
                     tree: Ok(imported.tree_sha256),
@@ -337,7 +413,7 @@ impl App {
                     ack: false,
                 });
                 self.status_state.last_action = Some(LastAction::info(format!(
-                    "Copied UE4SS ({files} files). Review and trust it to let UE4SS mods run."
+                    "Copied UE4SS{what} ({files} files). Review and trust it to let UE4SS mods run."
                 )));
             }
             Err(e) => {
@@ -494,7 +570,6 @@ impl App {
             if let Ok(tree) = &review.tree {
                 ui.add(egui::Label::new(RichText::new(format!("Tree hash: {tree}")).monospace()).wrap());
             }
-            ui.weak("Any change to these files requires a new review.");
             ui.separator();
             if trusted {
                 ui.label(RichText::new("Trusted").color(ui.visuals().warn_fg_color));
