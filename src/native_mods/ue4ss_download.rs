@@ -185,10 +185,7 @@ pub fn extract_zip(bytes: &[u8], dest: &Path, max_total: u64) -> Result<(), Stri
         let rel = entry
             .enclosed_name()
             .ok_or_else(|| format!("zip entry {raw:?} leaves the folder"))?;
-        if rel
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-        {
+        if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
             return Err(format!("zip entry {raw:?} has an unusual path"));
         }
         if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
@@ -196,7 +193,9 @@ pub fn extract_zip(bytes: &[u8], dest: &Path, max_total: u64) -> Result<(), Stri
         }
         let key = rel.to_string_lossy().to_ascii_uppercase();
         if !seen.insert(key) {
-            return Err(format!("zip entry {raw:?} appears twice (names differ only by case)"));
+            return Err(format!(
+                "zip entry {raw:?} appears twice (names differ only by case)"
+            ));
         }
         let to = dest.join(&rel);
         if entry.is_dir() {
@@ -302,7 +301,11 @@ mod tests {
         let mut foreign = asset("UE4SS_a.zip", "t/UE4SS_a.zip", 10);
         foreign.browser_download_url = "https://evil.example/UE4SS_a.zip".into();
         assert!(pick_asset(&release(vec![foreign])).is_err());
-        let huge = release(vec![asset("UE4SS_a.zip", "t/UE4SS_a.zip", MAX_DOWNLOAD + 1)]);
+        let huge = release(vec![asset(
+            "UE4SS_a.zip",
+            "t/UE4SS_a.zip",
+            MAX_DOWNLOAD + 1,
+        )]);
         assert!(pick_asset(&huge).is_err());
         let empty = release(vec![asset("UE4SS_a.zip", "t/UE4SS_a.zip", 0)]);
         assert!(pick_asset(&empty).is_err());
@@ -357,10 +360,18 @@ mod tests {
         w.add_symlink("link", "/etc/passwd", SimpleFileOptions::default())
             .unwrap();
         let link = w.finish().unwrap().into_inner();
-        assert!(extract_zip(&link, &dest, MAX_UNPACKED).unwrap_err().contains("symbolic"));
+        assert!(
+            extract_zip(&link, &dest, MAX_UNPACKED)
+                .unwrap_err()
+                .contains("symbolic")
+        );
 
         let dup = make_zip(&[("ue4ss/UE4SS.dll", b"a"), ("ue4ss/ue4ss.DLL", b"b")]);
-        assert!(extract_zip(&dup, &dest, MAX_UNPACKED).unwrap_err().contains("twice"));
+        assert!(
+            extract_zip(&dup, &dest, MAX_UNPACKED)
+                .unwrap_err()
+                .contains("twice")
+        );
     }
 
     #[test]
@@ -372,7 +383,11 @@ mod tests {
         assert!(extract_zip(&zip, &dest, 4096).is_ok());
         let dest2 = tmp.path().join("u2");
         std::fs::create_dir(&dest2).unwrap();
-        assert!(extract_zip(&zip, &dest2, 4095).unwrap_err().contains("more than allowed"));
+        assert!(
+            extract_zip(&zip, &dest2, 4095)
+                .unwrap_err()
+                .contains("more than allowed")
+        );
         assert!(extract_zip(b"not a zip", &dest2, 10).is_err());
     }
 }

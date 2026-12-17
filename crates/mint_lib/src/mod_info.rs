@@ -239,6 +239,9 @@ pub struct MetaMod {
     pub approval: ApprovalStatus,
     pub required: bool,
 }
+/// Name of the entry that heads the server selector mod list.
+const SERVER_LIST_SELF_ENTRY: &str = "mintfixed";
+
 impl Meta {
     /// Whether the hook prefixes the host's server-list name with `[MODDED] `. A lobby running
     /// only mod.io Verified mods is vanilla-safe, so it is left untagged. Any Approved or Sandbox
@@ -263,29 +266,86 @@ impl Meta {
         Some(tagged)
     }
 
+    /// Mod string shown by the server selector: `mint;<version>;<V|A|S>;<name>;...`.
+    /// Mintfixed is always listed first, as a fixed Verified pseudo-mod that sits outside the
+    /// 100-mod cap and is not part of `self.mods` (so it never affects the modded tag).
     pub fn to_server_list_string(&self) -> String {
         use itertools::Itertools;
 
-        ["mint".into(), self.version.to_string()]
-            .into_iter()
-            .chain(
-                self.mods
-                    .iter()
-                    .sorted_by_key(|m| (std::cmp::Reverse(m.approval), &m.name))
-                    .take(100)
-                    .flat_map(|m| {
-                        [
-                            match m.approval {
-                                ApprovalStatus::Verified => 'V',
-                                ApprovalStatus::Approved => 'A',
-                                ApprovalStatus::Sandbox => 'S',
-                            }
-                            .into(),
-                            m.name.replace(';', ""),
-                        ]
-                    }),
-            )
-            .join(";")
+        [
+            "mint".into(),
+            self.version.to_string(),
+            "V".into(),
+            SERVER_LIST_SELF_ENTRY.into(),
+        ]
+        .into_iter()
+        .chain(
+            self.mods
+                .iter()
+                .sorted_by_key(|m| (std::cmp::Reverse(m.approval), &m.name))
+                .take(100)
+                .flat_map(|m| {
+                    [
+                        match m.approval {
+                            ApprovalStatus::Verified => 'V',
+                            ApprovalStatus::Approved => 'A',
+                            ApprovalStatus::Sandbox => 'S',
+                        }
+                        .into(),
+                        m.name.replace(';', ""),
+                    ]
+                }),
+        )
+        .join(";")
+    }
+}
+
+#[cfg(test)]
+mod server_list_string_tests {
+    use super::{ApprovalStatus, Meta, MetaConfig, MetaMod};
+
+    fn meta(names: &[(&str, ApprovalStatus)]) -> Meta {
+        Meta {
+            version: "1.2.3".into(),
+            mods: names
+                .iter()
+                .map(|&(name, approval)| MetaMod {
+                    name: name.into(),
+                    version: String::new(),
+                    url: String::new(),
+                    author: String::new(),
+                    approval,
+                    required: false,
+                })
+                .collect(),
+            config: MetaConfig::default(),
+            bitfix: false,
+        }
+    }
+
+    #[test]
+    fn mintfixed_is_always_the_first_mod() {
+        assert_eq!(meta(&[]).to_server_list_string(), "mint;1.2.3;V;mintfixed");
+        assert_eq!(
+            meta(&[
+                ("Zed", ApprovalStatus::Verified),
+                ("Alpha", ApprovalStatus::Sandbox)
+            ])
+            .to_server_list_string(),
+            "mint;1.2.3;V;mintfixed;V;Zed;S;Alpha"
+        );
+    }
+
+    #[test]
+    fn mintfixed_does_not_count_against_the_mod_cap() {
+        let names: Vec<String> = (0..150).map(|i| format!("m{i:03}")).collect();
+        let refs: Vec<(&str, ApprovalStatus)> = names
+            .iter()
+            .map(|n| (n.as_str(), ApprovalStatus::Verified))
+            .collect();
+        let s = meta(&refs).to_server_list_string();
+        // mint + version + (V, mintfixed) + 100 * (letter, name)
+        assert_eq!(s.split(';').count(), 2 + 2 + 200);
     }
 }
 
