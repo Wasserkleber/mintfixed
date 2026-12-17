@@ -1,6 +1,16 @@
 // mod.io approval, requirement, and category badges displayed on mod rows.
 use crate::gui::*;
 
+// egui 0.31's disabled-hover tooltip checks the full Response::rect,
+// not the clipped interaction rectangle. An off-screen tag can therefore
+// display its tooltip over the bottom toolbar (on the same egui layer).
+fn tag_tooltip_target(response: &egui::Response) -> bool {
+    response.ctx.input(|input| input.pointer.has_pointer())
+        && response
+            .ctx
+            .rect_contains_pointer(response.layer_id, response.interact_rect)
+}
+
 pub(in crate::gui) fn render_mod_tags(
     ui: &mut Ui,
     info: &ModInfo,
@@ -43,11 +53,13 @@ pub(in crate::gui) fn render_mod_tags(
                         .stroke(egui::Stroke::NONE)
                 };
 
-                let res = if let Some(hover_str) = hover_str {
-                    ui.add_enabled(false, button)
-                        .on_disabled_hover_text(hover_str)
+                let res = ui.add_enabled(false, button);
+                let res = if let Some(hover_str) = hover_str
+                    && tag_tooltip_target(&res)
+                {
+                    res.on_disabled_hover_text(hover_str)
                 } else {
-                    ui.add_enabled(false, button)
+                    res
                 };
 
                 if search.is_match && *scroll_to_match {
@@ -118,6 +130,74 @@ pub(in crate::gui) fn render_mod_tags(
         }
         if *framework {
             mk_searchable_modio_tag("Framework", ui, None, None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tag_tooltip_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_tag_tooltips_require_a_visible_pointer_target() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let viewport = egui::Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(380.0, 200.0));
+        let partly_visible =
+            egui::Rect::from_min_max(egui::pos2(100.0, 190.0), egui::pos2(180.0, 220.0));
+        let offscreen =
+            egui::Rect::from_min_max(egui::pos2(100.0, 240.0), egui::pos2(180.0, 270.0));
+
+        // Prime the background layer before testing its pointer hit area.
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |_| {});
+            },
+        );
+
+        for (event, expected) in [
+            (egui::Event::PointerMoved(egui::pos2(120.0, 195.0)), true),
+            // Same badge rectangle, but below the scroll area's clipped edge.
+            (egui::Event::PointerMoved(egui::pos2(120.0, 215.0)), false),
+            // Entirely hidden badge behind the bottom toolbar.
+            (egui::Event::PointerMoved(egui::pos2(120.0, 250.0)), false),
+            (egui::Event::PointerMoved(egui::pos2(185.0, 195.0)), false),
+            (egui::Event::PointerMoved(egui::pos2(120.0, 195.0)), true),
+            (egui::Event::PointerGone, false),
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![event],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.scope(|ui| {
+                            ui.shrink_clip_rect(viewport);
+                            ui.disable();
+                            let partial = ui.interact(
+                                partly_visible,
+                                ui.id().with("partial-tag"),
+                                egui::Sense::hover(),
+                            );
+                            let hidden = ui.interact(
+                                offscreen,
+                                ui.id().with("hidden-tag"),
+                                egui::Sense::hover(),
+                            );
+                            assert!(!partial.enabled());
+                            assert!(!hidden.enabled());
+                            assert_eq!(tag_tooltip_target(&partial), expected);
+                            assert!(!tag_tooltip_target(&hidden));
+                        });
+                    });
+                },
+            );
         }
     }
 }
