@@ -17,10 +17,19 @@
                         .map(|color| {
                             mod_list_style::swatch_color(Some(color), ui.visuals().dark_mode)
                         });
-                    if !enabled {
+                    // Enabled mods inside a disabled group will not load: dim them and give them
+                    // the same name styling as disabled mods. The toggle stays green, which keeps
+                    // them distinguishable from mods that are disabled themselves. Lowering the
+                    // opacity of the rest of the row covers the toggle, version selector,
+                    // priority, name, tags and icons at once.
+                    let dimmed = enabled && !parent_enabled;
+                    if !enabled || dimmed {
                         let vis = ui.visuals_mut();
                         vis.override_text_color = Some(vis.text_color());
                         vis.hyperlink_color = vis.text_color();
+                    }
+                    if dimmed {
+                        ui.set_opacity(0.55);
                     }
 
                     if ui
@@ -257,7 +266,7 @@
                                     });
                                 let mut img = egui::Image::new(texture)
                                     .fit_to_exact_size([16.0, 16.0].into());
-                                if !enabled {
+                                if !enabled || dimmed {
                                     img = img.tint(Color32::LIGHT_RED);
                                 }
                                 ui.add(img);
