@@ -169,13 +169,14 @@ fn file_row(
         Some((name, rest)) if rest.ends_with(')') => (name, Some(&rest[..rest.len() - 1])),
         _ => (label, None),
     };
+    // The group header already names Bitfix / DLLs, so those roles add no pill.
+    let badge = badge.filter(|role| !matches!(*role, "Bitfix" | "DLLs"));
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 => (stem, Some(ext)),
         _ => (name, None),
     };
 
     // Small coloured dot by file type instead of a drawn document glyph.
-    let amber = Color32::from_rgb(223, 186, 97);
     let dot = match ext {
         Some("log") => Color32::LIGHT_BLUE,
         Some("json") => widget_style::blend(
@@ -183,7 +184,7 @@ fn file_row(
             visuals.text_color(),
             35,
         ),
-        Some("txt") => amber,
+        Some("txt") => secondary,
         _ => secondary,
     };
     painter.circle_filled(
@@ -231,14 +232,42 @@ fn file_row(
         x += width;
     }
     if let Some(badge) = badge {
-        let galley = text_painter.layout_no_wrap(badge.to_owned(), small, amber);
+        // Same colour language as the rest of the app: amber stays reserved for warnings,
+        // so "latest" uses the green selection accent and "shared" stays neutral.
+        let accent = widget_style::selection_accent(visuals);
+        let (tag_fg, tag_fill, tag_border) = if badge.starts_with("latest") {
+            (
+                widget_style::blend(accent, visuals.text_color(), 45),
+                widget_style::blend(fill, accent, 30),
+                widget_style::blend(fill, accent, 60),
+            )
+        } else {
+            (
+                secondary,
+                widget_style::blend(fill, visuals.text_color(), 12),
+                widget_style::blend(fill, visuals.text_color(), 26),
+            )
+        };
+        let tag_fg = if available { tag_fg } else { dim(tag_fg) };
+        let galley = text_painter.layout_no_wrap(badge.to_owned(), small, tag_fg);
         let size = galley.size();
+        // Same shape as the mod-row badges: 16 px high, 4 px corners, 1 px border.
         let pill = egui::Rect::from_min_size(
-            egui::pos2(x + 8.0, rect.center().y - size.y / 2.0 - 1.0),
-            egui::vec2(size.x + 10.0, size.y + 2.0),
+            egui::pos2(x + 8.0, rect.center().y - 8.0),
+            egui::vec2(size.x + 10.0, 16.0),
         );
-        text_painter.rect_filled(pill, 8_u8, widget_style::blend(fill, amber, 20));
-        text_painter.galley(pill.min + egui::vec2(5.0, 1.0), galley, amber);
+        text_painter.rect_filled(pill, 4.0, tag_fill);
+        text_painter.rect_stroke(
+            pill,
+            4.0,
+            egui::Stroke::new(1.0, tag_border),
+            egui::StrokeKind::Inside,
+        );
+        text_painter.galley(
+            egui::pos2(pill.left() + 5.0, pill.center().y - size.y / 2.0),
+            galley,
+            tag_fg,
+        );
     }
 
     // The shared copy button, always visible, in its own hit target.
@@ -329,9 +358,11 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
         .drg_pak_path
         .as_deref()
         .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
-    egui::ScrollArea::vertical()
-        .id_salt("diagnostics-files")
-        .show(ui, |ui| {
+    // Non-floating bar (as in the mod lists) so it never overlaps the copy buttons.
+    crate::gui::mod_list::mod_list_style::show_mod_list_scroll(
+        ui,
+        egui::ScrollArea::vertical().id_salt("diagnostics-files"),
+        |ui| {
             file_group(ui, "Installation & diagnostics", |ui| {
                 let files = [
                     "mint.log",
@@ -498,7 +529,8 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
                     );
                 }
             });
-        });
+        },
+    );
 }
 
 #[cfg(test)]
