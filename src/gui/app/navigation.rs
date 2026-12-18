@@ -102,9 +102,15 @@ fn navigation_tab(
     selected: bool,
     label: &str,
     icon: egui::Image<'_>,
+    alert: bool,
 ) -> egui::Response {
     let enabled = ui.is_enabled();
-    let foreground = navigation_foreground(ui.visuals(), selected, enabled);
+    // An unread alert tints the tab itself, so it needs no extra width.
+    let alert = alert && enabled && !selected;
+    let mut foreground = navigation_foreground(ui.visuals(), selected, enabled);
+    if alert {
+        foreground = crate::gui::widget_style::blend(foreground, ui.visuals().error_fg_color, 70);
+    }
     let accent = navigation_accent(ui.visuals().dark_mode);
     let icon_color = if selected && enabled {
         crate::gui::widget_style::blend(foreground, accent, 22)
@@ -154,7 +160,10 @@ fn navigation_tab(
         sw: 0,
         se: 0,
     };
-    let fill = navigation_background(ui.visuals(), selected, if enabled { hover } else { 0.0 });
+    let mut fill = navigation_background(ui.visuals(), selected, if enabled { hover } else { 0.0 });
+    if alert {
+        fill = crate::gui::widget_style::blend(fill, ui.visuals().error_fg_color, 14);
+    }
     ui.painter().rect_filled(rect, rounding, fill);
     if selected {
         // A subtle theme-relative fill and green accent identify the selected tab.
@@ -232,15 +241,18 @@ fn navigation_header(
                 .horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = TAB_GAP;
                     // Keep selection visuals consistent during the entire row draw.
-                    let mut draw_tab =
-                        |ui: &mut egui::Ui, tab: MainTab, label: &str, icon: egui::Image<'_>| {
-                            let response = navigation_tab(ui, previous == tab, label, icon);
-                            if response.clicked() {
-                                next = tab;
-                                ui.ctx().request_repaint();
-                            }
-                            response.rect
-                        };
+                    let mut draw_tab = |ui: &mut egui::Ui,
+                                        tab: MainTab,
+                                        label: &str,
+                                        icon: egui::Image<'_>,
+                                        alert: bool| {
+                        let response = navigation_tab(ui, previous == tab, label, icon, alert);
+                        if response.clicked() {
+                            next = tab;
+                            ui.ctx().request_repaint();
+                        }
+                        response.rect
+                    };
                     let mods = draw_tab(
                         ui,
                         MainTab::Mods,
@@ -248,6 +260,7 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_mods.svg"
                         )),
+                        false,
                     );
                     let history = draw_tab(
                         ui,
@@ -256,6 +269,7 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_history.svg"
                         )),
+                        false,
                     );
                     let bitfix = draw_tab(
                         ui,
@@ -264,6 +278,7 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_bitfix.svg"
                         )),
+                        false,
                     );
                     let native_mods = draw_tab(
                         ui,
@@ -272,6 +287,7 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/native_mods.svg"
                         )),
+                        false,
                     );
                     let diagnostics = draw_tab(
                         ui,
@@ -280,12 +296,14 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_diagnostics.svg"
                         )),
+                        false,
                     );
                     let crash_reporter = draw_tab(
                         ui,
                         MainTab::CrashReporter,
                         "Crash Reporter",
                         egui::Image::new(egui::include_image!("../../../assets/icons/crash.svg")),
+                        unread_crash,
                     );
                     let settings = draw_tab(
                         ui,
@@ -294,6 +312,7 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/settings.svg"
                         )),
+                        false,
                     );
                     let help = draw_tab(
                         ui,
@@ -302,6 +321,7 @@ fn navigation_header(
                         egui::Image::new(egui::include_image!(
                             "../../../assets/icons/navigation_help.svg"
                         )),
+                        false,
                     );
                     [
                         mods,
@@ -317,16 +337,6 @@ fn navigation_header(
                 .inner;
             if let Some(updates) = updates {
                 crate::gui::dialogs::update::indicator(ui, updates, rects[7].right(), bounds);
-            }
-            if unread_crash {
-                // The existing right padding reserves room for a dot. Neither a
-                // new crash nor acknowledgement changes tab widths or positions.
-                let rect = rects[5];
-                ui.painter().circle_filled(
-                    egui::pos2(rect.right() - 5.0, rect.center().y),
-                    2.5,
-                    ui.visuals().error_fg_color,
-                );
             }
             let selected_index = match previous {
                 MainTab::Mods => 0,
