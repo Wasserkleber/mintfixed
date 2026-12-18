@@ -53,10 +53,6 @@ impl App {
                 folder_import::show_preview(self, ctx);
             }
         }
-        if self.consolidation.is_none() {
-            self.show_lints_toggle(ctx);
-        }
-        self.show_lint_report(ctx);
         // Check the configured installation without accessing the disk every frame.
         if self
             .crash_monitor

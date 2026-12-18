@@ -9,13 +9,13 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mods(s) with conflicting asset modifications detected").color(AMBER),
+            RichText::new("Mod(s) with conflicting asset modifications detected").color(AMBER),
         )
         .show(ui, |ui| {
             conflicting_mods.iter().for_each(|(path, mods)| {
                 super::session_header(
                     ui,
-                    RichText::new(format!("⚠ Conflicting modification of asset `{path}`"))
+                    RichText::new(format!("Conflicting modification of asset `{path}`"))
                         .color(AMBER),
                 )
                 .show(ui, |ui| {
@@ -32,7 +32,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("ℹ Mod(s) with `AssetRegistry.bin` included detected")
+            RichText::new("Mod(s) with `AssetRegistry.bin` included detected")
                 .color(Color32::LIGHT_BLUE),
         )
         .show(ui, |ui| {
@@ -40,7 +40,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
                 super::session_header(
                     ui,
                     RichText::new(format!(
-                        "ℹ {} includes one or more `AssetRegistry.bin`",
+                        "{} includes one or more `AssetRegistry.bin`",
                         r#mod.url
                     ))
                     .color(Color32::LIGHT_BLUE),
@@ -59,13 +59,13 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mods(s) with shader files included detected").color(AMBER),
+            RichText::new("Mod(s) with shader files included detected").color(AMBER),
         )
         .show(ui, |ui| {
             shader_file_mods.iter().for_each(|(r#mod, shader_files)| {
                 super::session_header(
                     ui,
-                    RichText::new(format!("⚠ {} includes one or more shader files", r#mod.url))
+                    RichText::new(format!("{} includes one or more shader files", r#mod.url))
                         .color(AMBER),
                 )
                 .show(ui, |ui| {
@@ -82,7 +82,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mod(s) with outdated pak version detected").color(AMBER),
+            RichText::new("Mod(s) with outdated pak version detected").color(AMBER),
         )
         .show(ui, |ui| {
             outdated_pak_version_mods
@@ -90,7 +90,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
                 .for_each(|(r#mod, version)| {
                     ui.label(
                         RichText::new(format!(
-                            "⚠ {} includes outdated pak version {}",
+                            "{} includes outdated pak version {}",
                             r#mod.url, version
                         ))
                         .color(AMBER),
@@ -104,13 +104,12 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mod(s) with empty archives detected").color(AMBER),
+            RichText::new("Mod(s) with empty archives detected").color(AMBER),
         )
         .show(ui, |ui| {
             empty_archive_mods.iter().for_each(|r#mod| {
                 ui.label(
-                    RichText::new(format!("⚠ {} contains an empty archive", r#mod.url))
-                        .color(AMBER),
+                    RichText::new(format!("{} contains an empty archive", r#mod.url)).color(AMBER),
                 );
             });
         });
@@ -120,7 +119,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
         && !archive_with_only_non_pak_files_mods.is_empty()
     {
         super::session_header(ui, RichText::new(
-                    "⚠ Mod(s) with only non-`.pak` files detected",
+                    "Mod(s) with only non-`.pak` files detected",
                 )
                 .color(AMBER),
             )
@@ -128,7 +127,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
                 archive_with_only_non_pak_files_mods.iter().for_each(|r#mod| {
                     ui.label(
                         RichText::new(format!(
-                            "⚠ {} contains only non-`.pak` files, perhaps the author forgot to pack it?",
+                            "{} contains only non-`.pak` files, perhaps the author forgot to pack it?",
                             r#mod.url
                         ))
                         .color(AMBER),
@@ -141,14 +140,14 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
         && !archive_with_multiple_paks_mods.is_empty()
     {
         super::session_header(ui, RichText::new(
-                    "⚠ Mod(s) with multiple `.pak`s detected",
+                    "Mod(s) with multiple `.pak`s detected",
                 )
                 .color(AMBER),
             )
             .show(ui, |ui| {
                 archive_with_multiple_paks_mods.iter().for_each(|r#mod| {
                     ui.label(RichText::new(format!(
-                        "⚠ {} contains multiple `.pak`s, only the first encountered `.pak` will be loaded",
+                        "{} contains multiple `.pak`s, only the first encountered `.pak` will be loaded",
                         r#mod.url
                     ))
                     .color(AMBER));
@@ -161,13 +160,13 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mod(s) with non-asset files detected").color(AMBER),
+            RichText::new("Mod(s) with non-asset files detected").color(AMBER),
         )
         .show(ui, |ui| {
             non_asset_file_mods.iter().for_each(|(r#mod, files)| {
                 super::session_header(
                     ui,
-                    RichText::new(format!("⚠ {} includes non-asset files", r#mod.url)).color(AMBER),
+                    RichText::new(format!("{} includes non-asset files", r#mod.url)).color(AMBER),
                 )
                 .show(ui, |ui| {
                     files.iter().for_each(|file| {
@@ -183,14 +182,14 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mod(s) with split {uexp, uasset} pairs detected").color(AMBER),
+            RichText::new("Mod(s) with split {uexp, uasset} pairs detected").color(AMBER),
         )
         .show(ui, |ui| {
             split_asset_pairs_mods.iter().for_each(|(r#mod, files)| {
                 super::session_header(
                     ui,
                     RichText::new(format!(
-                        "⚠ {} includes split {{uexp, uasset}} pairs",
+                        "{} includes split {{uexp, uasset}} pairs",
                         r#mod.url
                     ))
                     .color(AMBER),
@@ -214,7 +213,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
     {
         super::session_header(
             ui,
-            RichText::new("⚠ Mod(s) with unmodified game assets detected").color(AMBER),
+            RichText::new("Mod(s) with unmodified game assets detected").color(AMBER),
         )
         .show(ui, |ui| {
             unmodified_game_assets_mods
@@ -222,7 +221,7 @@ pub(super) fn show(ui: &mut egui::Ui, report: &LintReport) {
                 .for_each(|(r#mod, files)| {
                     super::session_header(
                         ui,
-                        RichText::new(format!("⚠ {} includes unmodified game assets", r#mod.url))
+                        RichText::new(format!("{} includes unmodified game assets", r#mod.url))
                             .color(AMBER),
                     )
                     .show(ui, |ui| {

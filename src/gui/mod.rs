@@ -523,6 +523,8 @@ impl App {
         let (tx, rx) = mpsc::channel(10);
         let state = State::init_for_gui(dirs)?;
         let update_preferences = dialogs::update::UpdatePreferences::load(&state);
+        let lint_options =
+            lint::LintOptions::from_saved(state.config.lint_enabled_checks.as_deref());
         // An install's last step checks the DLLs it publishes against this live trust.
         crate::native_mods::with_live_trust(|live| {
             *live = Some(state.config.native_mods_trusted.clone())
@@ -579,7 +581,10 @@ impl App {
             #[cfg(all(feature = "hook", target_os = "windows"))]
             startup_crash_reporter_update,
             crash_monitor: None,
-            lint_state: Default::default(),
+            lint_state: LintUiState {
+                lint_options,
+                ..Default::default()
+            },
             install_state: Default::default(),
             mod_updates: Default::default(),
             search: Default::default(),
@@ -816,10 +821,6 @@ impl WindowSettings {
         }
     }
 }
-
-struct WindowLintReport;
-
-struct WindowLintsToggle;
 
 // Clipboard JSON is structured data, not a newline-delimited list of mod URLs.
 // Catch incomplete JSON too, so an accidental paste doesn't spam provider errors.

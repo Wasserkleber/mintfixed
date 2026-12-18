@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 use crate::gui::{
-    LastAction, PendingReplacementAddition, SpecFetchProgress, WindowLintReport, WindowLintsToggle,
+    LastAction, PendingReplacementAddition, SpecFetchProgress,
     lint::{self, LintOptions},
     message::{self, MessageHandle},
     request_counter::RequestID,
@@ -16,9 +16,7 @@ use crate::providers::{ModInfo, ModSpecification};
 #[derive(Default)]
 pub(in crate::gui) struct LintUiState {
     pub(in crate::gui) lint_rid: Option<MessageHandle<()>>,
-    pub(in crate::gui) lint_report_window: Option<WindowLintReport>,
     pub(in crate::gui) lint_report: Option<LintReport>,
-    pub(in crate::gui) lints_toggle_window: Option<WindowLintsToggle>,
     pub(in crate::gui) lint_options: LintOptions,
     pub(in crate::gui) lint_scope: lint::LintScope,
     pub(in crate::gui) lint_selected_mods: BTreeSet<ModSpecification>,
@@ -478,7 +476,6 @@ mod tests {
         assert_eq!(lint.lint_scope, lint::LintScope::All);
         assert!(lint.lint_selected_mods.is_empty());
         assert!(lint.lint_report.is_none());
-        assert!(lint.lint_report_window.is_none());
 
         let install = InstallUiState::default();
         assert!(install.integrate_rid.is_none());

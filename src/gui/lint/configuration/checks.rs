@@ -3,72 +3,98 @@ use super::super::*;
 
 impl App {
     pub(super) fn show_lint_checks(&mut self, ui: &mut egui::Ui) {
-        ui.label("Checks");
+        let saved_before = self.lint_state.lint_options.to_saved();
+        let pak_available = self.state.config.drg_pak_path.is_some();
+        let secondary = crate::gui::widget_style::secondary_text_color(ui.visuals());
 
-        egui::Grid::new("lints-toggle-grid").show(ui, |ui| {
-            ui.heading("Lint");
-            ui.heading("Enabled?");
-            ui.end_row();
-
-            ui.label("Archive with multiple paks");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.archive_with_multiple_paks,
-            ));
-            ui.end_row();
-
-            ui.label("Archive with only non-pak files");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.archive_with_only_non_pak_files,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing AssetRegister.bin");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.asset_register_bin,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing conflicting files");
-            ui.add(toggle_switch(&mut self.lint_state.lint_options.conflicting));
-            ui.end_row();
-
-            ui.label("Mods containing empty archives");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.empty_archive,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing oudated pak version");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.outdated_pak_version,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing shader files");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.shader_files,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing non-asset files");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.non_asset_files,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing split {uexp, uasset} pairs");
-            ui.add(toggle_switch(
-                &mut self.lint_state.lint_options.split_asset_pairs,
-            ));
-            ui.end_row();
-
-            ui.label("Mods containing unmodified game assets");
-            ui.add_enabled(
-                self.state.config.drg_pak_path.is_some(),
-                toggle_switch(&mut self.lint_state.lint_options.unmodified_game_assets),
-            )
-            .on_disabled_hover_text("This lint requires DRG pak path to be specified");
-            ui.end_row();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Enable").color(secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("None").clicked() {
+                    self.lint_state.lint_options.set_all(false);
+                }
+                if ui.small_button("All").clicked() {
+                    self.lint_state.lint_options.set_all(true);
+                }
+            });
         });
+
+        let options = &mut self.lint_state.lint_options;
+        egui::Grid::new("lints-toggle-grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                let row = |ui: &mut egui::Ui, value: &mut bool, label: &str| {
+                    ui.add(toggle_switch(value));
+                    ui.label(label);
+                    ui.end_row();
+                };
+                row(
+                    ui,
+                    &mut options.archive_with_multiple_paks,
+                    "Archive with multiple paks",
+                );
+                row(
+                    ui,
+                    &mut options.archive_with_only_non_pak_files,
+                    "Archive with only non-pak files",
+                );
+                row(
+                    ui,
+                    &mut options.asset_register_bin,
+                    "Mods containing AssetRegistry.bin",
+                );
+                row(
+                    ui,
+                    &mut options.conflicting,
+                    "Mods containing conflicting files",
+                );
+                row(
+                    ui,
+                    &mut options.empty_archive,
+                    "Mods containing empty archives",
+                );
+                row(
+                    ui,
+                    &mut options.outdated_pak_version,
+                    "Mods containing outdated pak version",
+                );
+                row(
+                    ui,
+                    &mut options.shader_files,
+                    "Mods containing shader files",
+                );
+                row(
+                    ui,
+                    &mut options.non_asset_files,
+                    "Mods containing non-asset files",
+                );
+                row(
+                    ui,
+                    &mut options.split_asset_pairs,
+                    "Mods containing split {uexp, uasset} pairs",
+                );
+
+                ui.add_enabled(
+                    pak_available,
+                    toggle_switch(&mut options.unmodified_game_assets),
+                )
+                .on_disabled_hover_text("This lint requires DRG pak path to be specified");
+                ui.add_enabled(
+                    pak_available,
+                    egui::Label::new("Mods containing unmodified game assets"),
+                )
+                .on_disabled_hover_text("This lint requires DRG pak path to be specified");
+                ui.end_row();
+            });
+
+        // Persist changes so the choice survives a restart.
+        let saved_after = self.lint_state.lint_options.to_saved();
+        if saved_after != saved_before {
+            self.state.config.lint_enabled_checks = Some(saved_after);
+            if let Err(error) = self.state.config.save() {
+                tracing::warn!(%error, "could not save lint check selection");
+            }
+        }
     }
 }

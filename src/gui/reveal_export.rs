@@ -36,6 +36,10 @@ fn reveal(path: &Path) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("Failed to open folder: {e}"));
     }
-    let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
     opener::open(dir).map_err(|e| format!("Failed to open folder: {e}"))
 }

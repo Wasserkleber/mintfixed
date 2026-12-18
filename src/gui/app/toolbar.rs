@@ -426,6 +426,18 @@ impl App {
             }
             ui.spinner();
         }
+        if self.lint_state.lint_rid.is_some() {
+            if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {
+                self.lint_state.lint_rid.take().unwrap().handle.abort();
+                self.lint_state.lint_run = None;
+                self.lint_state.lint_report = None;
+                self.lint_state.lint_report_path = None;
+                self.lint_state.lint_report_error = None;
+                self.status_state.last_action =
+                    Some(LastAction::info("Lint scan cancelled".to_string()));
+            }
+            ui.spinner();
+        }
     }
 
     pub(in crate::gui) fn frame_toolbar_status(&mut self, ui: &mut Ui, show_pak_status: bool) {

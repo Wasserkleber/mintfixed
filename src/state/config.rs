@@ -183,6 +183,9 @@ pub struct Config {
     /// `mint_lib::ue4ss_manifest::LIBRARY_TRUST_KEY` in `native_mods_trusted`.
     #[serde(default)]
     pub ue4ss_library_mode: mint_lib::ue4ss_manifest::LibraryMode,
+    /// Lint checks left enabled in Diagnostics. None means the built-in defaults.
+    #[serde(default)]
+    pub lint_enabled_checks: Option<Vec<String>>,
 }
 
 /// User-selected bounds for history records. The physical mod
@@ -307,6 +310,7 @@ impl Default for Config!["0.0.0"] {
             native_mods_trusted: Default::default(),
             native_mods_last_confirmation: None,
             ue4ss_library_mode: Default::default(),
+            lint_enabled_checks: None,
         }
     }
 }

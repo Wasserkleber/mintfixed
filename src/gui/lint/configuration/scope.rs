@@ -7,15 +7,31 @@ impl App {
         ui: &mut egui::Ui,
         available_mods: &[ModSpecification],
     ) {
-        ui.label("What should be scanned?");
+        let secondary = crate::gui::widget_style::secondary_text_color(ui.visuals());
+        ui.label(RichText::new("What should be scanned?").color(secondary));
+        // Joined segmented control: one choice, one shared outline.
         ui.horizontal_wrapped(|ui| {
-            for (scope, label) in [
+            ui.spacing_mut().item_spacing.x = 1.0;
+            let items = [
                 (super::LintScope::All, "All enabled"),
                 (super::LintScope::Selected, "Selected mods"),
                 (super::LintScope::Focus, "Compare one mod"),
-            ] {
-                let selected = self.lint_state.lint_scope == scope;
-                let button = crate::gui::widget_style::selection_button(ui, selected, label);
+            ];
+            let last = items.len() - 1;
+            for (index, (scope, label)) in items.into_iter().enumerate() {
+                let round = |edge: bool| if edge { 4_u8 } else { 0_u8 };
+                let radius = egui::CornerRadius {
+                    nw: round(index == 0),
+                    sw: round(index == 0),
+                    ne: round(index == last),
+                    se: round(index == last),
+                };
+                let mut button = crate::gui::mint_text_button(label).corner_radius(radius);
+                if self.lint_state.lint_scope == scope {
+                    button = button.fill(crate::gui::widget_style::selection_button_fill(
+                        ui.visuals(),
+                    ));
+                }
                 if ui.add(button).clicked() {
                     self.lint_state.lint_scope = scope;
                 }
@@ -57,7 +73,8 @@ impl App {
                 });
                 ui.add(
                     egui::TextEdit::singleline(&mut self.lint_state.lint_filter)
-                        .hint_text("Filter mod list..."),
+                        .hint_text("Filter mod list...")
+                        .desired_width(f32::INFINITY),
                 );
                 egui::ScrollArea::vertical()
                     .max_height(165.0)
@@ -107,7 +124,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.lint_state.lint_focus_filter)
                             .hint_text("Search mod name or URL...")
-                            .desired_width(360.0),
+                            .desired_width((ui.available_width() - 56.0).max(120.0)),
                     );
                     if !self.lint_state.lint_focus_filter.is_empty()
                         && ui.small_button("Clear").clicked()
@@ -197,13 +214,19 @@ impl App {
                         });
                     ui.small(format!("Selected: {selected_label}"));
                 }
-                ui.small("Compares shared asset paths against every other enabled mod.");
+                ui.label(
+                    RichText::new("Compares shared asset paths against every other enabled mod.")
+                        .color(secondary),
+                );
             }
             super::LintScope::All => {
-                ui.small(format!(
-                    "Scanning {} enabled mods in this profile",
-                    available_mods.len()
-                ));
+                ui.label(
+                    RichText::new(format!(
+                        "Scanning {} enabled mods in this profile",
+                        available_mods.len()
+                    ))
+                    .color(secondary),
+                );
             }
         }
     }

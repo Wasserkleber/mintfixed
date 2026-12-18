@@ -138,27 +138,11 @@ fn file_row(
     } else {
         name_response
     };
-    let copy_response = ui.interact(
-        copy_rect,
-        id.with("copy"),
-        if path.is_some() {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
     name_response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
             available && ui.is_enabled(),
             label,
-        )
-    });
-    copy_response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            path.is_some() && ui.is_enabled(),
-            format!("Copy {label} path"),
         )
     });
     let visuals = ui.visuals();
@@ -176,83 +160,102 @@ fn file_row(
     );
     painter.rect_filled(rect, 3_u8, fill);
     let normal = widget_style::body_text_color(visuals);
-    let color = if available {
-        normal
-    } else {
-        widget_style::blend(normal, visuals.panel_fill, 48)
+    let secondary = widget_style::secondary_text_color(visuals);
+    let dim = |color: Color32| widget_style::blend(color, visuals.panel_fill, 48);
+    let color = if available { normal } else { dim(normal) };
+
+    // "name.ext (role)": the role becomes a badge, the extension is dimmed.
+    let (name, badge) = match label.rsplit_once(" (") {
+        Some((name, rest)) if rest.ends_with(')') => (name, Some(&rest[..rest.len() - 1])),
+        _ => (label, None),
     };
-    // Small outline document glyph; use restrained, theme-aware text colors.
-    let p = |x: f32, y: f32| egui::pos2(rect.left() + 7.0 + x, rect.center().y - 6.0 + y);
-    let stroke = egui::Stroke::new(1.0, color);
-    let outline = [
-        p(0.0, 0.0),
-        p(6.0, 0.0),
-        p(10.0, 4.0),
-        p(10.0, 12.0),
-        p(0.0, 12.0),
-        p(0.0, 0.0),
-    ];
-    painter.add(egui::Shape::line(outline.to_vec(), stroke));
-    painter.add(egui::Shape::line(
-        vec![p(6.0, 0.0), p(6.0, 4.0), p(10.0, 4.0)],
-        stroke,
-    ));
-    let label_left = (rect.left() + 23.0).min(copy_left);
-    let label_right = (copy_left - 4.0).max(label_left);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 => (stem, Some(ext)),
+        _ => (name, None),
+    };
+
+    // Small coloured dot by file type instead of a drawn document glyph.
+    let amber = Color32::from_rgb(223, 186, 97);
+    let dot = match ext {
+        Some("log") => Color32::LIGHT_BLUE,
+        Some("json") => widget_style::blend(
+            widget_style::selection_accent(visuals),
+            visuals.text_color(),
+            35,
+        ),
+        Some("txt") => amber,
+        _ => secondary,
+    };
+    painter.circle_filled(
+        egui::pos2(rect.left() + 11.0, rect.center().y),
+        3.0,
+        if available { dot } else { dim(dot) },
+    );
+
+    // Right side: size and age, or why the file is missing.
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let meta = file_meta(path);
+    let meta_galley = painter.layout_no_wrap(meta, small.clone(), secondary);
+    let meta_right = copy_left - 4.0;
+    let meta_left = (meta_right - meta_galley.size().x).max(rect.left());
+    painter.galley(
+        egui::pos2(meta_left, rect.center().y - meta_galley.size().y / 2.0),
+        meta_galley,
+        secondary,
+    );
+
+    let label_left = (rect.left() + 22.0).min(copy_left);
     let label_clip = egui::Rect::from_min_max(
         egui::pos2(label_left, rect.top()),
-        egui::pos2(label_right, rect.bottom()),
+        egui::pos2((meta_left - 8.0).max(label_left), rect.bottom()),
     );
-    painter.with_clip_rect(label_clip).text(
-        egui::pos2(label_left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::TextStyle::Body.resolve(ui.style()),
+    let text_painter = painter.with_clip_rect(label_clip);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let stem_galley = text_painter.layout_no_wrap(stem.to_owned(), body.clone(), color);
+    let mut x = label_left;
+    let stem_width = stem_galley.size().x;
+    text_painter.galley(
+        egui::pos2(x, rect.center().y - stem_galley.size().y / 2.0),
+        stem_galley,
         color,
     );
-    if copy_rect.width() >= 16.0 {
-        // Match the Mods copy button's persistent background and glyph size.
-        // Keep the existing independent hit target and fixed-height row.
-        let enabled = path.is_some() && ui.is_enabled();
-        let base = if visuals.dark_mode {
-            Color32::from_rgb(46, 47, 50)
-        } else {
-            Color32::from_rgb(231, 233, 237)
-        };
-        let button_fill = if !enabled {
-            widget_style::blend(base, fill, 60)
-        } else if copy_response.is_pointer_button_down_on() {
-            widget_style::blend(base, visuals.text_color(), 22)
-        } else if copy_response.hovered() {
-            widget_style::blend(base, visuals.text_color(), 12)
-        } else {
-            base
-        };
-        let glyph = if enabled {
-            visuals.text_color()
-        } else {
-            widget_style::blend(normal, visuals.panel_fill, 48)
-        };
-        let button_rect = egui::Rect::from_center_size(
-            copy_rect.center(),
-            egui::vec2(
-                20.0_f32.min(copy_rect.width()),
-                18.0_f32.min(copy_rect.height()),
-            ),
+    x += stem_width;
+    if let Some(ext) = ext {
+        let ext_galley = text_painter.layout_no_wrap(format!(".{ext}"), body, secondary);
+        let width = ext_galley.size().x;
+        text_painter.galley(
+            egui::pos2(x, rect.center().y - ext_galley.size().y / 2.0),
+            ext_galley,
+            secondary,
         );
-        painter.rect_filled(button_rect, 3_u8, button_fill);
-        egui::Image::new(egui::include_image!("../../../assets/icons/copy_url.svg"))
-            .tint(glyph)
-            .paint_at(
-                ui,
-                egui::Rect::from_center_size(copy_rect.center(), egui::vec2(14.0, 14.0)),
-            );
+        x += width;
     }
-    let name_response = if let Some(path) = path {
+    if let Some(badge) = badge {
+        let galley = text_painter.layout_no_wrap(badge.to_owned(), small, amber);
+        let size = galley.size();
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(x + 8.0, rect.center().y - size.y / 2.0 - 1.0),
+            egui::vec2(size.x + 10.0, size.y + 2.0),
+        );
+        text_painter.rect_filled(pill, 8_u8, widget_style::blend(fill, amber, 20));
+        text_painter.galley(pill.min + egui::vec2(5.0, 1.0), galley, amber);
+    }
+
+    // The shared copy button, always visible, in its own hit target.
+    let copy = path.filter(|_| copy_rect.width() >= 16.0).map(|_| {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(copy_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| icon_buttons::compact_copy_url_button(ui).on_hover_text("Copy path"),
+        )
+        .inner
+    });
+    let name_response = if path.is_some() {
         let mut tooltip = if available {
-            path.display().to_string()
+            "Click to open".to_owned()
         } else {
-            format!("Not available: {}", path.display())
+            "Not generated yet".to_owned()
         };
         if let Some(notice) = file_notice(label) {
             tooltip.push('\n');
@@ -266,14 +269,46 @@ fn file_row(
         if available && name_response.clicked() {
             open_path(ui.ctx(), path, label);
         }
-        if copy_response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Copy path")
-            .clicked()
-        {
+        if copy.is_some_and(|copy| copy.clicked()) {
             ui.ctx().copy_text(path.display().to_string());
             LastAction::queue_success(ui.ctx(), format!("Copied {label} path to clipboard"));
         }
+    }
+}
+
+fn file_meta(path: Option<&std::path::Path>) -> String {
+    let Some(path) = path else {
+        return "none yet".to_owned();
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return "not generated yet".to_owned();
+    };
+    if !meta.is_file() {
+        return "not generated yet".to_owned();
+    }
+    let size = human_size(meta.len());
+    match meta.modified().ok().and_then(|time| time.elapsed().ok()) {
+        Some(age) => format!("{size}, {}", relative_age(age.as_secs())),
+        None => size,
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn relative_age(secs: u64) -> String {
+    match secs {
+        0..=59 => "just now".to_owned(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
     }
 }
 
@@ -297,9 +332,6 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
     egui::ScrollArea::vertical()
         .id_salt("diagnostics-files")
         .show(ui, |ui| {
-            if ui.add(mint_text_button("Open logs folder")).clicked() {
-                open_path(ui.ctx(), data_dir, "Mintfixed logs folder");
-            }
             file_group(ui, "Installation & diagnostics", |ui| {
                 let files = [
                     "mint.log",
@@ -472,6 +504,17 @@ pub(super) fn show(ui: &mut Ui, state: &State) {
 #[cfg(test)]
 mod file_list_tests {
     use super::*;
+
+    #[test]
+    fn file_meta_formats_are_plain_ascii() {
+        assert_eq!(human_size(900), "900 B");
+        assert_eq!(human_size(2048), "2 KB");
+        assert_eq!(relative_age(5), "just now");
+        assert_eq!(relative_age(120), "2 min ago");
+        assert_eq!(relative_age(7200), "2 h ago");
+        assert_eq!(relative_age(3 * 86400), "3 d ago");
+        assert_eq!(file_meta(None), "none yet");
+    }
 
     #[test]
     fn diagnostics_file_groups_start_collapsed_each_session() {

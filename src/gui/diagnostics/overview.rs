@@ -1137,7 +1137,7 @@ impl App {
                             let title = if group == "Installation files and verification" { "Installation" } else { group };
                             let id = egui::Id::new(("mintfixed-installation-diagnostic-group", group));
                             let height = widget_style::diagnostic_row_height(ui);
-                            let (response, open, _) = conflict_row_surface(ui, id, visible_group_index, height, false);
+                            let (response, open) = conflict_row_surface(ui, id, visible_group_index, height);
                             visible_group_index += 1;
                             let rect = response.rect;
                             let visuals = ui.visuals();

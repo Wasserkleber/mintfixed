@@ -20,24 +20,16 @@ fn conflict_row_id(group: &crate::installation::report::AssetConflictGroup) -> e
     ))
 }
 
-// Draw the same compact, full-width interactive surface at both hierarchy levels.
-// A package's copy button occupies a separate hit target, not the toggle target.
+// Compact, full-width, expandable row surface shared by the conflict lists.
 pub(super) fn conflict_row_surface(
     ui: &mut Ui,
     id: egui::Id,
     index: usize,
     height: f32,
-    copy: bool,
-) -> (egui::Response, bool, Option<egui::Rect>) {
+) -> (egui::Response, bool) {
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), height));
-    let copy_rect = (copy && rect.width() >= 48.0)
-        .then(|| egui::Rect::from_min_max(egui::pos2(rect.right() - 29.0, rect.top()), rect.max));
-    let mut click_rect = rect;
-    if let Some(copy_rect) = copy_rect {
-        click_rect.max.x = copy_rect.left();
-    }
     let response = ui
-        .interact(click_rect, id.with("header"), egui::Sense::click())
+        .interact(rect, id.with("header"), egui::Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let mut open = conflict_row_open(ui.ctx(), id);
     if response.clicked() {
@@ -71,7 +63,7 @@ pub(super) fn conflict_row_surface(
             .collect(),
         egui::Stroke::new(1.2, widget_style::secondary_text_color(visuals)),
     ));
-    (response, open, copy_rect)
+    (response, open)
 }
 
 fn conflict_item_count(items: &[crate::installation::report::AssetConflictItem]) -> String {
@@ -181,7 +173,7 @@ pub(super) fn show_conflict_groups(
     for (index, group) in groups.iter().enumerate() {
         let id = conflict_row_id(group);
         let height = widget_style::diagnostic_row_height(ui);
-        let (response, open, _) = conflict_row_surface(ui, id, index, height, false);
+        let (response, open) = conflict_row_surface(ui, id, index, height);
         let rect = response.rect;
         let painter = ui.painter().with_clip_rect(rect);
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -268,7 +260,7 @@ pub(super) fn show_conflict_groups(
                 ))
                 .corner_radius(4_u8)
                 .inner_margin(egui::Margin {
-                    left: 13,
+                    left: 6,
                     right: 3,
                     top: 3,
                     bottom: 3,
@@ -276,154 +268,174 @@ pub(super) fn show_conflict_groups(
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for (item_index, item) in group.items.iter().enumerate() {
-                        show_conflict_package(
-                            ui,
-                            id.with(("item", item_index, &item.label)),
-                            item_index,
-                            item,
-                        );
-                    }
+                    show_conflict_assets(ui, id, group);
                 });
         }
     }
 }
 
-fn show_conflict_package(
+// How many assets a conflict lists before the rest sit behind "Show more".
+const CONFLICT_ASSET_LIMIT: usize = 8;
+
+// One flat list per conflict: the shared folder is printed once as a subheading,
+// then one short row per asset. No further expansion level.
+fn show_conflict_assets(
+    ui: &mut Ui,
+    id: egui::Id,
+    group: &crate::installation::report::AssetConflictGroup,
+) {
+    let muted = widget_style::secondary_text_color(ui.visuals());
+    let more_id = id.with("show-all-assets");
+    let show_all = conflict_row_open(ui.ctx(), more_id);
+    let mut by_dir: std::collections::BTreeMap<
+        &str,
+        Vec<(usize, &crate::installation::report::AssetConflictItem)>,
+    > = Default::default();
+    for (index, item) in group.items.iter().enumerate() {
+        by_dir
+            .entry(conflict_package_title(item).1)
+            .or_default()
+            .push((index, item));
+    }
+    let total = group.items.len();
+    let mut shown = 0;
+    'dirs: for (dir, items) in by_dir {
+        if !show_all && shown >= CONFLICT_ASSET_LIMIT {
+            break;
+        }
+        if !dir.is_empty() {
+            ui.add(egui::Label::new(RichText::new(dir).color(muted)).truncate());
+        }
+        for (index, item) in items {
+            if !show_all && shown >= CONFLICT_ASSET_LIMIT {
+                break 'dirs;
+            }
+            show_conflict_asset(ui, id.with(("asset", index)), shown, item);
+            shown += 1;
+        }
+    }
+    if total > CONFLICT_ASSET_LIMIT {
+        let text = if show_all {
+            "Show fewer".to_owned()
+        } else {
+            format!("Show {} more", total - shown)
+        };
+        if ui
+            .add(egui::Label::new(RichText::new(text).color(muted)).sense(egui::Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            set_conflict_row_open(ui.ctx(), more_id, !show_all);
+        }
+    }
+}
+
+// A fixed-height asset row. The shared copy button copies every file path of the
+// asset; the hover text lists them.
+fn show_conflict_asset(
     ui: &mut Ui,
     id: egui::Id,
     index: usize,
     item: &crate::installation::report::AssetConflictItem,
 ) {
-    let (name, dir) = conflict_package_title(item);
-    let height = widget_style::diagnostic_row_height(ui);
-    let (response, open, copy_rect) =
-        conflict_row_surface(ui, id, index, height, !item.paths.is_empty());
-    let rect = response.rect;
+    let (name, _) = conflict_package_title(item);
+    let height = widget_style::diagnostic_row_height(ui) + 2.0;
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), height));
+    let response = ui
+        .interact(rect, id, egui::Sense::hover())
+        .on_hover_text(format!(
+            "{} path{}\n{}",
+            item.paths.len(),
+            if item.paths.len() == 1 { "" } else { "s" },
+            conflict_copy_paths(item)
+        ));
+    let hovered = response.hovered();
+    let visuals = ui.visuals();
+    let fill = widget_style::blend(
+        visuals.panel_fill,
+        visuals.text_color(),
+        if hovered {
+            17
+        } else if (index & 1) == 0 {
+            6
+        } else {
+            9
+        },
+    );
     let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 3_u8, fill);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let muted = widget_style::secondary_text_color(ui.visuals());
-    let color = widget_style::section_heading_color(ui.visuals());
-    let icon_color = RowTone::Info.color(ui.visuals());
-    let center = egui::pos2(rect.left() + 27.0, rect.center().y);
-    let p = |x: f32, y: f32| center + egui::vec2(x, y);
-    let stroke = egui::Stroke::new(1.0, icon_color);
-    painter.add(egui::Shape::line(
-        vec![
-            p(-5., -6.),
-            p(1., -6.),
-            p(5., -2.),
-            p(5., 6.),
-            p(-5., 6.),
-            p(-5., -6.),
-        ],
-        stroke,
-    ));
-    painter.add(egui::Shape::line(
-        vec![p(1., -6.), p(1., -2.), p(5., -2.)],
-        stroke,
-    ));
-    let left = (rect.left() + 39.0).min(rect.right());
-    let right = (copy_rect.map_or(rect.right(), |copy| copy.left()) - 6.0).max(left);
+    let muted = widget_style::secondary_text_color(visuals);
+    let color = widget_style::section_heading_color(visuals);
+
+    let left = rect.left() + 10.0;
+    let copy_width = 26.0;
+    let right = rect.right() - 6.0;
     let rule = conflict_rule_label(item);
-    let rule_width = painter
-        .layout_no_wrap(rule.to_owned(), small.clone(), muted)
-        .size()
-        .x
-        .min((right - left) * 0.35);
-    let text_right = (right - rule_width - 7.0).max(left);
-    let band = |x1, y1, x2, y2| egui::Rect::from_min_max(egui::pos2(x1, y1), egui::pos2(x2, y2));
-    let available = (text_right - left).max(0.0);
-    // Keep the asset name prominent; use the remaining width for its muted path.
-    // Long names and directories are clipped to disjoint bands, never wrapped.
-    let name_width = if dir.is_empty() {
-        available
-    } else {
-        painter
-            .layout_no_wrap(name.to_owned(), font.clone(), color)
-            .size()
-            .x
-            .min(available * 0.65)
-    };
-    conflict_text(
-        &painter,
-        band(left, rect.top(), left + name_width, rect.bottom()),
-        name,
-        font,
-        color,
-    );
-    if !dir.is_empty() {
-        let dir_left = (left + name_width + 10.0).min(text_right);
-        conflict_text(
-            &painter,
-            band(dir_left, rect.top(), text_right, rect.bottom()),
-            dir,
-            small.clone(),
-            muted,
-        );
-    }
-    conflict_text(
-        &painter,
-        band(right - rule_width, rect.top(), right, rect.bottom()),
-        rule,
-        small,
+    let rule_galley = painter.layout_no_wrap(rule.to_owned(), small.clone(), muted);
+    let rule_left = (right - copy_width - rule_galley.size().x).max(left);
+    painter.galley(
+        egui::pos2(rule_left, rect.center().y - rule_galley.size().y / 2.0),
+        rule_galley,
         muted,
     );
-    if let Some(copy_rect) = copy_rect {
-        let icon = egui::Image::new(egui::include_image!(
-            "../../../../assets/icons/copy_url.svg"
-        ))
-        .fit_to_exact_size(egui::vec2(13.0, 13.0))
-        .tint(muted);
-        if ui
-            .put(
-                copy_rect.shrink(2.0),
-                egui::Button::image(icon).frame(false),
-            )
-            .clicked()
-        {
-            ui.ctx().copy_text(conflict_copy_paths(item));
-            LastAction::queue_success(ui.ctx(), "Asset paths copied to clipboard".into());
-        }
+
+    let text_painter = painter.with_clip_rect(egui::Rect::from_min_max(
+        egui::pos2(left, rect.top()),
+        egui::pos2((rule_left - 6.0).max(left), rect.bottom()),
+    ));
+    let name_galley = text_painter.layout_no_wrap(name.to_owned(), font.clone(), color);
+    let mut x = left + name_galley.size().x;
+    text_painter.galley(
+        egui::pos2(left, rect.center().y - name_galley.size().y / 2.0),
+        name_galley,
+        color,
+    );
+    // Extension chips (uasset, uexp, ...) replace the repeated per-file rows.
+    let mut exts: Vec<&str> = item
+        .paths
+        .iter()
+        .filter_map(|entry| {
+            conflict_file_parts(entry)
+                .0
+                .rsplit_once('.')
+                .map(|(_, ext)| ext)
+        })
+        .collect();
+    exts.sort_unstable();
+    exts.dedup();
+    for ext in exts {
+        let galley = text_painter.layout_no_wrap(ext.to_owned(), small.clone(), muted);
+        let size = galley.size();
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(x + 6.0, rect.center().y - size.y / 2.0 - 1.0),
+            egui::vec2(size.x + 8.0, size.y + 2.0),
+        );
+        text_painter.rect_filled(
+            pill,
+            6_u8,
+            widget_style::blend(fill, visuals.text_color(), 12),
+        );
+        text_painter.galley(pill.min + egui::vec2(4.0, 1.0), galley, muted);
+        x = pill.right();
     }
-    if open {
-        ui.push_id(id.with("files"), |ui| {
-            egui::Frame::new()
-                .fill(widget_style::blend(
-                    ui.visuals().panel_fill,
-                    ui.visuals().text_color(),
-                    2,
-                ))
-                .corner_radius(3_u8)
-                .inner_margin(egui::Margin {
-                    left: 20,
-                    right: 4,
-                    top: 2,
-                    bottom: 2,
-                })
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    for (file_index, entry) in item.paths.iter().enumerate() {
-                        let (path, rule) = conflict_file_parts(entry);
-                        ui.push_id(file_index, |ui| {
-                            ui.horizontal(|ui| {
-                                if icon_buttons::copy_url_button(ui, None).clicked() {
-                                    ui.ctx().copy_text(path.to_owned());
-                                    LastAction::queue_success(
-                                        ui.ctx(),
-                                        "Asset path copied to clipboard".into(),
-                                    );
-                                }
-                                ui.add(egui::Label::new(RichText::new(path).small()).wrap());
-                                if rule == "last wins" {
-                                    ui.label(RichText::new(rule).small().weak());
-                                }
-                            });
-                        });
-                    }
-                });
-        });
+
+    let copy_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.right() - copy_width - 2.0, rect.top()),
+        egui::pos2(rect.right() - 2.0, rect.bottom()),
+    );
+    let copy = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(copy_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| icon_buttons::compact_copy_url_button(ui).on_hover_text("Copy paths"),
+        )
+        .inner;
+    if copy.clicked() {
+        ui.ctx().copy_text(conflict_copy_paths(item));
+        LastAction::queue_success(ui.ctx(), "Asset paths copied to clipboard".into());
     }
 }
 

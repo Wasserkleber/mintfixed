@@ -145,8 +145,6 @@ impl App {
             self.lint_state.lint_run = None;
             self.lint_state.lint_report_path = None;
             self.lint_state.lint_report_error = None;
-            self.lint_state.lint_report_window = None;
-            self.lint_state.lints_toggle_window = None;
             let mods = self.enabled_lint_specs();
             self.lint_state.lint_selected_mods = mods.iter().cloned().collect();
             self.lint_state.lint_focus = mods.first().cloned();
