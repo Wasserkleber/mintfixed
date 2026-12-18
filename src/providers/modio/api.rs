@@ -54,7 +54,7 @@ impl Middleware for LoggingMiddleware {
                     warn!("mod.io transport failure at {}: {error}", req.url().path());
                     return res;
                 }
-                _ => return res,
+                _ => return normalize_response(res).await,
             };
             let next_retry = retries.saturating_add(1);
             // 429 responses gate *all* mod.io client instances, including when
@@ -72,7 +72,7 @@ impl Middleware for LoggingMiddleware {
                     req.url().path(),
                     retries
                 );
-                return res;
+                return normalize_response(res).await;
             }
             retries = next_retry;
             warn!(
@@ -85,6 +85,100 @@ impl Middleware for LoggingMiddleware {
             }
         }
     }
+}
+
+/// Turns responses that are not JSON into a mod.io-style JSON error.
+///
+/// The `modio` client decodes every body as JSON, so an empty body, a
+/// Cloudflare/maintenance HTML page or a captive-portal page used to surface
+/// as the useless `error decoding response body: expected value at line 1
+/// column 1`. Here such a response gets a JSON error body that carries the
+/// HTTP status, the content type and the start of the original body. The
+/// status code and headers (rate limit, `Retry-After`) are kept; a 2xx with an
+/// unusable body becomes a 502 so it is reported as an error.
+async fn normalize_response(
+    res: reqwest_middleware::Result<Response>,
+) -> reqwest_middleware::Result<Response> {
+    use reqwest::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
+
+    let Ok(response) = res else { return res };
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_json = content_type.contains("json");
+    let inspect = if status.is_success() {
+        status != reqwest::StatusCode::NO_CONTENT
+            && (content_type.starts_with("text/") || response.content_length() == Some(0))
+    } else {
+        !is_json
+    };
+    if !inspect {
+        return Ok(response);
+    }
+
+    let version = response.version();
+    let mut headers = response.headers().clone();
+    let path = response.url().path().to_owned();
+    let body = match response.bytes().await {
+        Ok(body) => body,
+        Err(error) => return Err(reqwest_middleware::Error::Reqwest(error)),
+    };
+    let rebuild = |status, headers, body: bytes::Bytes| {
+        let mut builder = http::Response::builder().status(status).version(version);
+        if let Some(map) = builder.headers_mut() {
+            *map = headers;
+        }
+        builder
+            .body(body)
+            .map(Response::from)
+            .expect("valid response parts")
+    };
+
+    if serde_json::from_slice::<serde_json::Value>(&body).is_ok() {
+        return Ok(rebuild(status, headers, body));
+    }
+
+    let snippet: String = String::from_utf8_lossy(&body)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    let snippet = if snippet.is_empty() {
+        "empty body".to_owned()
+    } else {
+        snippet
+    };
+    let error_status = if status.is_success() {
+        reqwest::StatusCode::BAD_GATEWAY
+    } else {
+        status
+    };
+    let message = format!(
+        "mod.io returned a non-JSON response (HTTP {}, content-type {:?}): {snippet}",
+        status.as_u16(),
+        content_type,
+    );
+    warn!("mod.io request {path}: {message}");
+    let json = serde_json::json!({
+        "error": {
+            "code": error_status.as_u16(),
+            "error_ref": 0,
+            "message": message,
+        }
+    });
+    headers.remove(CONTENT_LENGTH);
+    headers.remove(CONTENT_ENCODING);
+    headers.insert(
+        CONTENT_TYPE,
+        reqwest::header::HeaderValue::from_static("application/json"),
+    );
+    Ok(rebuild(error_status, headers, json.to_string().into()))
 }
 
 #[cfg_attr(test, automock)]
@@ -520,6 +614,53 @@ mod http_tests {
         );
         assert!(!error.is_expired_modio_token());
         assert!(!crate::providers::modio::is_unavailable_error(&error));
+    }
+
+    #[tokio::test]
+    async fn non_json_error_body_becomes_json_error_with_status() {
+        let (url, server, _) = server(vec![403]).await;
+        let response = test_client(0).get(&url).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], 403);
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("non-JSON") && message.contains("HTTP 403"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn html_success_body_becomes_bad_gateway_json_error() {
+        let html = http::Response::builder()
+            .status(200)
+            .header("content-type", "text/html")
+            .body("<html>  Just a moment... </html>")
+            .map(Response::from)
+            .unwrap();
+        let response = normalize_response(Ok(html)).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("<html> Just a moment... </html>")
+        );
+        let empty = http::Response::builder()
+            .status(200)
+            .body("")
+            .map(Response::from)
+            .unwrap();
+        let response = normalize_response(Ok(empty)).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_GATEWAY);
+        let json = http::Response::builder()
+            .status(200)
+            .header("content-type", "application/json")
+            .body(r#"{"ok":true}"#)
+            .map(Response::from)
+            .unwrap();
+        let response = normalize_response(Ok(json)).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), r#"{"ok":true}"#);
     }
 
     #[tokio::test]
