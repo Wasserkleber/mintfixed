@@ -4,7 +4,7 @@ use crate::gui::{dialogs::group_removal::GroupRemovalMode, *};
 // Cached unlisted mods are warnings, not installation failures.
 #[derive(Clone, Default)]
 struct ModRowIssues {
-    errors: Vec<String>,
+    errors: Vec<&'static str>,
     unavailable: Option<&'static str>,
     uncached: bool,
     missing_local: bool,
@@ -13,7 +13,7 @@ struct ModRowIssues {
 impl ModRowIssues {
     fn set_unavailable(&mut self, cached: bool) {
         if cached {
-            self.unavailable = Some("Unavailable on mod.io. Cached version available.");
+            self.unavailable = Some("Cached version available.");
         } else {
             self.uncached = true;
         }
@@ -38,22 +38,18 @@ impl ModRowIssues {
 
     fn tooltip(&self) -> String {
         if let Some(first) = self.errors.first() {
-            let line = first.lines().next().unwrap_or("Mod error.").trim();
-            let mut short: String = line.chars().take(96).collect();
-            if line.chars().count() > 96 {
-                short.push_str("...");
-            }
             let more = self.errors.len() - 1
                 + usize::from(self.missing_local)
                 + usize::from(self.uncached || self.unavailable.is_some());
             if more > 0 {
-                short.push_str(&format!(" (+{more} more)"));
+                format!("{} (+{more} more)", first.trim_end_matches('.'))
+            } else {
+                (*first).to_owned()
             }
-            short
         } else if self.missing_local {
             "Local mod file missing.".to_owned()
         } else if self.uncached {
-            "Unavailable on mod.io. No cached version.".to_owned()
+            "Mod unavailable; no cached file.".to_owned()
         } else {
             self.unavailable.unwrap_or_default().to_owned()
         }
@@ -287,16 +283,24 @@ fn sorted_group_label(
         .inner_margin(egui::Margin::symmetric(5, 0))
         .show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(180.0));
-            ui.add(egui::Label::new(egui::RichText::new(text).size(font_size).color(text_color))
-                .truncate()
-                .sense(egui::Sense::click()))
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).size(font_size).color(text_color))
+                    .truncate()
+                    .sense(egui::Sense::click()),
+            )
         })
-        .inner
-        .on_hover_text(if enabled {
-            format!("Group: {group}\nRight-click for group actions.")
-        } else {
-            format!("Group: {group}\nDisabled in this profile. Member settings are preserved.\nRight-click for group actions.")
-        });
+        .inner;
+    let reason = if enabled {
+        format!("Group: {group}")
+    } else {
+        format!("Group: {group} (disabled here; member settings kept)")
+    };
+    let response = icon_buttons::mod_row_badge_tooltip(
+        response,
+        &reason,
+        |_| text_color,
+        "Right-click for group actions",
+    );
     group_context_menu(&response, enabled)
 }
 
@@ -451,7 +455,7 @@ impl App {
                 self.mod_updates
                     .visible
                     .iter()
-                    .map(|(spec, update)| (spec.clone(), update.tooltip()))
+                    .map(|(spec, update)| (spec.clone(), update.tooltip_reason()))
                     .collect()
             } else {
                 Default::default()
@@ -658,7 +662,7 @@ impl App {
                     if $app.diagnostics.missing_mod_file(&$mc.spec) {
                         result.missing_local = true;
                     }
-                    $app.status_state.append_matching_mod_errors(&$mc.spec, $info.as_ref(), &mut result.errors);
+                    result.errors = $app.status_state.matching_mod_error_summaries(&$mc.spec, $info.as_ref());
                     result
                     }).clone()
                 }};
@@ -1133,7 +1137,7 @@ mod unavailable_badge_tests {
                 let issues = visible_mod_row_issues(parent, member, || {
                     let mut issues = ModRowIssues::default();
                     issues.set_unavailable(cached);
-                    issues.errors.push("Invalid archive".into());
+                    issues.errors.push("Invalid archive.");
                     issues
                 });
                 assert!(!issues.has_error());
@@ -1158,7 +1162,7 @@ mod unavailable_badge_tests {
     #[test]
     fn disabled_mod_badges_skip_collection_without_losing_diagnostics() {
         let original = ModRowIssues {
-            errors: vec!["Invalid archive".into()],
+            errors: vec!["Invalid archive."],
             ..Default::default()
         };
         let collected = std::cell::Cell::new(0);
@@ -1188,19 +1192,21 @@ mod unavailable_badge_tests {
         assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::Unavailable));
         issues.missing_local = true;
         assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::Missing));
-        issues.errors.push("Invalid archive".into());
+        issues.errors.push("Invalid archive.");
         assert_eq!(issues.diagnostic(), Some(BadgeDiagnostic::ModErrors));
         assert_eq!(issues.tooltip(), "Invalid archive (+2 more)");
     }
 
     #[test]
     fn badge_diagnostics_tooltips_are_short() {
-        let issues = ModRowIssues {
-            errors: vec![format!("{}\nDetails", "x".repeat(200))],
+        let mut issues = ModRowIssues {
+            errors: vec!["ZIP contains no PAK file."],
             ..Default::default()
         };
-        assert_eq!(issues.tooltip().chars().count(), 99);
-        assert!(!issues.tooltip().contains("Details"));
+        assert_eq!(issues.tooltip(), "ZIP contains no PAK file.");
+        issues.errors.push("PAK processing failed.");
+        assert_eq!(issues.tooltip(), "ZIP contains no PAK file (+1 more)");
+        assert!(!issues.tooltip().contains('\n'));
     }
 
     #[test]
@@ -1254,7 +1260,7 @@ mod unavailable_badge_tests {
     fn genuine_error_takes_priority_over_cached_warning() {
         let mut issues = ModRowIssues::default();
         issues.set_unavailable(true);
-        issues.errors.push("Missing PAK".to_owned());
+        issues.errors.push("Missing PAK.");
         assert!(issues.has_error());
         assert_eq!(issues.tooltip(), "Missing PAK (+1 more)");
         assert_eq!(

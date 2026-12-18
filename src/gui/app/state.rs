@@ -183,7 +183,43 @@ impl ProblematicModKey {
     }
 }
 
+/// The badge and Diagnostics use the same classification for invalid PAK paths.
+pub(in crate::gui) fn invalid_pak_path_messages(
+    message: &str,
+) -> Option<(&'static str, &'static str)> {
+    let (_, path) = message.split_once("invalid PAK asset path '")?;
+    let rogue_core = path
+        .split_once("'")
+        .and_then(|(path, _)| path.split('/').next())
+        .is_some_and(|root| root.eq_ignore_ascii_case("RogueCore"));
+    Some(if rogue_core {
+        (
+            "Incompatible Rogue Core mod.",
+            "Rogue Core mod; incompatible with DRG.",
+        )
+    } else {
+        (
+            "Invalid PAK asset path.",
+            "Invalid asset path or mount point.",
+        )
+    })
+}
+
 impl ModErrorKind {
+    fn badge_summary(self, message: &str) -> &'static str {
+        match self {
+            Self::UnsupportedUe4ss => "UE4SS mods are unsupported.",
+            Self::MissingPak => "ZIP contains no PAK file.",
+            Self::Pak => invalid_pak_path_messages(message)
+                .map_or("PAK processing failed.", |(short, _)| short),
+            Self::PakInspection => "Asset inspection incomplete.",
+            Self::FileAccess => "Mod file access failed.",
+            Self::Provider => "Mod provider error.",
+            Self::ProviderMetadata => "Mod metadata unavailable.",
+            Self::Other => "Mod processing failed.",
+        }
+    }
+
     fn from_integration(error: &crate::integrate::IntegrationError) -> Self {
         use crate::integrate::IntegrationError;
         match error {
@@ -339,23 +375,110 @@ impl StatusUiState {
         }
     }
 
+    fn matching_mod_errors<'a>(
+        &'a self,
+        spec: &'a ModSpecification,
+        info: Option<&'a ModInfo>,
+    ) -> impl Iterator<Item = &'a ModError> + 'a {
+        self.mod_errors
+            .iter()
+            .filter_map(move |(key, error)| key.matches(spec, info).then_some(error))
+    }
+
     pub(in crate::gui) fn append_matching_mod_errors(
         &self,
         spec: &ModSpecification,
         info: Option<&ModInfo>,
         messages: &mut Vec<String>,
     ) {
-        for (key, error) in &self.mod_errors {
-            if key.matches(spec, info) && !messages.contains(&error.message) {
+        for error in self.matching_mod_errors(spec, info) {
+            if !messages.contains(&error.message) {
                 messages.push(error.message.clone());
             }
         }
+    }
+
+    /// Keep raw errors for logs, preflight and Diagnostics. Only the row badge
+    /// receives these short, typed summaries. Count distinct original errors
+    /// even when their summaries happen to be identical.
+    pub(in crate::gui) fn matching_mod_error_summaries(
+        &self,
+        spec: &ModSpecification,
+        info: Option<&ModInfo>,
+    ) -> Vec<&'static str> {
+        let mut seen = BTreeSet::new();
+        self.matching_mod_errors(spec, info)
+            .filter(|error| seen.insert(error.message.as_str()))
+            .map(|error| error.kind.badge_summary(&error.message))
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod problematic_mod_diagnostics_tests {
     use super::*;
+
+    #[test]
+    fn badge_summaries_are_short_and_use_the_recorded_error_kind() {
+        let message = "mod \"Long_Name.zip\": failed to integrate: very long technical detail";
+        for (kind, expected) in [
+            (
+                ModErrorKind::UnsupportedUe4ss,
+                "UE4SS mods are unsupported.",
+            ),
+            (ModErrorKind::MissingPak, "ZIP contains no PAK file."),
+            (ModErrorKind::Pak, "PAK processing failed."),
+            (ModErrorKind::PakInspection, "Asset inspection incomplete."),
+            (ModErrorKind::FileAccess, "Mod file access failed."),
+            (ModErrorKind::Provider, "Mod provider error."),
+            (ModErrorKind::ProviderMetadata, "Mod metadata unavailable."),
+            (ModErrorKind::Other, "Mod processing failed."),
+        ] {
+            assert_eq!(kind.badge_summary(message), expected);
+        }
+        assert_eq!(
+            ModErrorKind::Pak.badge_summary(
+                "mod \"Example.pak\": invalid PAK asset path 'RogueCore/Content/Icon.uasset'"
+            ),
+            "Incompatible Rogue Core mod."
+        );
+        assert_eq!(
+            ModErrorKind::Pak.badge_summary("invalid PAK asset path 'FSD/Broken.uasset'"),
+            "Invalid PAK asset path."
+        );
+    }
+
+    #[test]
+    fn badge_summaries_preserve_matching_and_full_error_details() {
+        let mut status = StatusUiState::default();
+        let spec = ModSpecification::new("https://mod.io/g/drg/m/example#42/100".into());
+        let other = ModSpecification::new("https://mod.io/g/drg/m/example#42/101".into());
+        let raw = "mod \"Very_Long_Name.zip\": failed to integrate: ZIP archive does not contain a PAK file";
+        status.append_problematic_error(
+            ProblematicModKey::ModioArchive(42, 100),
+            raw.into(),
+            ModErrorKind::MissingPak,
+        );
+        status.append_problematic_error(
+            ProblematicModKey::Modio(42),
+            "metadata request failed".into(),
+            ModErrorKind::ProviderMetadata,
+        );
+        assert_eq!(
+            status.matching_mod_error_summaries(&spec, None),
+            vec!["ZIP contains no PAK file.", "Mod metadata unavailable."]
+        );
+        assert_eq!(
+            status.matching_mod_error_summaries(&other, None),
+            vec!["Mod metadata unavailable."]
+        );
+        let mut messages = Vec::new();
+        status.append_matching_mod_errors(&spec, None, &mut messages);
+        assert_eq!(
+            messages,
+            vec![raw.to_owned(), "metadata request failed".to_owned()]
+        );
+    }
 
     #[test]
     fn multiple_mod_errors_keep_distinct_sources_and_clear_individually() {

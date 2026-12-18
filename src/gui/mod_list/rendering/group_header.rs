@@ -172,12 +172,14 @@ pub(in crate::gui) fn render_contents(
     });
 
     if unavailable_group_tooltip.is_none() && group_update_count > 0 {
-        error_clicked = icon_buttons::mod_row_update_badge(ui)
-            .on_hover_text(format!(
-                "{group_update_count} mod update{} available\nOpen Diagnostics",
+        error_clicked = icon_buttons::mod_row_update_badge(
+            ui,
+            &crate::gui::mod_updates::UpdateTooltip::Summary(format!(
+                "{group_update_count} mod update{} available",
                 if group_update_count == 1 { "" } else { "s" }
-            ))
-            .clicked();
+            )),
+        )
+        .clicked();
     }
 
     let mut requested_color: Option<Option<String>> = None;

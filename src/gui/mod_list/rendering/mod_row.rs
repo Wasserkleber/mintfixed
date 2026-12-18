@@ -303,7 +303,7 @@
                             }
                         } else if parent_enabled && enabled
                             && let Some(tooltip) = updates.get(&mc.spec.url)
-                            && icon_buttons::mod_row_update_badge(ui).on_hover_text(tooltip).clicked()
+                            && icon_buttons::mod_row_update_badge(ui, tooltip).clicked()
                         {
                             ctx.open_updates = true;
                             ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));
@@ -386,7 +386,7 @@
                             }
                         } else if parent_enabled && enabled
                             && let Some(tooltip) = updates.get(&mc.spec.url)
-                            && icon_buttons::mod_row_update_badge(ui).on_hover_text(tooltip).clicked()
+                            && icon_buttons::mod_row_update_badge(ui, tooltip).clicked()
                         {
                             ctx.open_updates = true;
                             ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));

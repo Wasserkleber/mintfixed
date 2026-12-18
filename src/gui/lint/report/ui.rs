@@ -21,8 +21,11 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         if scanning {
                             ui.spinner();
-                            let count =
-                                self.lint_state.lint_run.as_ref().map_or(0, |run| run.mods.len());
+                            let count = self
+                                .lint_state
+                                .lint_run
+                                .as_ref()
+                                .map_or(0, |run| run.mods.len());
                             ui.label(format!("Scanning {count} mods..."));
                         }
                         match findings {

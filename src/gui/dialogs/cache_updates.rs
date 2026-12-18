@@ -144,16 +144,8 @@ impl App {
                                     egui::vec2(arrow_width, height),
                                     egui::Sense::hover(),
                                 );
-                                let center = arrow.center();
-                                let half = (arrow.width() * 0.3).min(5.0);
-                                let tip = center + egui::vec2(half, 0.0);
                                 let stroke = egui::Stroke::new(1.0, secondary);
-                                ui.painter()
-                                    .line_segment([center - egui::vec2(half, 0.0), tip], stroke);
-                                ui.painter()
-                                    .line_segment([tip - egui::vec2(3.0, 3.0), tip], stroke);
-                                ui.painter()
-                                    .line_segment([tip - egui::vec2(3.0, -3.0), tip], stroke);
+                                widget_style::paint_version_arrow(ui.painter(), arrow, stroke);
                                 let label = if change.before == change.after {
                                     format!("{} (new file)", change.after)
                                 } else {

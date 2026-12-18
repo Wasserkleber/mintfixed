@@ -21,6 +21,29 @@ const MOD_SELECTION_ID: &str = "mintfixed-mod-drag-selection";
 #[derive(Clone, Default)]
 struct ModSelectionStore(std::sync::Arc<std::sync::Mutex<ModSelectionMap>>);
 
+fn remote_name_hint(url: &str, selecting: bool) -> (&'static str, &'static str) {
+    let is_modio = url::Url::parse(url).is_ok_and(|parsed| {
+        parsed
+            .host_str()
+            .is_some_and(|host| host == "mod.io" || host.ends_with(".mod.io"))
+    });
+    let kind = if is_modio {
+        "mod.io mod"
+    } else if crate::bitfix::is_patch_url(url) {
+        "Remote Lua script"
+    } else {
+        "Online mod"
+    };
+    let action = if selecting {
+        "Select (Shift+click for range)"
+    } else if is_modio {
+        "Open mod.io page"
+    } else {
+        "Open link"
+    };
+    (kind, action)
+}
+
 impl Drag {
     fn selection_store(ctx: &egui::Context) -> ModSelectionStore {
         ctx.data_mut(|memory| {
@@ -212,26 +235,15 @@ impl Drag {
             super::local_file::decorate_name(response, url, selecting)
         } else {
             response.on_hover_ui(|ui| {
-                let is_modio = url::Url::parse(url).is_ok_and(|parsed| {
-                    parsed
-                        .host_str()
-                        .is_some_and(|host| host == "mod.io" || host.ends_with(".mod.io"))
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak(if is_modio { "mod.io mod" } else { "Online mod" });
-                    ui.weak("|");
-                    ui.colored_label(
-                        ui.visuals().hyperlink_color,
-                        if selecting {
-                            "Click to select; Shift+click for a range"
-                        } else if is_modio {
-                            "Open mod.io page"
-                        } else {
-                            "Open link"
-                        },
-                    );
-                });
-                ui.label(url);
+                let (kind, action) = remote_name_hint(url, selecting);
+                let color = crate::gui::widget_style::mod_source_label_color(ui.visuals(), false);
+                crate::gui::icon_buttons::mod_row_tooltip_contents(
+                    ui,
+                    |ui| {
+                        ui.colored_label(color, kind);
+                    },
+                    Some(action),
+                );
             })
         }
     }
@@ -538,6 +550,26 @@ impl Drag {
 #[cfg(test)]
 mod history_selection_tests {
     use super::*;
+
+    #[test]
+    fn remote_name_hints_do_not_expose_raw_urls() {
+        assert_eq!(
+            remote_name_hint("https://mod.io/g/drg/m/example", false),
+            ("mod.io mod", "Open mod.io page")
+        );
+        assert_eq!(
+            remote_name_hint("https://mod.io/g/drg/m/example", true),
+            ("mod.io mod", "Select (Shift+click for range)")
+        );
+        assert_eq!(
+            remote_name_hint("https://example.com/mod.zip", false),
+            ("Online mod", "Open link")
+        );
+        assert_eq!(
+            remote_name_hint("https://example.com/fix.lua?download=1", false),
+            ("Remote Lua script", "Open link")
+        );
+    }
 
     #[test]
     fn selection_mode_and_clear_are_session_only() {

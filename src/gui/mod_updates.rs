@@ -24,6 +24,12 @@ pub(super) struct AvailableUpdate {
     pub(super) latest: LatestFile,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum UpdateTooltip {
+    Summary(String),
+    VersionChange { installed: String, latest: String },
+}
+
 impl AvailableUpdate {
     pub(super) fn latest_label(&self) -> &str {
         self.latest
@@ -60,18 +66,23 @@ impl AvailableUpdate {
             .unwrap_or("Installed file")
     }
 
-    pub(super) fn tooltip(&self) -> String {
+    pub(super) fn tooltip_reason(&self) -> UpdateTooltip {
+        // Version labels come from mod.io; do not let embedded whitespace
+        // introduce extra tooltip lines.
+        let installed = self
+            .installed_label()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let latest = self
+            .latest_label()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         if self.installed_label() == self.latest_label() {
-            format!(
-                "{} (new file, same version label)\nOpen Diagnostics",
-                self.latest_label()
-            )
+            UpdateTooltip::Summary(format!("{latest} (new file, same version label)"))
         } else {
-            format!(
-                "{} -> {}\nOpen Diagnostics",
-                self.installed_label(),
-                self.latest_label()
-            )
+            UpdateTooltip::VersionChange { installed, latest }
         }
     }
 }
@@ -463,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn update_tooltip_uses_font_safe_version_separator() {
+    fn update_tooltip_keeps_versions_separate_for_vector_arrow() {
         let mut update = AvailableUpdate {
             mod_id: 1,
             installed_file: 10,
@@ -474,12 +485,37 @@ mod tests {
             },
         };
 
-        assert_eq!(update.tooltip(), "1.3.0 -> 1.4.0\nOpen Diagnostics");
+        assert_eq!(
+            update.tooltip_reason(),
+            UpdateTooltip::VersionChange {
+                installed: "1.3.0".into(),
+                latest: "1.4.0".into(),
+            }
+        );
 
         update.installed_version = Some("1.4.0".into());
         assert_eq!(
-            update.tooltip(),
-            "1.4.0 (new file, same version label)\nOpen Diagnostics"
+            update.tooltip_reason(),
+            UpdateTooltip::Summary("1.4.0 (new file, same version label)".into())
+        );
+
+        update.installed_version = None;
+        update.latest.version = Some("1.4.0\n  Release".into());
+        assert_eq!(
+            update.tooltip_reason(),
+            UpdateTooltip::VersionChange {
+                installed: "Installed file".into(),
+                latest: "1.4.0 Release".into(),
+            }
+        );
+
+        update.latest.version = None;
+        assert_eq!(
+            update.tooltip_reason(),
+            UpdateTooltip::VersionChange {
+                installed: "Installed file".into(),
+                latest: "New file".into(),
+            }
         );
     }
 

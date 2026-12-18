@@ -1,6 +1,6 @@
 //! Live configuration findings and explicitly labelled installation/scan snapshots.
 use super::*;
-use crate::gui::app::state::ModErrorKind;
+use crate::gui::app::state::{ModErrorKind, invalid_pak_path_messages};
 use std::sync::{Arc, OnceLock};
 
 mod findings;
@@ -917,14 +917,9 @@ impl App {
                                 ui.add(egui::Label::new(&update.latest.name).truncate());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(update.latest_label()).color(RowTone::Healthy.color(ui.visuals())));
-                                    // Paint the arrow rather than relying on a glyph in the active font.
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                                    let center = rect.center();
                                     let stroke = egui::Stroke::new(1.2, widget_style::secondary_text_color(ui.visuals()));
-                                    let point = |x, y| center + egui::vec2(x, y);
-                                    ui.painter().line_segment([point(-4.0, 0.0), point(4.0, 0.0)], stroke);
-                                    ui.painter().line_segment([point(1.0, -3.0), point(4.0, 0.0)], stroke);
-                                    ui.painter().line_segment([point(1.0, 3.0), point(4.0, 0.0)], stroke);
+                                    widget_style::paint_version_arrow(ui.painter(), rect, stroke);
                                     ui.label(RichText::new(update.installed_label()).color(widget_style::subheading_color(ui.visuals())));
                                 });
                             });
@@ -1371,19 +1366,10 @@ fn diagnostic_mod_error_description(kind: ModErrorKind, detail: &str) -> (&'stat
             "UE4SS mods cannot be installed through mintfixed.",
         ),
         ModErrorKind::MissingPak => ("Missing PAK", "ZIP archive does not contain a PAK file."),
-        ModErrorKind::Pak if detail.contains("invalid PAK asset path '") => {
-            let rogue_core = detail
-                .split_once("invalid PAK asset path '")
-                .and_then(|(_, path)| path.split_once("'"))
-                .and_then(|(path, _)| path.split('/').next())
-                .is_some_and(|root| root.eq_ignore_ascii_case("RogueCore"));
-            if rogue_core {
-                ("PAK error", "Rogue Core mod; incompatible with DRG.")
-            } else {
-                ("PAK error", "Invalid asset path or mount point.")
-            }
-        }
-        ModErrorKind::Pak => ("PAK error", detail),
+        ModErrorKind::Pak => (
+            "PAK error",
+            invalid_pak_path_messages(detail).map_or(detail, |(_, full)| full),
+        ),
         ModErrorKind::PakInspection => ("Asset inspection incomplete", detail),
         ModErrorKind::FileAccess => ("File access error", detail),
         ModErrorKind::Provider | ModErrorKind::ProviderMetadata => ("Provider error", detail),

@@ -136,6 +136,16 @@ pub(in crate::gui) fn body_text_color(visuals: &egui::Visuals) -> Color32 {
     neutral_emphasis(visuals, 12)
 }
 
+/// Source labels are distinct from blue actions and diagnostic status colors.
+pub(in crate::gui) fn mod_source_label_color(visuals: &egui::Visuals, local: bool) -> Color32 {
+    match (visuals.dark_mode, local) {
+        (true, true) => Color32::from_rgb(194, 169, 223),
+        (true, false) => Color32::from_rgb(115, 196, 186),
+        (false, true) => Color32::from_rgb(106, 72, 151),
+        (false, false) => Color32::from_rgb(28, 116, 111),
+    }
+}
+
 /// Supporting text such as versions, descriptions and evidence caveats.
 pub(in crate::gui) fn secondary_text_color(visuals: &egui::Visuals) -> Color32 {
     blend(
@@ -281,6 +291,21 @@ mod pixel_icon_tests {
     }
 }
 
+/// Font-independent right arrow used for version transitions throughout Mintfixed.
+pub(in crate::gui) fn paint_version_arrow(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    stroke: egui::Stroke,
+) {
+    let center = rect.center();
+    let half = (rect.width() / 3.0).clamp(0.0, 5.0);
+    let head = half.min(3.0);
+    let tip = center + egui::vec2(half, 0.0);
+    painter.line_segment([center - egui::vec2(half, 0.0), tip], stroke);
+    painter.line_segment([tip - egui::vec2(head, head), tip], stroke);
+    painter.line_segment([tip - egui::vec2(head, -head), tip], stroke);
+}
+
 /// Draw the original inline picker arrow without allocating another widget.
 pub(in crate::gui) fn paint_picker_arrow(ui: &Ui, rect: egui::Rect, open: bool, color: Color32) {
     let x = rect.right() - 12.0;
@@ -314,6 +339,17 @@ pub(in crate::gui) fn picker_scroll() -> egui::ScrollArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mod_source_labels_are_distinct_from_action_colors() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let local = mod_source_label_color(&visuals, true);
+            let remote = mod_source_label_color(&visuals, false);
+            assert_ne!(local, remote);
+            assert_ne!(local, visuals.hyperlink_color);
+            assert_ne!(remote, visuals.hyperlink_color);
+        }
+    }
 
     #[test]
     fn neutral_text_hierarchy_is_ordered_in_both_themes() {

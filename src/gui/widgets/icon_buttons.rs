@@ -2,7 +2,8 @@
 //! Warning controls retain fixed colors; delete controls use neutral idle styling.
 use eframe::egui::{self, Color32, Ui};
 
-use super::widget_style::blend;
+use super::widget_style::{blend, paint_version_arrow};
+use crate::gui::mod_updates::UpdateTooltip;
 
 /// Returns the usual egui response so existing click/confirmation code stays unchanged.
 /// Neutral at rest; destructive feedback is reserved for hover, focus and press.
@@ -183,7 +184,7 @@ pub(in crate::gui) fn mod_row_unavailable_badge(ui: &mut Ui) -> egui::Response {
     mod_row_issue_badge(ui, false)
 }
 
-pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui) -> egui::Response {
+pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui, reason: &UpdateTooltip) -> egui::Response {
     let (fill, hover, border, foreground) = if ui.visuals().dark_mode {
         (
             Color32::from_rgb(35, 57, 44),
@@ -229,7 +230,23 @@ pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui) -> egui::Response {
         rect.center().y - text.mesh_bounds.center().y,
     );
     ui.painter().galley(text_pos, text, foreground);
-    response
+    mod_row_badge_tooltip_with_reason(
+        response,
+        |ui| match reason {
+            UpdateTooltip::Summary(summary) => {
+                ui.colored_label(foreground, summary);
+            }
+            UpdateTooltip::VersionChange { installed, latest } => {
+                ui.colored_label(foreground, installed);
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                let stroke = egui::Stroke::new(1.2, foreground);
+                paint_version_arrow(ui.painter(), rect, stroke);
+                ui.colored_label(foreground, latest);
+            }
+        },
+        "Open Diagnostics",
+    )
 }
 
 fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
@@ -315,28 +332,68 @@ fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
     response
 }
 
-/// Keep the reason and navigation hint on the same compact tooltip row.
-/// The reason uses the badge severity; the action uses the theme's link color.
+/// Keep the reason and action hint on one compact tooltip row, wrapping
+/// only when the available width requires it.
+pub(in crate::gui) fn mod_row_badge_tooltip(
+    badge: egui::Response,
+    reason: &str,
+    reason_color: impl FnOnce(&egui::Visuals) -> Color32,
+    action: &str,
+) -> egui::Response {
+    mod_row_badge_tooltip_with_reason(
+        badge,
+        |ui| {
+            let color = reason_color(ui.visuals());
+            ui.colored_label(color, reason);
+        },
+        action,
+    )
+}
+
+fn mod_row_badge_tooltip_with_reason(
+    badge: egui::Response,
+    reason: impl FnOnce(&mut Ui),
+    action: &str,
+) -> egui::Response {
+    badge.on_hover_ui(|ui| mod_row_tooltip_contents(ui, reason, Some(action)))
+}
+
+/// Shared compact layout for badge and name tooltips. File checks can remain
+/// inside the hover callback; no I/O is needed for unhovered rows.
+pub(in crate::gui) fn mod_row_tooltip_contents(
+    ui: &mut Ui,
+    reason: impl FnOnce(&mut Ui),
+    action: Option<&str>,
+) {
+    let action_color = ui.visuals().hyperlink_color;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        reason(ui);
+        if let Some(action) = action {
+            ui.weak("|");
+            ui.colored_label(action_color, action);
+        }
+    });
+}
+
 pub(in crate::gui) fn mod_row_issue_tooltip(
     badge: egui::Response,
     reason: &str,
     error: bool,
 ) -> egui::Response {
-    badge.on_hover_ui(|ui| {
-        let reason_color = if error {
-            ui.visuals().error_fg_color
-        } else {
-            ui.visuals().warn_fg_color
-        };
-        let action_color = ui.visuals().hyperlink_color;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.colored_label(reason_color, reason);
-            ui.weak("|");
-            ui.colored_label(action_color, "Open Diagnostics");
-        });
-    })
+    mod_row_badge_tooltip(
+        badge,
+        reason,
+        |visuals| {
+            if error {
+                visuals.error_fg_color
+            } else {
+                visuals.warn_fg_color
+            }
+        },
+        "Open Diagnostics",
+    )
 }
 
 /// Non-interactive provider icon for local-file mods.

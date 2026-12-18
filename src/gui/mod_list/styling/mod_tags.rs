@@ -74,7 +74,7 @@ pub(in crate::gui) fn render_mod_tags(
                     "Verified",
                     ui,
                     Some(egui::Color32::LIGHT_GREEN),
-                    Some("Does not contain any gameplay affecting features or changes"),
+                    Some("No gameplay-affecting changes."),
                 );
             }
             ApprovalStatus::Approved => {
@@ -82,7 +82,7 @@ pub(in crate::gui) fn render_mod_tags(
                     "Approved",
                     ui,
                     Some(egui::Color32::LIGHT_BLUE),
-                    Some("Contains gameplay affecting features or changes"),
+                    Some("Contains gameplay-affecting changes."),
                 );
             }
             ApprovalStatus::Sandbox => {
@@ -90,9 +90,7 @@ pub(in crate::gui) fn render_mod_tags(
                     "Sandbox",
                     ui,
                     Some(egui::Color32::LIGHT_YELLOW),
-                    Some(
-                        "Contains significant, possibly progression breaking, changes to gameplay",
-                    ),
+                    Some("Significant gameplay changes; may break progression."),
                 );
             }
         }
@@ -103,7 +101,7 @@ pub(in crate::gui) fn render_mod_tags(
                     "RequiredByAll",
                     ui,
                     Some(egui::Color32::LIGHT_RED),
-                    Some("All lobby members must use this mod for it to work correctly!"),
+                    Some("All lobby members must use this mod for it to work."),
                 );
             }
             RequiredStatus::Optional => {
@@ -111,7 +109,7 @@ pub(in crate::gui) fn render_mod_tags(
                     "Optional",
                     ui,
                     None,
-                    Some("Clients are not required to install this mod to function"),
+                    Some("Clients do not need to install this mod."),
                 );
             }
         }
