@@ -68,7 +68,7 @@ impl AvailableUpdate {
             )
         } else {
             format!(
-                "{} → {}\nOpen Diagnostics",
+                "{} -> {}\nOpen Diagnostics",
                 self.installed_label(),
                 self.latest_label()
             )
@@ -460,6 +460,27 @@ mod tests {
     }
     fn candidates() -> Candidates {
         BTreeMap::from([("example".into(), (1, 10))])
+    }
+
+    #[test]
+    fn update_tooltip_uses_font_safe_version_separator() {
+        let mut update = AvailableUpdate {
+            mod_id: 1,
+            installed_file: 10,
+            installed_version: Some("1.3.0".into()),
+            latest: LatestFile {
+                version: Some("1.4.0".into()),
+                ..file(11)
+            },
+        };
+
+        assert_eq!(update.tooltip(), "1.3.0 -> 1.4.0\nOpen Diagnostics");
+
+        update.installed_version = Some("1.4.0".into());
+        assert_eq!(
+            update.tooltip(),
+            "1.4.0 (new file, same version label)\nOpen Diagnostics"
+        );
     }
 
     #[test]
