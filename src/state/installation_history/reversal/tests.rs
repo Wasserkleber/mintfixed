@@ -225,10 +225,12 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
         affected_keys: Vec::new(),
         group_digest: None,
         cache_guard: None,
+        member_actions: Vec::new(),
     };
     let mut history = History::default();
     for unix_seconds in [10, 20] {
         history.entries.push(Entry {
+            id: 0,
             unix_seconds,
             mintfixed_version: "test".into(),
             changes: vec![Change::Reversible(Box::new(action.clone()))],
@@ -242,9 +244,13 @@ fn reverted_status_round_trips_and_marks_only_the_selected_occurrence() {
     // Old JSON has no status field, and remains readable.
     let old = serde_json::to_string(&history).unwrap();
     assert!(!old.contains("reverted_at"));
-    assert!(mark_reverted(&mut history, (0, 0, 20), &action, 30).is_err());
-    mark_reverted(&mut history, (1, 0, 20), &action, 30).unwrap();
-    assert!(mark_reverted(&mut history, (1, 0, 20), &action, 31).is_err());
+    // Unassigned and unknown IDs never match an entry.
+    assert!(mark_reverted(&mut history, (0, 0, None), &action, 30).is_err());
+    history.assign_ids();
+    let second = history.entries[1].id;
+    assert!(mark_reverted(&mut history, (second + 1, 0, None), &action, 30).is_err());
+    mark_reverted(&mut history, (second, 0, None), &action, 30).unwrap();
+    assert!(mark_reverted(&mut history, (second, 0, None), &action, 31).is_err());
     let dir = tempfile::tempdir().unwrap();
     crate::state::config::write_atomic(&dir.path().join(FILE_NAME), &history).unwrap();
     let entries = load(dir.path()).unwrap();
@@ -434,6 +440,7 @@ fn group_details_exclude_members_that_were_already_disabled() {
     );
     // The recency index still includes the affected mod even though its separate row is gone.
     let recent = recent_from_entries(&[Entry {
+        id: 0,
         unix_seconds: 1,
         mintfixed_version: "test".into(),
         changes,
@@ -731,6 +738,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
     );
     assert_eq!(affected_keys.len(), 2);
     let entry = Entry {
+        id: 0,
         unix_seconds: 1,
         mintfixed_version: "test".into(),
         changes,
@@ -815,6 +823,7 @@ fn group_lifecycle_records_attach_detach_delete_and_membership() {
             Change::Added(name) | Change::Removed(name)
             | Change::AddedToList(name) | Change::RemovedFromList(name) if name == "a.pak")));
         let entry = Entry {
+            id: 0,
             unix_seconds: 1,
             mintfixed_version: "test".into(),
             changes,
@@ -868,6 +877,7 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
     assert_eq!(keys, vec![a.config_key.clone()]);
     let entries = vec![
         Entry {
+            id: 0,
             unix_seconds: 10,
             mintfixed_version: "test".into(),
             changes: vec![],
@@ -878,6 +888,7 @@ fn recent_history_uses_exact_keys_and_stable_ids() {
             changed_keys: keys,
         },
         Entry {
+            id: 0,
             unix_seconds: 10,
             mintfixed_version: "test".into(),
             changes: vec![],

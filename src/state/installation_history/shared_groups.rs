@@ -170,6 +170,7 @@ pub(super) fn record_observed(
         for (profile, change) in differences(previous, &current) {
             if profile != active && live.contains(&profile) {
                 history.entries.push(Entry {
+                    id: 0,
                     unix_seconds: now,
                     mintfixed_version: version.to_owned(),
                     changes: change.changes,

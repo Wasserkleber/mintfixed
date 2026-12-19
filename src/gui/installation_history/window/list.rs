@@ -1,11 +1,83 @@
 use super::*;
 
+/// One visible timeline row, with the text that does not change per frame.
+pub(in crate::gui::installation_history) struct TimelineRow {
+    pub(super) index: usize,
+    title: String,
+    kind: Option<String>,
+    summary: Option<String>,
+}
+
+#[derive(PartialEq)]
+struct TimelineKey {
+    generation: u64,
+    query: String,
+    category: Category,
+    reversible_only: bool,
+    scope: HistoryScope,
+    profile: Option<String>,
+    current: Option<usize>,
+}
+
+/// The filtered timeline. Filtering lower-cases and matches every change of
+/// every point, so it is rebuilt only when its inputs change.
+pub(in crate::gui::installation_history) struct TimelineCache {
+    key: TimelineKey,
+    pub(super) rows: Vec<TimelineRow>,
+}
+
+impl HistoryWindow {
+    pub(super) fn update_timeline(&mut self, query: &str, current_snapshot: Option<usize>) {
+        let key = TimelineKey {
+            generation: self.entries_generation,
+            query: query.to_owned(),
+            category: self.category,
+            reversible_only: self.reversible_only,
+            scope: self.scope,
+            profile: self.active_profile_id.clone(),
+            current: current_snapshot,
+        };
+        if self
+            .timeline
+            .as_ref()
+            .is_some_and(|timeline| timeline.key == key)
+        {
+            return;
+        }
+        let rows = (0..self.entries.len())
+            .rev()
+            .filter(|&index| self.timeline_entry_visible(index, query, current_snapshot))
+            .map(|index| {
+                let entry = &self.entries[index];
+                let (title, kind) = point_title(entry);
+                let summary = if entry.changes.is_empty() {
+                    None
+                } else {
+                    let change_query = snapshot_query(entry, query, false);
+                    let matches = entry
+                        .changes
+                        .iter()
+                        .filter(|change| self.matching(change, change_query))
+                        .count();
+                    snapshot_change_summary(entry.changes.len(), matches, kind)
+                };
+                TimelineRow {
+                    index,
+                    title,
+                    kind: kind.map(str::to_owned),
+                    summary,
+                }
+            })
+            .collect();
+        self.timeline = Some(TimelineCache { key, rows });
+    }
+}
+
 impl HistoryWindow {
     pub(super) fn list_ui(
         &mut self,
         ui: &mut egui::Ui,
         height: f32,
-        query: &str,
         current_snapshot: Option<usize>,
     ) {
         let top = ui.cursor().top();
@@ -44,99 +116,105 @@ impl HistoryWindow {
             .min(ui.available_height())
             .max(0.0);
         let mut selected = None;
-        egui::ScrollArea::vertical()
+        let rows = self
+            .timeline
+            .as_ref()
+            .map(|timeline| timeline.rows.as_slice())
+            .unwrap_or_default();
+        let font_id = egui::TextStyle::Button.resolve(ui.style());
+        // Every row is two text lines, so only the rows on screen are laid out.
+        let row_height = (2.0 * ui.fonts(|fonts| fonts.row_height(&font_id))
+            + 2.0 * ui.spacing().button_padding.y)
+            .max(ui.spacing().interact_size.y);
+        let scroll = egui::ScrollArea::vertical()
             .id_salt("history-installation-list")
             .max_height(remaining)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let mut count = 0;
-                for (index, entry) in self.entries.iter().enumerate().rev() {
-                    // Newest-first: the resulting state sits directly ABOVE its event.
-                    for snapshot in [true, false] {
-                        if !self.timeline_row_visible(index, snapshot, query, current_snapshot) {
-                            continue;
+            .auto_shrink([false, false]);
+        if rows.is_empty() {
+            scroll.show(ui, |ui| {
+                ui.weak(if self.loading.is_some() {
+                    "Loading installation history…"
+                } else if self.entries.is_empty() {
+                    "No recorded installations yet."
+                } else {
+                    "Nothing in the history matches your filters."
+                });
+            });
+        } else {
+            scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+                for position in range {
+                    let row = &rows[position];
+                    let index = row.index;
+                    let Some(entry) = self.entries.get(index) else {
+                        continue;
+                    };
+                    let current = current_snapshot == Some(index);
+                    let active = self.selected == Some(index);
+                    let kind = row.kind.as_deref();
+                    let visuals = ui.visuals();
+                    let title_color = kind.map_or_else(
+                        || crate::gui::widget_style::heading_color(visuals),
+                        |kind| change_color(ui, kind),
+                    );
+                    let secondary = crate::gui::widget_style::secondary_text_color(visuals);
+                    let current_color = change_color(ui, "Current configuration");
+                    let age = age_label(entry.unix_seconds);
+                    let mut label = egui::text::LayoutJob::default();
+                    label.wrap.max_rows = 2;
+                    let title = &row.title;
+                    let visible = fit_snapshot_title(ui, title, &font_id, title_color, 0.0);
+                    let parts = kind.is_none().then(|| summary_parts(title)).flatten();
+                    let format = |color| egui::TextFormat {
+                        font_id: font_id.clone(),
+                        color,
+                        ..Default::default()
+                    };
+                    if let Some(parts) = parts {
+                        // "1 disabled, 1 enabled": each part in its change colour,
+                        // also when the title is cut off with "…".
+                        for (text, part_kind) in visible_parts(&parts, &visible) {
+                            let color = match part_kind {
+                                Some(Some(kind)) => change_color(ui, kind),
+                                Some(None) => title_color,
+                                None => secondary,
+                            };
+                            label.append(&text, 0.0, format(color));
                         }
-                        let current = current_snapshot == Some(index);
-                        let active = self.selected == Some(index)
-                            && self.selected_snapshot == snapshot;
-                        let (title, kind) = if snapshot {
-                            timeline_snapshot_title(entry, current)
-                        } else {
-                            entry_snapshot_title(entry)
-                        };
-                        let visuals = ui.visuals();
-                        let title_color = kind.map_or_else(
-                            || crate::gui::widget_style::heading_color(visuals),
-                            |kind| change_color(ui, kind),
-                        );
-                        let secondary = crate::gui::widget_style::secondary_text_color(visuals);
-                        let font_id = egui::TextStyle::Button.resolve(ui.style());
-                        let age = age_label(entry.unix_seconds);
-                        let subtitle = if snapshot {
-                            format!("{age} · Saved state")
-                        } else {
-                            let change_query = snapshot_query(entry, query, false);
-                            let matches = entry.changes.iter()
-                                .filter(|change| self.matching(change, change_query)).count();
-                            let summary = snapshot_change_summary(entry.changes.len(), matches, kind)
-                                .unwrap_or_default();
-                            format!("{age} · {summary}")
-                        };
-                        let mut label = egui::text::LayoutJob::default();
-                        label.wrap.max_rows = 2;
-                        let visible = fit_snapshot_title(ui, &title, &font_id, title_color, if snapshot { 0.0 } else { 12.0 });
-                        label.append(
-                            &format!("{visible}\n"),
-                            0.0,
-                            egui::TextFormat { font_id: font_id.clone(), color: title_color, ..Default::default() },
-                        );
-                        label.append(
-                            &subtitle,
-                            0.0,
-                            egui::TextFormat { font_id, color: secondary, ..Default::default() },
-                        );
-                        let tooltip = if snapshot {
-                            "Saved configuration after the event. Restore replaces the entire profile."
-                        } else {
-                            "Recorded event. Undo reverses its changes without restoring a snapshot."
-                        };
-                        // Distinct row IDs prevent the event and its state sharing click/hover state.
-                        let response = ui.push_id((index, snapshot), |ui| {
-                            ui.horizontal(|ui| {
-                                if !snapshot {
-                                    ui.add_space(12.0);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::top_down(egui::Align::Min)
-                                        .with_main_justify(false)
-                                        .with_cross_justify(true),
-                                    |ui| crate::gui::widget_style::history_list_row(
-                                        ui, count, active, label,
-                                    ).on_hover_text(format!(
-                                        "{title}\n{}\n{tooltip}",
-                                        snapshot_timestamp(entry.unix_seconds),
-                                    )),
-                                ).inner
-                            }).inner
-                        }).inner;
-                        count += 1;
-                        if response.clicked() {
-                            selected = Some((index, snapshot));
-                        }
+                        label.append("\n", 0.0, format(title_color));
+                    } else {
+                        label.append(&format!("{visible}\n"), 0.0, format(title_color));
+                    }
+                    let subtitle = row
+                        .summary
+                        .as_ref()
+                        .map_or_else(|| age.clone(), |summary| format!("{age} · {summary}"));
+                    label.append(&subtitle, 0.0, format(secondary));
+                    if current {
+                        label.append(" · Current", 0.0, format(current_color));
+                    }
+                    let response = ui
+                        .push_id(index, |ui| {
+                            ui.with_layout(
+                                egui::Layout::top_down(egui::Align::Min)
+                                    .with_main_justify(false)
+                                    .with_cross_justify(true),
+                                |ui| {
+                                    crate::gui::widget_style::history_list_row(
+                                        ui, position, active, label,
+                                    )
+                                },
+                            )
+                            .inner
+                        })
+                        .inner;
+                    if response.clicked() {
+                        selected = Some(index);
                     }
                 }
-                if count == 0 {
-                    ui.weak(if self.loading.is_some() {
-                        "Loading installation history…"
-                    } else if self.entries.is_empty() {
-                        "No recorded installations yet."
-                    } else {
-                        "No events or snapshots match your filters."
-                    });
-                }
             });
-        if let Some((index, snapshot)) = selected {
-            self.click_timeline_row(index, snapshot);
+        }
+        if let Some(index) = selected {
+            self.click_timeline_row(index);
         }
     }
 }
@@ -171,6 +249,7 @@ fn snapshot_category(kind: &str) -> &'static str {
         "Enabled" => "enabled",
         "Disabled" => "disabled",
         "Updated" => "updated",
+        "Edited" => "group edited",
         "Deleted" => "deleted",
         "Reordered" | "Moved" => "reordered",
         "Priority" => "priority changed",
@@ -179,6 +258,81 @@ fn snapshot_category(kind: &str) -> &'static str {
         "Bitfix disabled" => "Bitfix disabled",
         _ => "other",
     }
+}
+
+/// Split the visible (possibly cut-off) title back into its coloured parts.
+/// Separators come back as `None`; a cut-off part keeps its colour and "…".
+fn visible_parts(
+    parts: &[(&str, Option<&'static str>)],
+    visible: &str,
+) -> Vec<(String, Option<Option<&'static str>>)> {
+    let (body, cut) = match visible.strip_suffix('…') {
+        Some(body) => (body, true),
+        None => (visible, false),
+    };
+    let mut remaining = body;
+    let mut out = Vec::new();
+    for (index, (part, kind)) in parts.iter().enumerate() {
+        if index > 0 {
+            let separator = ", ";
+            let taken = separator.len().min(remaining.len());
+            if taken == 0 {
+                break;
+            }
+            out.push((remaining[..taken].to_owned(), None));
+            remaining = &remaining[taken..];
+        }
+        let taken = part.len().min(remaining.len());
+        if taken == 0 {
+            break;
+        }
+        out.push((remaining[..taken].to_owned(), Some(*kind)));
+        remaining = &remaining[taken..];
+    }
+    if cut {
+        let kind = out.last().and_then(|(_, kind)| *kind).unwrap_or(None);
+        out.push(("…".to_owned(), Some(kind)));
+    }
+    out
+}
+
+/// "1 group edited" / "2 groups edited"; other categories read the same either way.
+fn count_label(count: usize, category: &str) -> String {
+    match category {
+        "group edited" if count != 1 => format!("{count} groups edited"),
+        _ => format!("{count} {category}"),
+    }
+}
+
+/// Split a mixed summary title ("2 disabled, 1 enabled, 3 more") into parts
+/// with the change kind that colours each one. `None` if it isn't a summary.
+fn summary_parts(title: &str) -> Option<Vec<(&str, Option<&'static str>)>> {
+    let parts = title
+        .split(", ")
+        .map(|part| {
+            let (count, category) = part.split_once(' ')?;
+            count.parse::<usize>().ok()?;
+            let kind = match category {
+                "added" => Some("Added"),
+                "removed" => Some("Removed"),
+                "selected" => Some("Selected"),
+                "unselected" => Some("Unselected"),
+                "enabled" => Some("Enabled"),
+                "disabled" => Some("Disabled"),
+                "updated" => Some("Updated"),
+                "group edited" | "groups edited" => Some("Edited"),
+                "deleted" => Some("Deleted"),
+                "reordered" => Some("Reordered"),
+                "priority changed" => Some("Priority"),
+                "source/version changed" => Some("Source/version"),
+                "Bitfix enabled" => Some("Bitfix enabled"),
+                "Bitfix disabled" => Some("Bitfix disabled"),
+                _ => None,
+            };
+            Some((part, kind))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (parts.len() > 1).then_some(parts)
 }
 
 fn snapshot_change_summary(total: usize, matches: usize, kind: Option<&str>) -> Option<String> {
@@ -198,6 +352,8 @@ fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
         }
         "Shared groups restored" => (note, Some("Snapshot restored")),
         "Initial configuration" => (note, Some("Initial configuration")),
+        "Cache updated" => (note, Some("Updated")),
+        "Installed cached updates" => (note, Some("Updated")),
         "Backup before restore" => ("Pre-restore snapshot", Some("Pre-restore snapshot")),
         "Backup before restore (completion not recorded)" => (
             "Pre-restore snapshot (incomplete)",
@@ -222,6 +378,15 @@ pub(super) fn snapshot_query<'a>(entry: &Entry, query: &'a str, current: bool) -
     } else {
         query
     }
+}
+
+/// The title of one timeline point: the change that produced it, or for a
+/// point without changes, what kind of saved configuration it is.
+pub(super) fn point_title(entry: &Entry) -> (String, Option<&str>) {
+    if entry.changes.is_empty() && entry.snapshot_note.is_none() && entry.has_snapshot() {
+        return ("Saved configuration".into(), None);
+    }
+    entry_snapshot_title(entry)
 }
 
 fn entry_snapshot_title(entry: &Entry) -> (String, Option<&str>) {
@@ -257,7 +422,7 @@ fn snapshot_title(changes: &[Change]) -> (String, Option<&str>) {
         return if category == "other" {
             ("Multiple configuration changes".into(), None)
         } else {
-            (format!("{count} {category}"), Some(kind))
+            (count_label(count, category), Some(kind))
         };
     }
     let mut categories: Vec<_> = counts.into_iter().collect();
@@ -266,7 +431,7 @@ fn snapshot_title(changes: &[Change]) -> (String, Option<&str>) {
     let mut parts = categories
         .iter()
         .take(3)
-        .map(|(category, count)| format!("{count} {category}"))
+        .map(|(category, count)| count_label(*count, category))
         .collect::<Vec<_>>();
     let rest: usize = categories.iter().skip(3).map(|(_, count)| *count).sum();
     if rest != 0 {
@@ -307,54 +472,6 @@ fn fit_snapshot_title(
     let prefix = ends.partition_point(|&end| fits(&format!("{}…", &title[..end])));
     let end = ends[prefix.saturating_sub(1)];
     format!("{}…", title[..end].trim_end())
-}
-
-// Format the stored Unix timestamp in UTC without adding a date/time dependency.
-fn snapshot_timestamp(unix_seconds: u64) -> String {
-    if unix_seconds > 253_402_300_799 {
-        return format!("Unix timestamp: {unix_seconds} seconds");
-    }
-    let leap = |year: u64| {
-        year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
-    };
-    let mut days = unix_seconds / 86_400;
-    let cycles = days / 146_097;
-    let mut year = 1970 + 400 * cycles;
-    days %= 146_097;
-    loop {
-        let length = if leap(year) { 366 } else { 365 };
-        if days < length {
-            break;
-        }
-        days -= length;
-        year += 1;
-    }
-    let mut month = 1;
-    for length in [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ] {
-        if days < length {
-            break;
-        }
-        days -= length;
-        month += 1;
-    }
-    let day = days + 1;
-    let hour = unix_seconds / 3600 % 24;
-    let minute = unix_seconds / 60 % 60;
-    let second = unix_seconds % 60;
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
 #[cfg(test)]
@@ -421,6 +538,54 @@ mod snapshot_title_tests {
             snapshot_note_title("Initial configuration"),
             ("Initial configuration", Some("Initial configuration"))
         );
+        assert_eq!(
+            snapshot_note_title("Cache updated"),
+            ("Cache updated", Some("Updated"))
+        );
+        assert_eq!(
+            snapshot_note_title("Installed cached updates"),
+            ("Installed cached updates", Some("Updated"))
+        );
+    }
+
+    #[test]
+    fn mixed_summaries_colour_each_part() {
+        assert_eq!(
+            summary_parts("1 disabled, 1 enabled"),
+            Some(vec![
+                ("1 disabled", Some("Disabled")),
+                ("1 enabled", Some("Enabled"))
+            ])
+        );
+        assert_eq!(
+            summary_parts("2 selected, 1 unselected, 4 more"),
+            Some(vec![
+                ("2 selected", Some("Selected")),
+                ("1 unselected", Some("Unselected")),
+                ("4 more", None),
+            ])
+        );
+        assert_eq!(summary_parts("Enabled Veteran Depositor Range"), None);
+        assert_eq!(summary_parts("Initial configuration"), None);
+    }
+
+    #[test]
+    fn cut_off_titles_keep_their_colours() {
+        let parts = summary_parts("1 group edited, 1 removed, 1 reordered").unwrap();
+        let shown = visible_parts(&parts, "1 group edited, 1 removed, 1 reorde…");
+        assert_eq!(
+            shown,
+            [
+                ("1 group edited".to_owned(), Some(Some("Edited"))),
+                (", ".to_owned(), None),
+                ("1 removed".to_owned(), Some(Some("Removed"))),
+                (", ".to_owned(), None),
+                ("1 reorde".to_owned(), Some(Some("Reordered"))),
+                ("…".to_owned(), Some(Some("Reordered"))),
+            ]
+        );
+        let whole = visible_parts(&parts, "1 group edited, 1 removed, 1 reordered");
+        assert_eq!(whole.len(), 5);
     }
 
     #[test]
@@ -441,17 +606,5 @@ mod snapshot_title_tests {
             snapshot_change_summary(2, 1, None),
             Some("1 of 2 changes".into())
         );
-    }
-
-    #[test]
-    fn snapshot_timestamp_preserves_exact_utc_time() {
-        assert_eq!(snapshot_timestamp(0), "1970-01-01 00:00:00 UTC");
-        assert_eq!(snapshot_timestamp(951_782_400), "2000-02-29 00:00:00 UTC");
-        assert_eq!(snapshot_timestamp(1_709_210_096), "2024-02-29 12:34:56 UTC");
-        assert_eq!(
-            snapshot_timestamp(253_402_300_799),
-            "9999-12-31 23:59:59 UTC"
-        );
-        assert!(snapshot_timestamp(u64::MAX).starts_with("Unix timestamp:"));
     }
 }

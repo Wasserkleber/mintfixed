@@ -56,6 +56,24 @@ pub(super) enum Edit {
         before: String,
         after: String,
     },
+    // Put a shared group's member list back as it was before a membership
+    // edit. Applies only while the group is still exactly as it was after
+    // that edit (`after` is its member-list digest); affects every profile
+    // using the group.
+    GroupMembers {
+        group: String,
+        before: Value,
+        after: [u8; 32],
+    },
+    // Undo one member of a shared group edit: take back an added member
+    // (`restore` is None), or put a removed member back with its recorded
+    // settings next to its old neighbours.
+    GroupMember {
+        group: String,
+        member: String,
+        spec_key: String,
+        restore: Option<(Value, Position)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +98,10 @@ pub(crate) struct RevertAction {
     pub(super) group_digest: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cache_guard: Option<CacheGuard>,
+    // For a group edit: one action per entry in `affected_mods`, in the same
+    // order, so each member can be reverted on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) member_actions: Vec<RevertAction>,
     pub(super) edit: Edit,
 }
 
@@ -182,6 +204,73 @@ pub(super) fn set_rows(
 
 pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), String> {
     let target = match edit {
+        Edit::GroupMember {
+            group,
+            member,
+            spec_key,
+            restore,
+        } => {
+            let mut matching = data.groups.values_mut().filter(|g| &g.id == group);
+            let current = matching
+                .next()
+                .ok_or("Original shared group no longer exists")?;
+            if matching.next().is_some() {
+                return Err("Duplicate shared group identity".into());
+            }
+            let Value::Array(mut rows) =
+                serde_json::to_value(&current.mods).map_err(|error| error.to_string())?
+            else {
+                return Err("Invalid group member list".into());
+            };
+            let index = unique_index(&rows, member)?;
+            match restore {
+                None => {
+                    let index = index.ok_or("Group member is no longer in the group")?;
+                    if row_spec(&rows[index]).map(config_key).as_deref() != Some(spec_key.as_str())
+                    {
+                        return Err("Group member changed again".into());
+                    }
+                    rows.remove(index);
+                }
+                Some((value, position)) => {
+                    if index.is_some() {
+                        return Err("Group member is already back in the group".into());
+                    }
+                    if !row_spec(value).is_some_and(safe_spec) {
+                        return Err("Historical group member has an unsafe source".into());
+                    }
+                    // Next to its old neighbours; at the end if both are gone.
+                    let at = insertion_index(&rows, position).unwrap_or(rows.len());
+                    rows.insert(at, value.clone());
+                }
+            }
+            current.mods =
+                serde_json::from_value(Value::Array(rows)).map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        Edit::GroupMembers {
+            group,
+            before,
+            after,
+        } => {
+            let mut matching = data.groups.values_mut().filter(|g| &g.id == group);
+            let current = matching
+                .next()
+                .ok_or("Original shared group no longer exists")?;
+            if matching.next().is_some() {
+                return Err("Duplicate shared group identity".into());
+            }
+            if &group_mods_digest(current)? != after {
+                return Err("Group changed again; select a newer history entry".into());
+            }
+            let mods: Vec<crate::state::ModConfig> =
+                serde_json::from_value(before.clone()).map_err(|error| error.to_string())?;
+            if mods.iter().any(|mc| !safe_spec(&mc.spec.url)) {
+                return Err("Historical group contains an unsafe source".into());
+            }
+            current.mods = mods;
+            return Ok(());
+        }
         Edit::Member {
             profile,
             before,
@@ -431,6 +520,8 @@ impl RevertAction {
             | Edit::Move { target, .. } => Some(&target.id),
             Edit::Member { after, .. } => Some(&after.id),
             Edit::GroupVersion { member, .. } => Some(member),
+            Edit::GroupMembers { group, .. } => Some(group),
+            Edit::GroupMember { member, .. } => Some(member),
         }
     }
 
@@ -540,7 +631,10 @@ impl RevertAction {
     }
 
     pub(crate) fn edits_shared_group(&self) -> bool {
-        matches!(&self.edit, Edit::GroupVersion { .. })
+        matches!(
+            &self.edit,
+            Edit::GroupVersion { .. } | Edit::GroupMembers { .. } | Edit::GroupMember { .. }
+        )
     }
 
     pub(in crate::state::installation_history) fn apply_to(

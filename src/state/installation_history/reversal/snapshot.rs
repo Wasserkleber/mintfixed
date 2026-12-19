@@ -330,16 +330,94 @@ impl Snapshot {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::state::installation_history) fn preview(
         &self,
         data: &ModData_v0_1_0,
+    ) -> Result<super::super::model::RestorePreview, String> {
+        self.preview_with(data, None)
+    }
+
+    /// The preview of going back, including the version locks it would add.
+    pub(in crate::state::installation_history) fn preview_with(
+        &self,
+        data: &ModData_v0_1_0,
+        store: Option<&crate::providers::ModStore>,
     ) -> Result<super::super::model::RestorePreview, String> {
         Self::capture_data(data)
             .and_then(|snapshot| snapshot.complete_configuration_backup())
             .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
         let mut restored = data.clone();
         self.restore_configuration(&mut restored)?;
+        if let Some(store) = store {
+            self.pin_recorded_versions(&mut restored, store);
+        }
         Ok(super::preview::compare(data, &restored))
+    }
+
+    /// Lock mod.io mods that follow "latest" to the exact file installed at
+    /// this point, when they now resolve to a newer (or other) file of the same
+    /// mod. Applies to the active profile's own rows and to members of the
+    /// groups it uses. Mods with no single recorded file, already pinned mods,
+    /// local files and Bitfix scripts are left alone. Returns how many mods
+    /// were locked.
+    pub(in crate::state::installation_history) fn pin_recorded_versions(
+        &self,
+        data: &mut ModData_v0_1_0,
+        store: &crate::providers::ModStore,
+    ) -> usize {
+        use crate::providers::{ModSpecification, modio};
+        let Some(files) = &self.files else {
+            return 0;
+        };
+        let recorded = |spec: &ModSpecification| {
+            if crate::bitfix::is_patch_spec(spec)
+                || !modio::is_valid_modio_url(&spec.url)
+                || modio::pinned_file(&spec.url).is_some()
+            {
+                return None;
+            }
+            let key = config_key(&spec.url);
+            let mut candidates = files.iter().filter(|file| file.config_key == key);
+            let file = candidates.next()?;
+            if candidates.any(|other| other != file) {
+                return None;
+            }
+            let before = modio::pinned_file(&file.label)?;
+            let after = store.cached_modio_file(spec)?;
+            (before != after && before.0 == after.0)
+                .then(|| super::cache_versions::pinned_url(spec, before))
+        };
+        let mut locked = 0;
+        let Some(profile) = data.profiles.get_mut(&data.active_profile) else {
+            return locked;
+        };
+        let mut groups = Vec::new();
+        for row in &mut profile.mods {
+            match row {
+                ModOrGroup::Individual(mc) => {
+                    if let Some(url) = recorded(&mc.spec) {
+                        mc.spec = ModSpecification::new(url);
+                        locked += 1;
+                    }
+                }
+                ModOrGroup::Group { group_name, .. } => groups.push(group_name.clone()),
+            }
+        }
+        // Group definitions are shared; going back already backs up and records
+        // other profiles that use a changed group.
+        for name in groups {
+            let Some(group) = data.groups.get_mut(&name) else {
+                continue;
+            };
+            for mc in &mut group.mods {
+                if let Some(url) = recorded(&mc.spec) {
+                    mc.spec = ModSpecification::new(url);
+                    locked += 1;
+                }
+            }
+        }
+        locked
     }
 
     /// Compare actual profile configurations without claiming any file was installed.

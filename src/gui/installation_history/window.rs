@@ -17,11 +17,10 @@ pub(in crate::gui) struct HistoryWindow {
     refresh_queued: Option<std::path::PathBuf>,
     error: Option<String>,
     feedback: Option<String>,
-    pending: Option<((usize, usize, u64), RevertAction)>,
-    pending_snapshot: Option<(usize, Entry)>,
+    pending: Option<(installation_history::ChangeLocation, RevertAction)>,
+    pending_snapshot: Option<Entry>,
     pending_batch: Option<(usize, Entry)>,
     snapshot_preview: Option<Result<installation_history::RestorePreview, String>>,
-    snapshot_changes_expanded: bool,
     snapshot_versions_expanded: bool,
     snapshot_opened_at: Option<f64>,
     snapshot_version_check: Option<confirmation::SnapshotVersionCheck>,
@@ -39,7 +38,18 @@ pub(in crate::gui) struct HistoryWindow {
     scope: HistoryScope,
     active_profile_id: Option<String>,
     selected: Option<usize>,
-    selected_snapshot: bool,
+    // Restore preview for the selected point: (entry ID, mod data revision,
+    // entries generation).
+    inline_preview: Option<(
+        (u64, u64, u64),
+        Result<installation_history::RestorePreview, String>,
+    )>,
+    // Bumped whenever `entries` is replaced or edited, to invalidate caches.
+    entries_generation: u64,
+    // Which point matches the profile: (revision, generation) -> index.
+    current_cache: Option<((u64, u64), Option<usize>)>,
+    // The filtered timeline, rebuilt only when entries, search or filters change.
+    timeline: Option<list::TimelineCache>,
     selection_cleared_by_user: bool,
     selection_generation: u64,
     refresh_requested: bool,
@@ -92,6 +102,7 @@ impl HistoryWindow {
                     self.selected = preserved;
                 }
                 self.entries = entries;
+                self.entries_changed();
                 self.error = None;
                 self.loading = None;
             }
@@ -264,47 +275,83 @@ impl HistoryWindow {
         }
     }
 
-    fn select_timeline_row(&mut self, index: Option<usize>, snapshot: bool) {
-        if self.selected == index && index.is_some() && self.selected_snapshot != snapshot {
-            self.selection_generation = self.selection_generation.wrapping_add(1);
-        }
-        self.selected_snapshot = index.is_some() && snapshot;
-        self.select(index);
+    /// A timeline point is shown when either its changes or its saved state match.
+    fn timeline_entry_visible(
+        &self,
+        index: usize,
+        query: &str,
+        current_snapshot: Option<usize>,
+    ) -> bool {
+        self.timeline_row_visible(index, false, query, current_snapshot)
+            || self.timeline_row_visible(index, true, query, current_snapshot)
     }
 
-    fn click_timeline_row(&mut self, index: usize, snapshot: bool) {
+    fn click_timeline_row(&mut self, index: usize) {
         self.pending = None;
         self.pending_snapshot = None;
         self.pending_batch = None;
-        let selected = if self.selected_snapshot == snapshot {
-            selection::toggle_selection(self.selected, index)
-        } else {
-            Some(index)
-        };
+        let selected = selection::toggle_selection(self.selected, index);
         self.selection_cleared_by_user = selected.is_none();
-        self.select_timeline_row(selected, snapshot);
+        self.select(selected);
+    }
+
+    /// Call after replacing or editing `entries` so cached views rebuild.
+    pub(super) fn entries_changed(&mut self) {
+        self.entries_generation = self.entries_generation.wrapping_add(1);
+    }
+
+    /// The point the profile currently matches. Capturing the profile hashes
+    /// every group, so this runs once per configuration change, not per frame.
+    fn current_point(&mut self, state: &State) -> Option<usize> {
+        let key = (state.mod_data.revision(), self.entries_generation);
+        if let Some((cached, index)) = self.current_cache
+            && cached == key
+        {
+            return index;
+        }
+        let index = Entry::current_snapshot_index(&self.entries, &state.mod_data);
+        self.current_cache = Some((key, index));
+        index
+    }
+
+    /// Compute the selected point's restore preview once per selection and
+    /// configuration revision, not on every frame.
+    fn update_inline_preview(&mut self, state: &State, current_snapshot: Option<usize>) {
+        let Some(entry) = self.selected.and_then(|index| self.entries.get(index)) else {
+            self.inline_preview = None;
+            return;
+        };
+        if !entry.has_snapshot() || entry.global || current_snapshot == self.selected {
+            self.inline_preview = None;
+            return;
+        }
+        let key = (entry.id, state.mod_data.revision(), self.entries_generation);
+        if self
+            .inline_preview
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != key)
+        {
+            self.inline_preview = Some((key, entry.restore_preview(state)));
+        }
     }
 
     fn synchronize_selection(&mut self, query: &str, current_snapshot: Option<usize>) {
+        // Builds the timeline used here and by the list; cached until its inputs change.
+        self.update_timeline(query, current_snapshot);
         if self.selection_cleared_by_user {
             return;
         }
-        let selected_visible = self.selected.is_some_and(|index| {
-            self.timeline_row_visible(index, self.selected_snapshot, query, current_snapshot)
-        });
+        let selected_visible = self
+            .selected
+            .is_some_and(|index| self.timeline_entry_visible(index, query, current_snapshot));
         if !selected_visible {
-            // Prefer the event by default; a snapshot remains separately selectable.
-            let selected = (0..self.entries.len()).rev().find_map(|index| {
-                [false, true].into_iter().find_map(|snapshot| {
-                    self.timeline_row_visible(index, snapshot, query, current_snapshot)
-                        .then_some((index, snapshot))
-                })
-            });
-            if let Some((index, snapshot)) = selected {
-                self.select_timeline_row(Some(index), snapshot);
-            } else {
-                self.select_timeline_row(None, false);
-            }
+            // The newest visible point, from the cached timeline.
+            let selected = self
+                .timeline
+                .as_ref()
+                .and_then(|timeline| timeline.rows.first())
+                .map(|row| row.index);
+            self.select(selected);
         }
     }
 
@@ -387,11 +434,12 @@ impl HistoryWindow {
         let busy = busy || self.error.is_some();
         let query = self.search.trim().to_lowercase();
         let current_snapshot = if self.scope == HistoryScope::Profile && self.error.is_none() {
-            Entry::current_snapshot_index(&self.entries, &state.mod_data)
+            self.current_point(state)
         } else {
             None
         };
         self.synchronize_selection(&query, current_snapshot);
+        self.update_inline_preview(state, current_snapshot);
         let height = ui.available_height().max(0.0);
         // Match Crash Reporter's wide master/detail layout and narrow stacked fallback.
         if ui.available_width() >= 700.0 {
@@ -405,7 +453,7 @@ impl HistoryWindow {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = original_spacing;
                         ui.set_max_width(width);
-                        self.list_ui(ui, height, &query, current_snapshot);
+                        self.list_ui(ui, height, current_snapshot);
                     },
                 );
                 ui.add(egui::Separator::default().spacing(1.0));
@@ -415,7 +463,7 @@ impl HistoryWindow {
                 });
             });
         } else {
-            self.list_ui(ui, (height * 0.30).max(50.0), &query, current_snapshot);
+            self.list_ui(ui, (height * 0.30).max(50.0), current_snapshot);
             ui.separator();
             self.details_ui(
                 ui,
@@ -467,10 +515,10 @@ mod scope_tests {
         };
         window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(1));
-        window.click_timeline_row(0, false);
+        window.click_timeline_row(0);
         window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(0));
-        window.click_timeline_row(0, false);
+        window.click_timeline_row(0);
         let generation = window.selection_generation;
         for _ in 0..3 {
             window.synchronize_selection("", None);
@@ -483,7 +531,7 @@ mod scope_tests {
         window.synchronize_selection("", None);
         assert_eq!(window.selected, None);
         assert_eq!(window.selection_generation, generation);
-        window.click_timeline_row(1, false);
+        window.click_timeline_row(1);
         window.synchronize_selection("", None);
         assert_eq!(window.selected, Some(1));
     }
@@ -543,32 +591,32 @@ mod scope_tests {
     }
 
     #[test]
-    fn event_and_snapshot_have_distinct_selection_and_filters() {
+    fn event_and_its_saved_state_are_one_timeline_point() {
         let mut window = HistoryWindow {
             active_profile_id: Some("profile".into()),
-            entries: vec![search_entry(
-                None,
-                serde_json::json!([{"AddedToList": "a.pak"}]),
-            )],
+            entries: vec![
+                search_entry(None, serde_json::json!([{"AddedToList": "a.pak"}])),
+                search_entry(Some("Initial configuration"), serde_json::json!([])),
+            ],
             ..Default::default()
         };
-        assert!(window.timeline_row_visible(0, false, "", Some(0)));
-        assert!(window.timeline_row_visible(0, true, "", Some(0)));
+        assert!(window.timeline_entry_visible(0, "", Some(0)));
+        // A point without changes is still shown for its saved state.
+        assert!(window.timeline_entry_visible(1, "", Some(0)));
         window.synchronize_selection("", Some(0));
-        assert!(!window.selected_snapshot);
-        let generation = window.selection_generation;
-        window.click_timeline_row(0, true);
+        assert_eq!(window.selected, Some(1));
+        window.click_timeline_row(0);
         assert_eq!(window.selected, Some(0));
-        assert!(window.selected_snapshot);
-        assert_ne!(window.selection_generation, generation);
-        window.click_timeline_row(0, false);
-        assert!(!window.selected_snapshot);
-        assert_eq!(window.selected, Some(0));
-        window.click_timeline_row(0, false);
+        window.click_timeline_row(0);
         assert!(window.selected.is_none());
+        // Category filters keep a point visible through its matching changes.
         window.category = Category::Membership;
-        assert!(!window.timeline_row_visible(0, true, "", Some(0)));
-        assert!(window.timeline_row_visible(0, false, "", Some(0)));
+        assert!(window.timeline_entry_visible(0, "", Some(0)));
+        assert!(!window.timeline_entry_visible(1, "", Some(0)));
+        // The search matches the badge text of the current point.
+        window.category = Category::All;
+        assert!(window.timeline_entry_visible(0, "current configuration", Some(0)));
+        assert!(!window.timeline_entry_visible(1, "current configuration", Some(0)));
     }
 
     #[test]

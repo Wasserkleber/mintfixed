@@ -16,6 +16,32 @@ fn indexed(mods: &[SelectedMod]) -> Vec<((String, usize), &SelectedMod)> {
 
 // Use the same occurrence pairing and relative ranks as the history diff.
 // A removed or inserted mod must not mark every later row as changed.
+/// Which retained mods moved, given their old ranks in new order. Everything
+/// outside one longest run that kept its relative order counts as moved, so a
+/// single mod jumping far reports one move, not every mod it passed.
+fn moved_flags(old_ranks: &[usize]) -> Vec<bool> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut previous = vec![None; old_ranks.len()];
+    for (index, rank) in old_ranks.iter().enumerate() {
+        let position = tails.partition_point(|&tail| old_ranks[tail] < *rank);
+        if position > 0 {
+            previous[index] = Some(tails[position - 1]);
+        }
+        if position == tails.len() {
+            tails.push(index);
+        } else {
+            tails[position] = index;
+        }
+    }
+    let mut moved = vec![true; old_ranks.len()];
+    let mut current = tails.last().copied();
+    while let Some(index) = current {
+        moved[index] = false;
+        current = previous[index];
+    }
+    moved
+}
+
 #[cfg(test)]
 pub(super) fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMod]) -> Vec<String> {
     let old = indexed(before);
@@ -34,6 +60,11 @@ pub(super) fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMo
             keys.insert(item.config_key.clone());
         }
     }
+    let moved = moved_flags(
+        &new.iter()
+            .filter_map(|(key, _)| old_ranks.get(key).copied())
+            .collect::<Vec<_>>(),
+    );
     let mut rank = 0;
     for (key, item) in &new {
         if let Some(previous) = old_map.get(key) {
@@ -41,7 +72,7 @@ pub(super) fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMo
                 .installed_lua_digest
                 .zip(item.installed_lua_digest)
                 .is_some_and(|(a, b)| a != b);
-            if previous.version != item.version || lua_changed || old_ranks[key] != rank {
+            if previous.version != item.version || lua_changed || moved[rank] {
                 keys.insert(item.config_key.clone());
             }
             rank += 1;
@@ -51,6 +82,30 @@ pub(super) fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMo
     }
     keys.remove("");
     keys.into_iter().collect()
+}
+
+#[cfg(test)]
+mod moved_tests {
+    #[test]
+    fn one_mod_jumping_far_is_one_move() {
+        // Mod at old rank 2 now loads last; everything else kept its order.
+        let moved = super::moved_flags(&[1, 3, 4, 5, 6, 2]);
+        assert_eq!(moved, [false, false, false, false, false, true]);
+    }
+
+    #[test]
+    fn unchanged_order_has_no_moves() {
+        assert!(super::moved_flags(&[1, 2, 3]).iter().all(|moved| !moved));
+        assert!(super::moved_flags(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_swap_is_one_move() {
+        assert_eq!(
+            super::moved_flags(&[2, 1]).iter().filter(|m| **m).count(),
+            1
+        );
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +221,11 @@ pub(super) fn sourced_differences(
             changes.push((change, Some(membership_key)));
         }
     }
+    let moved = moved_flags(
+        &new.iter()
+            .filter_map(|(key, _)| old_ranks.get(key).copied())
+            .collect::<Vec<_>>(),
+    );
     let mut rank = 0;
     for (key, m) in &new {
         if let Some(previous) = old_map.get(key) {
@@ -184,7 +244,7 @@ pub(super) fn sourced_differences(
                 ));
             }
             let from = old_ranks[key];
-            if from != rank {
+            if moved[rank - 1] {
                 changes.push((
                     Change::Reordered {
                         name: m.label.clone(),

@@ -26,6 +26,7 @@ pub(super) fn candidate(kind: Kind, summary: String, edit: Edit) -> Candidate {
             affected_keys: Vec::new(),
             group_digest: None,
             cache_guard: None,
+            member_actions: Vec::new(),
         },
     }
 }
@@ -256,7 +257,9 @@ fn action_source(edit: &Edit, snapshot: &Snapshot) -> Option<(bool, String)> {
             (target, config_key(row_spec(row.value.as_ref()?)?))
         }
         Edit::Member { after, .. } => return Some((false, after.spec_key.clone())),
-        Edit::GroupVersion { .. } => return None,
+        Edit::GroupVersion { .. } | Edit::GroupMembers { .. } | Edit::GroupMember { .. } => {
+            return None;
+        }
     };
     if target.group_id.is_some() {
         return None;

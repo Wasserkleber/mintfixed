@@ -19,11 +19,40 @@ fn apply_snapshot_choice(
     Ok(true)
 }
 
-fn preview_change_row(ui: &mut egui::Ui, kind: &str, detail: &str) {
+/// One change in a confirmation dialog: the kind in its colour, then the mod
+/// name as the History rows show it (versions on hover).
+fn summary_row(ui: &mut egui::Ui, summary: &str) {
+    let (kind, detail) = summary_display(summary);
+    let (shown, versions) = super::details::split_versions(&detail);
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(change_color(ui, kind), format!("{kind}:"));
-        ui.label(compact_history_detail(detail))
-            .on_hover_text(detail);
+        ui.colored_label(change_color(ui, kind), kind);
+        let response = ui.label(compact_history_detail(&shown));
+        if let Some(versions) = versions {
+            super::details::version_tooltip(response, &versions);
+        }
+    });
+}
+
+/// One "View changes" row, worded like the inline preview: an instruction
+/// ("Disable", "Lock") in the change colour, then the mod name, with any
+/// version change in a hover tooltip.
+fn preview_change_row(ui: &mut egui::Ui, kind: &str, detail: &str) {
+    // Rows sit under their group heading, so the group needs no suffix here.
+    let plain = if detail == "Group attachment" {
+        "whole group".to_owned()
+    } else {
+        super::details::preview_detail(detail, None)
+    };
+    let (shown, versions) = super::details::split_versions(&plain);
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(
+            change_color(ui, kind),
+            super::details::preview_label(kind, detail),
+        );
+        let response = ui.label(compact_history_detail(&shown));
+        if let Some(versions) = versions {
+            super::details::version_tooltip(response, &versions);
+        }
     });
 }
 
@@ -56,15 +85,6 @@ fn preview_changes(ui: &mut egui::Ui, preview: &installation_history::RestorePre
             }
         }
     }
-}
-
-fn snapshot_summary_row(ui: &mut egui::Ui, label: &str, value: &str, help: &str) {
-    ui.horizontal(|ui| {
-        ui.weak(label).on_hover_text(help);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(value).on_hover_text(help);
-        });
-    });
 }
 
 impl HistoryWindow {
@@ -117,9 +137,8 @@ impl HistoryWindow {
         state: &mut State,
         busy: bool,
     ) -> bool {
-        let Some((index, entry)) = self.pending_snapshot.clone() else {
+        let Some(entry) = self.pending_snapshot.clone() else {
             self.snapshot_preview = None;
-            self.snapshot_changes_expanded = false;
             self.snapshot_versions_expanded = false;
             self.snapshot_opened_at = None;
             self.snapshot_version_check = None;
@@ -156,74 +175,57 @@ impl HistoryWindow {
                 ui.add_space(4.0);
                 match &preview {
                     Ok(preview) => {
-                        crate::gui::installation_history::page::mini_toolbar(ui).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            snapshot_summary_row(
-                                ui,
-                                "Configuration",
-                                &change_count(preview.changes.len()),
-                                "Shared group changes also apply to other profiles using those groups.",
-                            );
-                            if entry.has_recorded_files() {
-                                match cache {
-                                    Some(Ok(notice)) => {
-                                        if !notice.changed.is_empty() {
-                                            ui.colored_label(
-                                                ui.visuals().warn_fg_color,
-                                                format!("{} mods differ from the snapshot", notice.changed.len()),
-                                            );
-                                            if ui.push_id("snapshot-version-disclosure", |ui| {
-                                                group_disclosure_with_style(
-                                                    ui,
-                                                    "View version changes".into(),
-                                                    self.snapshot_versions_expanded,
-                                                    egui::TextStyle::Body,
-                                                )
-                                            }).inner.clicked() {
-                                                self.snapshot_versions_expanded = !self.snapshot_versions_expanded;
-                                            }
-                                            if self.snapshot_versions_expanded {
-                                                egui::ScrollArea::vertical().id_salt("restore-version-preview").max_height(140.0).show(ui, |ui| {
-                                                    for change in &notice.changed {
-                                                        ui.label(change);
-                                                    }
-                                                });
-                                            }
+                        // The changes are always listed; no summary box or disclosure.
+                        if preview.changes.is_empty() {
+                            ui.weak("No mod changes compared with your current configuration.");
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("restore-config-preview")
+                                .max_height(280.0)
+                                .show(ui, |ui| preview_changes(ui, preview));
+                        }
+                        if entry.has_recorded_files() {
+                            match cache {
+                                Some(Ok(notice)) => {
+                                    if !notice.changed.is_empty() {
+                                        ui.colored_label(
+                                            ui.visuals().warn_fg_color,
+                                            format!("{} mods differ from the snapshot", notice.changed.len()),
+                                        );
+                                        if ui.push_id("snapshot-version-disclosure", |ui| {
+                                            group_disclosure_with_style(
+                                                ui,
+                                                "View version changes".into(),
+                                                self.snapshot_versions_expanded,
+                                                egui::TextStyle::Body,
+                                            )
+                                        }).inner.clicked() {
+                                            self.snapshot_versions_expanded = !self.snapshot_versions_expanded;
                                         }
-                                        if notice.unknown > 0 {
-                                            ui.weak(format!(
-                                                "Could not compare {} mod versions.",
-                                                notice.unknown
-                                            ));
+                                        if self.snapshot_versions_expanded {
+                                            egui::ScrollArea::vertical().id_salt("restore-version-preview").max_height(140.0).show(ui, |ui| {
+                                                for change in &notice.changed {
+                                                    ui.label(change);
+                                                }
+                                            });
                                         }
                                     }
-                                    Some(Err(error)) => {
-                                        ui.colored_label(ui.visuals().warn_fg_color, error);
-                                    }
-                                    None => {
-                                        ui.horizontal(|ui| {
-                                            ui.spinner();
-                                            ui.weak("Checking mod versions…");
-                                        });
+                                    if notice.unknown > 0 {
+                                        ui.weak(format!(
+                                            "Could not compare {} mod versions.",
+                                            notice.unknown
+                                        ));
                                     }
                                 }
-                            }
-                        });
-                        if !preview.changes.is_empty() {
-                            if ui.push_id("snapshot-configuration-disclosure", |ui| {
-                                group_disclosure_with_style(
-                                    ui,
-                                    "View changes".into(),
-                                    self.snapshot_changes_expanded,
-                                    egui::TextStyle::Body,
-                                )
-                            }).inner.clicked() {
-                                self.snapshot_changes_expanded = !self.snapshot_changes_expanded;
-                            }
-                            if self.snapshot_changes_expanded {
-                                egui::ScrollArea::vertical().id_salt("restore-config-preview").max_height(200.0).show(ui, |ui| {
-                                    preview_changes(ui, preview);
-                                });
+                                Some(Err(error)) => {
+                                    ui.colored_label(ui.visuals().warn_fg_color, error);
+                                }
+                                None => {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.weak("Checking mod versions…");
+                                    });
+                                }
                             }
                         }
                     }
@@ -256,7 +258,7 @@ impl HistoryWindow {
             });
         let (cancel, confirm) = modal.inner;
         match apply_snapshot_choice(confirm, || {
-            installation_history::restore_snapshot(state, index, &entry)
+            installation_history::restore_snapshot(state, &entry)
         }) {
             Ok(true) => {
                 self.feedback = None;
@@ -303,30 +305,41 @@ impl HistoryWindow {
             .count();
         let modal = egui::Modal::new(egui::Id::new("history-batch-undo")).show(ctx, |ui| {
             ui.set_max_width(440.0);
-            ui.heading("Undo event changes?");
-            ui.label(format!("Undo {} reversible changes without restoring the entire profile.", actions.len()));
+            ui.heading("Revert these changes?");
             if read_only > 0 {
-                ui.weak(format!("{read_only} read-only changes will not be undone."));
+                ui.weak(format!("{read_only} read-only changes can't be reverted."));
             }
             if actions.iter().any(|action| action.edits_shared_group()) {
-                ui.colored_label(ui.visuals().warn_fg_color, "Shared group changes also affect other profiles.");
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Shared group changes also affect other profiles.",
+                );
             }
-            ui.weak("If any remaining action conflicts or needs a missing file, nothing is changed. Install mods afterwards to apply the result.");
-            egui::ScrollArea::vertical().id_salt("batch-undo-changes").max_height(240.0).show(ui, |ui| {
-                for action in &actions {
-                    ui.label(action.summary.replace(" → ", " to "));
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("batch-undo-changes")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    for action in &actions {
+                        summary_row(ui, &action.summary);
+                    }
+                });
             ui.horizontal(|ui| {
                 let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
-                let confirm = ui.add_enabled(!busy && self.loading.is_none() && !actions.is_empty(), crate::gui::mint_text_button("Undo changes")).clicked();
+                let confirm = ui
+                    .add_enabled(
+                        !busy && self.loading.is_none() && !actions.is_empty(),
+                        crate::gui::mint_text_button("Revert changes"),
+                    )
+                    .clicked();
                 (cancel, confirm)
-            }).inner
+            })
+            .inner
         });
         let (cancel, confirm) = modal.inner;
         if confirm {
-            self.feedback = match installation_history::revert_event(state, index, &entry) {
+            self.feedback = match installation_history::revert_event(state, &entry) {
                 Ok(warning) => {
+                    self.entries_changed();
                     if let Some(current) = self.entries.get_mut(index) {
                         for change in &mut current.changes {
                             if let Change::Reversible(action) = change
@@ -347,7 +360,7 @@ impl HistoryWindow {
                     }
                     warning
                 }
-                Err(error) => Some(format!("Could not undo event: {error}")),
+                Err(error) => Some(format!("Could not revert these changes: {error}")),
             };
             self.pending_batch = None;
         } else if cancel || modal.should_close() {
@@ -357,25 +370,44 @@ impl HistoryWindow {
 
     pub(super) fn confirm_pending(&mut self, ctx: &egui::Context, state: &mut State, busy: bool) {
         if let Some((location, action)) = self.pending.clone() {
-            let modal = egui::Modal::new(egui::Id::new("mintfixed-history-revert-confirm")).show(ctx, |ui| {
-                ui.set_max_width(380.0);
-                ui.heading("Undo this change?");
-                ui.label(action.summary.replace(" → ", " to "));
-                if action.edits_shared_group() {
-                    ui.colored_label(ui.visuals().warn_fg_color, "This also updates other profiles using the shared group.");
-                }
-                ui.label("Only this configuration change will be reversed. Install mods to apply it to DRG. Previous local file contents are not backed up.");
-                let recover = action.recovery_request().is_some() && ui.add_enabled(
-                    !busy && self.loading.is_none(),
-                    crate::gui::mint_text_button("Recover file"),
-                ).on_hover_text("Download and verify the exact historical file if missing.").clicked();
-                let buttons = ui.horizontal(|ui| {
-                    let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
-                    let confirm = ui.add_enabled(!busy && self.loading.is_none(), crate::gui::mint_text_button("Undo change")).clicked();
-                    (cancel, confirm)
-                }).inner;
-                (buttons, recover)
-            });
+            let modal = egui::Modal::new(egui::Id::new("mintfixed-history-revert-confirm")).show(
+                ctx,
+                |ui| {
+                    ui.set_max_width(380.0);
+                    ui.heading("Revert this change?");
+                    summary_row(ui, &action.summary);
+                    if action.edits_shared_group() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "This also updates other profiles using the shared group.",
+                        );
+                    }
+                    // All actions on one line.
+                    let (cancel, confirm, recover) = ui
+                        .horizontal(|ui| {
+                            let cancel = ui.add(crate::gui::mint_text_button("Cancel")).clicked();
+                            let confirm = ui
+                                .add_enabled(
+                                    !busy && self.loading.is_none(),
+                                    crate::gui::mint_text_button("Revert change"),
+                                )
+                                .clicked();
+                            let recover = action.recovery_request().is_some()
+                                && ui
+                                    .add_enabled(
+                                        !busy && self.loading.is_none(),
+                                        crate::gui::mint_text_button("Recover file"),
+                                    )
+                                    .on_hover_text(
+                                        "Download and verify the exact historical file if missing.",
+                                    )
+                                    .clicked();
+                            (cancel, confirm, recover)
+                        })
+                        .inner;
+                    ((cancel, confirm), recover)
+                },
+            );
             let ((cancel, confirm), recover) = modal.inner;
             if recover {
                 if let Some(request) = action.recovery_request() {
@@ -387,21 +419,40 @@ impl HistoryWindow {
                 {
                     Ok(warning) => {
                         // Mark the current row immediately, even when disk persistence fails.
-                        let (entry_index, change_index, unix_seconds) = location;
-                        if let Some(entry) = self
-                            .entries
-                            .get_mut(entry_index)
-                            .filter(|entry| entry.unix_seconds == unix_seconds)
+                        self.entries_changed();
+                        let (entry_id, change_index, member) = location;
+                        let now = SystemTime::now()
+                            .duration_since(SystemTime::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        if let Some(entry) =
+                            self.entries.iter_mut().find(|entry| entry.id == entry_id)
                             && let Some(Change::Reversible(current)) =
                                 entry.changes.get_mut(change_index)
-                            && current.as_ref() == &action
                         {
-                            current.reverted_at = Some(
-                                SystemTime::now()
-                                    .duration_since(SystemTime::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_secs(),
-                            );
+                            match member {
+                                None if current.as_ref() == &action => {
+                                    current.reverted_at = Some(now);
+                                    for member in &mut current.member_actions {
+                                        member.reverted_at = Some(now);
+                                    }
+                                }
+                                Some(member) => {
+                                    if let Some(target) = current.member_actions.get_mut(member)
+                                        && target == &action
+                                    {
+                                        target.reverted_at = Some(now);
+                                    }
+                                    if current
+                                        .member_actions
+                                        .iter()
+                                        .all(|m| m.reverted_at.is_some())
+                                    {
+                                        current.reverted_at = Some(now);
+                                    }
+                                }
+                                None => {}
+                            }
                         }
                         if warning.is_none() {
                             self.refresh(&state.dirs.data_dir);
@@ -439,7 +490,6 @@ mod snapshot_dialog_tests {
     #[test]
     fn snapshot_disclosures_are_closed_by_default() {
         let window = HistoryWindow::default();
-        assert!(!window.snapshot_changes_expanded);
         assert!(!window.snapshot_versions_expanded);
     }
 

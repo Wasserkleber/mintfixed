@@ -20,6 +20,12 @@ pub(super) fn summary_display(summary: &str) -> (&str, String) {
                     | "Deleted"
             ) =>
         {
+            // A group's member list changing is an edit, not a mod update.
+            let kind = if kind == "Updated" && detail.starts_with("Group: ") {
+                "Edited"
+            } else {
+                kind
+            };
             (kind, detail.replace(" → ", " to "))
         }
         _ => ("Configuration change", summary.replace(" → ", " to ")),
@@ -156,7 +162,8 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
         "Removed" | "Deleted" | "Unselected" | "Disabled" | "Bitfix disabled" => {
             ui.visuals().warn_fg_color
         }
-        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Snapshot restored" => {
+        "Updated" | "Source/version" | "Moved" | "Reordered" | "Priority" | "Snapshot restored"
+        | "Edited" => {
             if dark {
                 egui::Color32::from_rgb(130, 178, 232)
             } else {
@@ -165,6 +172,20 @@ pub(super) fn change_color(ui: &egui::Ui, kind: &str) -> egui::Color32 {
         }
         _ => ui.visuals().text_color(),
     }
+}
+
+/// The recorded time in the user's local time zone, e.g. "18 Dec 2026, 21:14".
+pub(super) fn local_time_label(unix_seconds: u64) -> Option<String> {
+    use chrono::TimeZone;
+    let seconds = i64::try_from(unix_seconds).ok()?;
+    let time = chrono::Local.timestamp_opt(seconds, 0).single()?;
+    Some(time.format("%-d %b %Y, %H:%M").to_string())
+}
+
+/// When a point was recorded: local date and time, then the age.
+pub(super) fn when_label(unix_seconds: u64) -> String {
+    let age = age_label(unix_seconds);
+    local_time_label(unix_seconds).map_or_else(|| age.clone(), |time| format!("{time} · {age}"))
 }
 
 pub(super) fn age_label(unix_seconds: u64) -> String {
@@ -183,7 +204,7 @@ pub(super) fn age_label(unix_seconds: u64) -> String {
 
 // Derive a readable label from a stored mod.io slug; never require a network
 // lookup or substitute a guessed current mod name for the historical source.
-fn modio_display_parts(source: &str) -> Option<(String, Option<String>)> {
+pub(super) fn modio_display_parts(source: &str) -> Option<(String, Option<String>)> {
     if !source.starts_with("https://mod.io/")
         && !source.starts_with("https://www.mod.io/")
         && !source.starts_with("http://mod.io/")

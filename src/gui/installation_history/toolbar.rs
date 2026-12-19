@@ -10,38 +10,26 @@ impl App {
                 ui.disable();
             }
             ui.horizontal(|ui| {
-                let path = self.state.dirs.data_dir.join("installation_history.json");
-                if ui.add(mint_text_button("Open history file"))
-                    .on_hover_text("Open the local installation history JSON. It can contain local paths; review before sharing.")
-                    .clicked()
-                {
-                    self.status_state.last_action = Some(match std::fs::metadata(&path) {
-                        Ok(metadata) if metadata.is_file() => match opener::open(&path) {
-                            Ok(()) => LastAction::info("Opened installation history".into()),
-                            Err(error) => LastAction::failure(format!("Could not open history: {error}")),
-                        },
-                        Ok(_) => LastAction::failure("History path is not a file".into()),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            LastAction::info("No installation history file yet".into())
-                        }
-                        Err(error) => LastAction::failure(format!("Could not inspect history: {error}")),
-                    });
-                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let install_label = self.install_toolbar_label(pending, "Install mods");
                     let button = if pending {
-                        mint_text_button(RichText::new(install_label).color(ui.visuals().warn_fg_color))
-                            .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                        mint_text_button(
+                            RichText::new(install_label).color(ui.visuals().warn_fg_color),
+                        )
+                        .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
                     } else {
                         mint_text_button(install_label)
                     };
                     let tooltip = if pending {
                         self.install_state.installation_tracker.tooltip()
                     } else {
-                        "Install the active profile and apply any reverted configuration changes.".to_owned()
+                        "Install the active profile and apply any reverted configuration changes."
+                            .to_owned()
                     };
-                    install = ui.add_enabled(!busy && self.state.config.drg_pak_path.is_some(), button)
-                        .on_hover_text(tooltip).clicked();
+                    install = ui
+                        .add_enabled(!busy && self.state.config.drg_pak_path.is_some(), button)
+                        .on_hover_text(tooltip)
+                        .clicked();
                     self.show_pak_fix_download_progress(ui);
                     self.frame_install_cancel_controls(ui);
                     self.page_settings_button(ui);

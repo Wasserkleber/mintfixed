@@ -138,12 +138,35 @@ fn changes_to_versions_local_contents_and_order_are_detected() {
             .count(),
         2
     );
+    // Swapping two mods is one move, not two.
     assert_eq!(
         changes
             .iter()
             .filter(|c| matches!(c, Change::Reordered { .. }))
             .count(),
-        2
+        1
+    );
+}
+
+#[test]
+fn one_mod_moving_to_the_end_is_one_reorder() {
+    let mods: Vec<_> = (0..80)
+        .map(|i| SelectedMod::new(&format!("mod{i}.pak"), None, Some([i as u8; 32])))
+        .collect();
+    let mut after = mods.clone();
+    let moved = after.remove(14);
+    after.push(moved);
+    let reorders: Vec<_> = differences(&mods, &after)
+        .into_iter()
+        .filter(|c| matches!(c, Change::Reordered { .. }))
+        .collect();
+    assert_eq!(
+        reorders,
+        [Change::Reordered {
+            name: "mod14.pak".into(),
+            from: 15,
+            to: 80
+        }]
     );
 }
 
@@ -217,18 +240,32 @@ fn history_entry_without_profile_is_rejected() {
     history.entries[0].profile_id = None;
     let bytes = serde_json::to_vec(&history).unwrap();
     fs::write(&path, &bytes).unwrap();
-    assert!(load(dir.path()).is_err());
-    assert!(record(dir.path(), Some(("test", vec![]))).is_err());
-    assert_eq!(fs::read(path).unwrap(), bytes);
+    // The invalid file is kept aside, and recording works again.
+    record(dir.path(), Some(("test", vec![]))).unwrap();
+    assert_eq!(moved_aside(dir.path()), [bytes]);
+    assert!(load(dir.path()).is_ok());
+}
+
+fn moved_aside(dir: &Path) -> Vec<Vec<u8>> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("installation_history.corrupt-"))
+        })
+        .map(|path| fs::read(path).unwrap())
+        .collect()
 }
 
 #[test]
-fn corruption_is_not_silently_overwritten() {
+fn corruption_is_never_silently_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE_NAME);
     fs::write(&path, b"invalid json").unwrap();
-    assert!(record(dir.path(), Some(("test", vec![]))).is_err());
-    assert_eq!(fs::read(path).unwrap(), b"invalid json");
+    record(dir.path(), Some(("test", vec![]))).unwrap();
+    assert_eq!(moved_aside(dir.path()), [b"invalid json".to_vec()]);
 }
 
 #[test]

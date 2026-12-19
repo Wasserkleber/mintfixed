@@ -32,6 +32,13 @@ pub(super) fn group_structure_changes(
             }
             let mut details = Vec::new();
             let mut keys = BTreeSet::new();
+            // The earlier member list, when recorded, lets each member be
+            // reverted on its own (`None` disables per-member reverts).
+            let previous_mods: Option<Vec<Value>> = previous
+                .definition
+                .as_ref()
+                .and_then(|definition| definition.get("mods")?.as_array().cloned());
+            let mut member_actions = Some(Vec::new());
             let summary = if let Some(current) = current {
                 // A change of source under the same ID counts as removing the old
                 // source and adding the new source. Reordering alone is not membership.
@@ -47,6 +54,41 @@ pub(super) fn group_structure_changes(
                                 .any(|m| m.id == member.id && m.key == member.key)
                         {
                             continue;
+                        }
+                        let restore = if added {
+                            Some(None)
+                        } else {
+                            previous_mods.as_ref().and_then(|mods| {
+                                let ids: Vec<String> = mods
+                                    .iter()
+                                    .filter_map(|mc| row_id(mc).map(str::to_owned))
+                                    .collect();
+                                let index = ids.iter().position(|id| id == &member.id)?;
+                                let value = mods[index].clone();
+                                safe_spec(row_spec(&value)?)
+                                    .then(|| Some((value, position(&ids, index))))
+                            })
+                        };
+                        match (restore, member_actions.as_mut()) {
+                            (Some(restore), Some(actions)) => actions.push(
+                                candidate(
+                                    if added { Kind::Added } else { Kind::Removed },
+                                    format!(
+                                        "{}: {} (group {})",
+                                        if added { "Added" } else { "Removed" },
+                                        member.label,
+                                        current.name
+                                    ),
+                                    Edit::GroupMember {
+                                        group: previous.id.clone(),
+                                        member: member.id.clone(),
+                                        spec_key: member.key.clone(),
+                                        restore,
+                                    },
+                                )
+                                .action,
+                            ),
+                            _ => member_actions = None,
                         }
                         details.push(format!(
                             "{}: {}",
@@ -73,11 +115,45 @@ pub(super) fn group_structure_changes(
             };
             if current.is_none() || !details.is_empty() {
                 shared_events.insert(previous.id.clone(), events.len());
-                events.push(Change::GroupReport {
-                    summary,
-                    affected_mods: details,
-                    affected_keys: keys.into_iter().collect(),
-                });
+                // A membership edit can be reverted when the earlier member
+                // list was recorded and still matches its fingerprint.
+                let before_mods = previous
+                    .definition
+                    .as_ref()
+                    .and_then(|definition| {
+                        serde_json::from_value::<crate::state::ModGroup>(definition.clone()).ok()
+                    })
+                    .filter(|group| {
+                        group.id == previous.id
+                            && group_mods_digest(group).ok() == Some(previous.mods_digest)
+                            && group.mods.iter().all(|mc| safe_spec(&mc.spec.url))
+                    })
+                    .and_then(|group| serde_json::to_value(&group.mods).ok());
+                let keys: Vec<String> = keys.into_iter().collect();
+                let change = match (current, before_mods) {
+                    (Some(current), Some(before)) => {
+                        let mut action = candidate(
+                            Kind::Updated,
+                            summary,
+                            Edit::GroupMembers {
+                                group: previous.id.clone(),
+                                before,
+                                after: current.mods_digest,
+                            },
+                        )
+                        .action;
+                        action.affected_mods = Some(details);
+                        action.affected_keys = keys;
+                        action.member_actions = member_actions.unwrap_or_default();
+                        Change::Reversible(Box::new(action))
+                    }
+                    _ => Change::GroupReport {
+                        summary,
+                        affected_mods: details,
+                        affected_keys: keys,
+                    },
+                };
+                events.push(change);
             }
         }
     }

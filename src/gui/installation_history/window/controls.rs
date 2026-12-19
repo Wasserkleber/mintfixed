@@ -37,7 +37,9 @@ impl Category {
         self == Self::All
             || self
                 == match kind {
-                    "Added" | "Removed" | "Selected" | "Unselected" | "Deleted" => Self::Membership,
+                    "Added" | "Removed" | "Selected" | "Unselected" | "Deleted" | "Edited" => {
+                        Self::Membership
+                    }
                     "Enabled" | "Disabled" | "Bitfix enabled" | "Bitfix disabled" => Self::Enabled,
                     "Updated" | "Source/version" => Self::Updated,
                     "Moved" | "Reordered" | "Priority" => Self::Order,

@@ -191,6 +191,12 @@ pub(crate) enum Change {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Entry {
+    /// Stable identity within one history file. Position and timestamp are not
+    /// unique: pruning shifts positions and one transaction shares a second.
+    /// 0 means "not assigned yet"; `History::assign_ids` runs on every read and
+    /// before every write, so loaded entries always carry a non-zero ID.
+    #[serde(default)]
+    pub(crate) id: u64,
     pub(crate) unix_seconds: u64,
     pub(crate) mintfixed_version: String,
     pub(crate) changes: Vec<Change>,
@@ -241,7 +247,7 @@ impl Entry {
         self.snapshot
             .as_ref()
             .ok_or("No restorable snapshot")?
-            .preview(&state.mod_data)
+            .preview_with(&state.mod_data, Some(&state.store))
     }
 
     /// Mark at most one snapshot: the newest one matching the active profile.
@@ -276,6 +282,9 @@ impl Entry {
     ) -> Result<SnapshotVersionNotice, String> {
         let snapshot = self.snapshot.as_ref().ok_or("No restorable snapshot")?;
         snapshot.restore_configuration(data)?;
+        // Going back locks updated mods to their recorded file (the preview
+        // lists them), so they no longer differ from the snapshot.
+        snapshot.pin_recorded_versions(data, store);
         Ok(snapshot.version_notice(data, store))
     }
 
@@ -309,6 +318,30 @@ pub(super) struct History {
     pub(super) dll_baselines: std::collections::BTreeMap<String, DllBaseline>,
     #[serde(default)]
     pub(super) shared_groups: Option<super::shared_groups::Observations>,
+    // Never reused, even after the entry that held an ID is pruned.
+    #[serde(default)]
+    pub(super) next_id: u64,
+}
+
+impl History {
+    /// Give every unassigned entry the next free ID, in file order. Assignment
+    /// is deterministic, so reading an unchanged file twice yields the same IDs
+    /// and files written by older versions (no IDs) upgrade without a schema bump.
+    pub(super) fn assign_ids(&mut self) {
+        let highest = self.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
+        let mut next = self.next_id.max(highest.saturating_add(1)).max(1);
+        for entry in self.entries.iter_mut().filter(|entry| entry.id == 0) {
+            entry.id = next;
+            next = next.saturating_add(1);
+        }
+        self.next_id = next;
+    }
+
+    pub(super) fn position(&self, id: u64) -> Option<usize> {
+        (id != 0)
+            .then(|| self.entries.iter().position(|entry| entry.id == id))
+            .flatten()
+    }
 }
 
 impl Default for History {
@@ -320,6 +353,7 @@ impl Default for History {
             global_baseline: None,
             dll_baselines: Default::default(),
             shared_groups: None,
+            next_id: 1,
         }
     }
 }

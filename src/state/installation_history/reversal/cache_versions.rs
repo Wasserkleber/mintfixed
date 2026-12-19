@@ -14,7 +14,7 @@ pub(crate) struct CacheVersionCapture {
     old_hash: Option<String>,
 }
 
-fn pinned_url(spec: &ModSpecification, pair: (u32, u32)) -> String {
+pub(super) fn pinned_url(spec: &ModSpecification, pair: (u32, u32)) -> String {
     let slug = spec
         .url
         .split('#')

@@ -17,31 +17,114 @@ fn history_now() -> u64 {
         .as_secs()
 }
 
-pub(super) fn read_history(dir: &Path) -> Result<History, String> {
-    let file = match File::open(dir.join(FILE_NAME)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(History::default()),
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+#[derive(Debug)]
+enum ReadError {
+    /// The file could not be read at all; leave it alone and retry later.
+    Io(String),
+    /// Written by a newer Mintfixed. Keep it untouched for that version.
+    Newer(u32),
+    /// Readable bytes that this version can't use: corrupt JSON, an
+    /// oversized file, invalid entries or an older schema.
+    Unusable(String),
+}
+
+impl ReadError {
+    fn message(&self) -> String {
+        match self {
+            Self::Io(error) => error.clone(),
+            Self::Newer(schema) => format!(
+                "Installation history was written by a newer Mintfixed (schema {schema}); \
+                 update Mintfixed to use it"
+            ),
+            Self::Unusable(reason) => reason.clone(),
+        }
+    }
+}
+
+fn parse_history(bytes: &[u8]) -> Result<History, ReadError> {
+    let unusable = ReadError::Unusable;
     if bytes.len() > MAX_BYTES {
-        return Err("Installation history exceeds its storage limit".into());
+        return Err(unusable(
+            "Installation history exceeds its storage limit".into(),
+        ));
     }
-    let history: History = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    if history.schema != SCHEMA {
-        return Err("Unsupported installation history schema".into());
-    }
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|error| unusable(format!("Installation history is corrupt: {error}")))?;
+    let schema = value
+        .get("schema")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|schema| u32::try_from(schema).ok())
+        .ok_or_else(|| unusable("Installation history has no schema".into()))?;
+    let mut history: History = match schema {
+        SCHEMA => serde_json::from_value(value)
+            .map_err(|error| unusable(format!("Installation history is corrupt: {error}")))?,
+        newer if newer > SCHEMA => return Err(ReadError::Newer(newer)),
+        older => {
+            return Err(unusable(format!(
+                "Installation history schema {older} is no longer supported"
+            )));
+        }
+    };
     if history
         .entries
         .iter()
         .any(|entry| !entry.global && entry.profile_id.is_none())
     {
-        return Err("Installation history contains an entry without a profile".into());
+        return Err(unusable(
+            "Installation history contains an entry without a profile".into(),
+        ));
     }
+    history.assign_ids();
     Ok(history)
+}
+
+fn read_history_inner(dir: &Path) -> Result<History, ReadError> {
+    let file = match File::open(dir.join(FILE_NAME)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(History::default()),
+        Err(error) => return Err(ReadError::Io(error.to_string())),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ReadError::Io(error.to_string()))?;
+    parse_history(&bytes)
+}
+
+/// Read without side effects. Callers that write must use `read_history_for_write`.
+pub(super) fn read_history(dir: &Path) -> Result<History, String> {
+    read_history_inner(dir).map_err(|error| error.message())
+}
+
+/// Read under the writer lock. An unusable file is moved aside (never deleted)
+/// and history starts again, instead of failing every later record forever.
+fn read_history_for_write(
+    dir: &Path,
+    _writer: &std::sync::MutexGuard<'static, ()>,
+) -> Result<History, String> {
+    match read_history_inner(dir) {
+        Ok(history) => Ok(history),
+        Err(ReadError::Unusable(reason)) => {
+            let moved = quarantine(dir)
+                .map_err(|error| format!("{reason}; could not move the file aside: {error}"))?;
+            tracing::warn!(%reason, moved = %moved.display(), "Started a new installation history");
+            Ok(History::default())
+        }
+        Err(error) => Err(error.message()),
+    }
+}
+
+fn quarantine(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    let stem = FILE_NAME.trim_end_matches(".json");
+    let tag = format!("corrupt-{}", history_now());
+    let mut target = dir.join(format!("{stem}.{tag}.json"));
+    let mut attempt = 1;
+    while target.exists() {
+        attempt += 1;
+        target = dir.join(format!("{stem}.{tag}-{attempt}.json"));
+    }
+    fs::rename(dir.join(FILE_NAME), &target)?;
+    Ok(target)
 }
 
 fn scoped_baseline(mods: &[SelectedMod], context: &Context, global: bool) -> ProfileBaseline {
@@ -107,6 +190,7 @@ fn scoped_entry(
         .is_none()
         .then(|| "Initial configuration".to_owned());
     Some(Entry {
+        id: 0,
         unix_seconds: SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -178,8 +262,13 @@ fn remove_duplicate_cache_updates(entry: &mut Entry, history: &[Entry], installe
     }
 }
 
+/// Loading may move an unusable file aside, so it shares the writer lock.
 pub(crate) fn load(dir: &Path) -> Result<Vec<Entry>, String> {
-    Ok(read_history(dir)?.entries)
+    let writer = lock_history_writer()?;
+    if !dir.join(FILE_NAME).exists() {
+        return Ok(Vec::new());
+    }
+    Ok(read_history_for_write(dir, &writer)?.entries)
 }
 
 // Pass None for a verified installation while recording is disabled. Break the
@@ -217,7 +306,7 @@ pub(in crate::state) fn record_with_context_policy(
         return Ok(());
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let mut history = read_history(dir)?;
+    let mut history = read_history_for_write(dir, &_writer)?;
     let pruned = data.is_some_and(|data| prune_deleted_profiles(&mut history, data));
     match selection {
         Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
@@ -287,7 +376,7 @@ fn record_dll_history_inner(
         return Ok(());
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let mut history = read_history(dir)?;
+    let mut history = read_history_for_write(dir, &_writer)?;
     let policy = state.config.installation_history_retention;
     let pruned = prune_deleted_profiles(&mut history, &state.mod_data);
     if !state.config.installation_history_enabled {
@@ -352,6 +441,7 @@ fn append_dll_history(history: &mut History, id: String, next: super::model::Dll
     }
     if !changes.is_empty() {
         history.entries.push(Entry {
+            id: 0,
             unix_seconds: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -378,6 +468,7 @@ fn bounded_bytes(
     policy: HistoryRetention,
     keep_tail: usize,
 ) -> Result<Vec<u8>, String> {
+    history.assign_ids();
     let policy = policy.normalized();
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -481,7 +572,7 @@ pub(crate) fn record_cache_update(
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let _writer = lock_history_writer()?;
-    let mut history = read_history(dir)?;
+    let mut history = read_history_for_write(dir, &_writer)?;
     prune_deleted_profiles(&mut history, data);
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -492,6 +583,7 @@ pub(crate) fn record_cache_update(
         changed_keys.sort();
         changed_keys.dedup();
         history.entries.push(Entry {
+            id: 0,
             unix_seconds: now,
             mintfixed_version: mint_lib::built_info::version().to_owned(),
             changes,
@@ -506,22 +598,21 @@ pub(crate) fn record_cache_update(
     Ok(true)
 }
 
-/// Restore a profile configuration without changing its saved version preferences.
+/// Restore a profile configuration. Mods that follow "latest" and were updated
+/// since are pinned to the exact file installed at that point.
 /// Shared group changes also apply to other profiles using those definitions.
 pub(crate) fn restore_snapshot(
     state: &mut crate::state::State,
-    index: usize,
     expected: &Entry,
 ) -> Result<(), String> {
     let dir = state.dirs.data_dir.clone();
     let _writer = lock_history_writer()?;
     let mut history = read_history(&dir)?;
     let entry = history
-        .entries
-        .get(index)
+        .position(expected.id)
+        .map(|index| &history.entries[index])
         .filter(|entry| {
-            entry.unix_seconds == expected.unix_seconds
-                && entry.profile_id == expected.profile_id
+            entry.profile_id == expected.profile_id
                 && entry.same_snapshot(expected)
                 && !entry.global
         })
@@ -536,6 +627,8 @@ pub(crate) fn restore_snapshot(
         .ok_or("Current profile cannot be completely backed up; restore cancelled")?;
     let mut restored = (**state.mod_data).clone();
     snapshot.restore_configuration(&mut restored)?;
+    // Updated mods go back to the exact file installed at that point.
+    let locked = snapshot.pin_recorded_versions(&mut restored, &state.store);
     let after = reversal::Snapshot::capture_data(&restored)
         .ok_or("Restored profile could not be captured")?;
     // Compare the simulated result, not historical file selections. A no-op
@@ -564,6 +657,7 @@ pub(crate) fn restore_snapshot(
     let after_groups = shared_groups::observe(&restored);
     let mut shared_changes = shared_groups::differences(&before_groups, &after_groups);
     let make_entry = |snapshot, note: &str, profile_id: Option<String>| Entry {
+        id: 0,
         unix_seconds: now,
         mintfixed_version: version.clone(),
         changes: Vec::new(),
@@ -611,7 +705,11 @@ pub(crate) fn restore_snapshot(
     ));
     let mut restored_entry = make_entry(
         restored_snapshot,
-        "Restored configuration",
+        if locked == 0 {
+            "Restored configuration"
+        } else {
+            "Restored configuration (recorded versions)"
+        },
         profile_id.clone(),
     );
     changed_keys.extend(row_markers);
@@ -708,19 +806,23 @@ fn write_history_bytes(dir: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-// A history row is identified by its recorded position, timestamp and exact
-// action. Reject stale UI selections instead of marking a different occurrence.
+/// Where a reversible change lives: the stable entry ID, the change's index
+/// within that entry, and for one member of a group edit, its index.
+/// Pruning older entries does not invalidate it.
+pub(crate) type ChangeLocation = (u64, usize, Option<usize>);
+
+// A history row is identified by its entry ID and exact action. Reject stale
+// UI selections instead of marking a different occurrence.
 pub(super) fn mark_reverted(
     history: &mut History,
-    location: (usize, usize, u64),
+    location: ChangeLocation,
     expected: &RevertAction,
     timestamp: u64,
 ) -> Result<(), String> {
-    let (entry_index, change_index, unix_seconds) = location;
+    let (entry_id, change_index, member) = location;
     let entry = history
-        .entries
-        .get_mut(entry_index)
-        .filter(|entry| entry.unix_seconds == unix_seconds)
+        .position(entry_id)
+        .map(|index| &mut history.entries[index])
         .ok_or("History changed; refresh and select the change again")?;
     let Some(Change::Reversible(action)) = entry.changes.get_mut(change_index) else {
         return Err("History changed; refresh and select the change again".into());
@@ -728,10 +830,42 @@ pub(super) fn mark_reverted(
     if action.reverted_at.is_some() {
         return Err("This change has already been reverted".into());
     }
-    if action.as_ref() != expected {
+    let Some(member) = member else {
+        if action.as_ref() != expected {
+            return Err("History changed; refresh and select the change again".into());
+        }
+        if action
+            .member_actions
+            .iter()
+            .any(|m| m.reverted_at.is_some())
+        {
+            return Err("Some members were already reverted; revert the rest one by one".into());
+        }
+        action.reverted_at = Some(timestamp);
+        for member in &mut action.member_actions {
+            member.reverted_at = Some(timestamp);
+        }
+        return Ok(());
+    };
+    let target = action
+        .member_actions
+        .get_mut(member)
+        .ok_or("History changed; refresh and select the change again")?;
+    if target.reverted_at.is_some() {
+        return Err("This change has already been reverted".into());
+    }
+    if target != expected {
         return Err("History changed; refresh and select the change again".into());
     }
-    action.reverted_at = Some(timestamp);
+    target.reverted_at = Some(timestamp);
+    // Reverting every member reverts the whole edit.
+    if action
+        .member_actions
+        .iter()
+        .all(|m| m.reverted_at.is_some())
+    {
+        action.reverted_at = Some(timestamp);
+    }
     Ok(())
 }
 
@@ -739,7 +873,7 @@ pub(super) fn mark_reverted(
 /// after that edit is a partial success: do not claim the edit itself failed.
 pub(crate) fn revert_change(
     state: &mut crate::state::State,
-    location: (usize, usize, u64),
+    location: ChangeLocation,
     action: &RevertAction,
 ) -> Result<Option<String>, String> {
     revert_actions(state, &[(location, action)], None)
@@ -749,7 +883,6 @@ pub(crate) fn revert_change(
 /// intentionally excluded; a conflict in any remaining action aborts the batch.
 pub(crate) fn revert_event(
     state: &mut crate::state::State,
-    index: usize,
     expected: &Entry,
 ) -> Result<Option<String>, String> {
     let actions: Vec<_> = expected
@@ -757,34 +890,49 @@ pub(crate) fn revert_event(
         .iter()
         .enumerate()
         .rev()
-        .filter_map(|(i, change)| match change {
-            Change::Reversible(action) if action.reverted_at.is_none() => {
-                Some(((index, i, expected.unix_seconds), action.as_ref()))
+        .flat_map(|(i, change)| match change {
+            // A partly reverted group edit reverts its remaining members.
+            Change::Reversible(action)
+                if action.reverted_at.is_none()
+                    && action
+                        .member_actions
+                        .iter()
+                        .any(|m| m.reverted_at.is_some()) =>
+            {
+                action
+                    .member_actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, member)| member.reverted_at.is_none())
+                    .map(|(m, member)| ((expected.id, i, Some(m)), member))
+                    .collect::<Vec<_>>()
             }
-            _ => None,
+            Change::Reversible(action) if action.reverted_at.is_none() => {
+                vec![((expected.id, i, None), action.as_ref())]
+            }
+            _ => Vec::new(),
         })
         .collect();
     if actions.is_empty() {
         return Err("No reversible changes remain".into());
     }
-    revert_actions(state, &actions, Some((index, expected)))
+    revert_actions(state, &actions, Some(expected))
 }
 
 fn revert_actions(
     state: &mut crate::state::State,
-    actions: &[((usize, usize, u64), &RevertAction)],
-    expected_event: Option<(usize, &Entry)>,
+    actions: &[(ChangeLocation, &RevertAction)],
+    expected_event: Option<&Entry>,
 ) -> Result<Option<String>, String> {
     let dir = state.dirs.data_dir.clone();
     let _writer = lock_history_writer()?;
     let mut history = read_history(&dir)?;
-    if let Some((index, expected)) = expected_event {
+    if let Some(expected) = expected_event {
         history
-            .entries
-            .get(index)
+            .position(expected.id)
+            .map(|index| &history.entries[index])
             .filter(|entry| {
-                entry.unix_seconds == expected.unix_seconds
-                    && entry.profile_id == expected.profile_id
+                entry.profile_id == expected.profile_id
                     && entry.global == expected.global
                     && entry.same_snapshot(expected)
                     && entry.changes == expected.changes
@@ -824,6 +972,7 @@ fn revert_actions(
     shared_changes.remove(&active);
     for (profile, change) in shared_changes {
         history.entries.push(Entry {
+            id: 0,
             unix_seconds: now,
             mintfixed_version: version.clone(),
             changes: change.changes,
@@ -850,6 +999,7 @@ fn revert_actions(
         );
         changed_keys.extend(row_markers);
         history.entries.push(Entry {
+            id: 0,
             unix_seconds: now,
             mintfixed_version: mint_lib::built_info::version().to_owned(),
             changes: vec![report],
@@ -886,6 +1036,7 @@ mod retention_tests {
 
     fn entry(timestamp: u64, profile: &str) -> Entry {
         Entry {
+            id: 0,
             unix_seconds: timestamp,
             mintfixed_version: "test".into(),
             changes: Vec::new(),
@@ -998,6 +1149,7 @@ mod restore_transaction_tests {
 
     fn entry(note: Option<&str>, changes: Vec<Change>) -> Entry {
         Entry {
+            id: 0,
             unix_seconds: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
@@ -1141,5 +1293,151 @@ mod dll_history_tests {
         );
         assert!(reopened.profiles.is_empty());
         assert!(reopened.global_baseline.is_none());
+    }
+}
+
+#[cfg(test)]
+mod identity_and_recovery_tests {
+    use super::*;
+
+    fn entry(timestamp: u64, profile: &str) -> Entry {
+        Entry {
+            id: 0,
+            unix_seconds: timestamp,
+            mintfixed_version: "test".into(),
+            changes: Vec::new(),
+            profile_id: Some(profile.into()),
+            global: false,
+            snapshot: None,
+            snapshot_note: None,
+            changed_keys: Vec::new(),
+        }
+    }
+
+    fn ids(history: &History) -> Vec<u64> {
+        history.entries.iter().map(|entry| entry.id).collect()
+    }
+
+    #[test]
+    fn ids_are_unique_within_one_second_and_survive_pruning() {
+        let mut history = History {
+            entries: vec![entry(5, "one"), entry(5, "one"), entry(5, "two")],
+            ..Default::default()
+        };
+        let policy = HistoryRetention {
+            records_per_scope: 1,
+            ..Default::default()
+        };
+        bounded_bytes(&mut history, policy, 1).unwrap();
+        // Positions shifted, IDs did not.
+        assert_eq!(ids(&history), [2, 3]);
+        history.entries.push(entry(6, "one"));
+        bounded_bytes(&mut history, policy, 1).unwrap();
+        assert_eq!(ids(&history), [3, 4]);
+        assert_eq!(history.position(4), Some(1));
+        assert_eq!(history.position(1), None);
+        assert_eq!(history.position(0), None);
+    }
+
+    #[test]
+    fn pruned_ids_are_never_reused() {
+        let mut history = History {
+            entries: vec![entry(1, "one"), entry(2, "one")],
+            ..Default::default()
+        };
+        history.assign_ids();
+        history.entries.clear();
+        history.entries.push(entry(3, "one"));
+        history.assign_ids();
+        assert_eq!(ids(&history), [3]);
+    }
+
+    fn quarantined(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != FILE_NAME && !name.starts_with(".tmp"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn corrupt_file_is_moved_aside_and_history_starts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE_NAME), b"{ not json").unwrap();
+        // Plain reads report the problem and change nothing.
+        assert!(read_history(dir.path()).is_err());
+        assert!(quarantined(dir.path()).is_empty());
+        // Loading under the lock recovers and keeps the original bytes.
+        assert!(load(dir.path()).unwrap().is_empty());
+        let moved = quarantined(dir.path());
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].starts_with("installation_history.corrupt-"));
+        assert_eq!(fs::read(dir.path().join(&moved[0])).unwrap(), b"{ not json");
+        // Recording works again.
+        let mut history = read_history(dir.path()).unwrap();
+        history.entries.push(entry(1, "p"));
+        save_bounded(dir.path(), &mut history, HistoryRetention::default()).unwrap();
+        assert_eq!(load(dir.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn repeated_corruption_never_overwrites_an_earlier_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        for bytes in [&b"first"[..], b"second"] {
+            fs::write(dir.path().join(FILE_NAME), bytes).unwrap();
+            load(dir.path()).unwrap();
+        }
+        let moved = quarantined(dir.path());
+        assert_eq!(moved.len(), 2);
+        let mut contents: Vec<_> = moved
+            .iter()
+            .map(|name| fs::read(dir.path().join(name)).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, [b"first".to_vec(), b"second".to_vec()]);
+    }
+
+    #[test]
+    fn invalid_entries_and_old_schemas_are_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = serde_json::json!({
+            "schema": SCHEMA,
+            "entries": [{"unix_seconds": 1, "mintfixed_version": "x", "changes": []}],
+        });
+        fs::write(dir.path().join(FILE_NAME), invalid.to_string()).unwrap();
+        assert!(load(dir.path()).unwrap().is_empty());
+        fs::write(
+            dir.path().join(FILE_NAME),
+            serde_json::json!({"schema": SCHEMA - 1, "entries": []}).to_string(),
+        )
+        .unwrap();
+        assert!(load(dir.path()).unwrap().is_empty());
+        let moved = quarantined(dir.path());
+        assert_eq!(moved.len(), 2);
+        assert!(
+            moved
+                .iter()
+                .all(|name| name.starts_with("installation_history.corrupt-"))
+        );
+    }
+
+    #[test]
+    fn newer_schema_is_left_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = serde_json::json!({"schema": SCHEMA + 1, "entries": []}).to_string();
+        fs::write(dir.path().join(FILE_NAME), &newer).unwrap();
+        let error = load(dir.path()).unwrap_err();
+        assert!(error.contains("newer Mintfixed"), "{error}");
+        assert!(
+            record_with_context(dir.path(), None, None).is_err()
+                || fs::read_to_string(dir.path().join(FILE_NAME)).unwrap() == newer
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(FILE_NAME)).unwrap(),
+            newer
+        );
+        assert!(quarantined(dir.path()).is_empty());
     }
 }
