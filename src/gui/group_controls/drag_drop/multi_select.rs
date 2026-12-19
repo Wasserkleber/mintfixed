@@ -2,7 +2,8 @@ use super::*;
 
 // Session-only drag selection. It is never written to mod_data.json.
 // The handles of visible mods register themselves every frame, which makes
-// Shift-click and Ctrl+A respect collapsed groups and current list rendering.
+// Shift-click respects collapsed groups and current list rendering. Ctrl+A and
+// Select all take every mod in the profile, collapsed groups included.
 #[derive(Clone, Default)]
 struct ModMultiSelection {
     mode: bool,
@@ -120,12 +121,42 @@ impl Drag {
         ctx.request_repaint();
     }
 
-    pub(in crate::gui) fn select_visible(ctx: &egui::Context, profile: &str) {
+    /// Every Mods-list entry in the profile, in list order, including members of
+    /// collapsed groups. Bitfix scripts and DLLs are excluded (they have their own tabs).
+    fn all_mod_ids(data: &Data, profile: &str) -> Vec<String> {
+        let Some(current) = data.profiles.get(profile) else {
+            return Vec::new();
+        };
+        let listed = |mc: &&ModConfig| !crate::gui::native_mods::not_in_mods_list(&mc.spec);
+        let mut ids = Vec::new();
+        for item in &current.mods {
+            match item {
+                ModOrGroup::Individual(mc) => {
+                    if listed(&mc) {
+                        ids.push(mc.id.clone());
+                    }
+                }
+                ModOrGroup::Group { group_name, .. } => {
+                    if let Some(group) = data.groups.get(group_name) {
+                        ids.extend(group.mods.iter().filter(listed).map(|mc| mc.id.clone()));
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn select_ids(state: &mut ModMultiSelection, ids: Vec<String>) {
+        state.mode = true;
+        state.anchor = ids.first().cloned();
+        state.selected = ids.into_iter().collect();
+    }
+
+    /// Select every mod in the profile, including those inside collapsed groups.
+    pub(in crate::gui) fn select_all(ctx: &egui::Context, profile: &str, data: &Data) {
+        let ids = Self::all_mod_ids(data, profile);
         Self::update_selection(ctx, |map| {
-            let state = map.entry(profile.to_owned()).or_default();
-            state.mode = true;
-            state.selected = state.previous_visible.iter().cloned().collect();
-            state.anchor = state.previous_visible.first().cloned();
+            Self::select_ids(map.entry(profile.to_owned()).or_default(), ids);
         });
         ctx.request_repaint();
     }
@@ -248,12 +279,18 @@ impl Drag {
         }
     }
 
-    pub(in crate::gui) fn begin_selection_frame(ui: &mut Ui, profile: &str, manual: bool) {
+    pub(in crate::gui) fn begin_selection_frame(
+        ui: &mut Ui,
+        profile: &str,
+        manual: bool,
+        data: &Data,
+    ) {
         let keyboard_free = ui.is_enabled() && !ui.ctx().wants_keyboard_input();
         let ctrl_a = manual
             && keyboard_free
             && ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::A));
         let escape = ui.is_enabled() && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let all_ids = ctrl_a.then(|| Self::all_mod_ids(data, profile));
         Self::update_selection(ui.ctx(), |map| {
             let state = map.entry(profile.to_owned()).or_default();
             state.previous_visible = std::mem::take(&mut state.visible);
@@ -262,10 +299,8 @@ impl Drag {
                 state.selected.clear();
                 state.anchor = None;
                 state.dragging.clear();
-            } else if ctrl_a {
-                state.mode = true;
-                state.selected = state.previous_visible.iter().cloned().collect();
-                state.anchor = state.previous_visible.first().cloned();
+            } else if let Some(ids) = all_ids {
+                Self::select_ids(state, ids);
             }
         });
     }

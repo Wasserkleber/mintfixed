@@ -344,7 +344,12 @@ impl App {
                 };
                 recent_mod_changes(ui.ctx(), &self.state.dirs.data_dir, &profile.id)
             });
-        Drag::begin_selection_frame(ui, profile_name, sorting_config.is_none());
+        Drag::begin_selection_frame(
+            ui,
+            profile_name,
+            sorting_config.is_none(),
+            &self.state.mod_data,
+        );
         Drag::retain_valid_selection(ui.ctx(), profile_name, &self.state.mod_data);
         if sorting_config.is_none() && Drag::selection_mode(ui.ctx(), profile_name) {
             let mut bulk_enabled = None;
@@ -362,10 +367,10 @@ impl App {
                         )
                         .on_hover_text(concat!(
                             "Ctrl+click: toggle individual mods. ",
-                            "Shift+click: select a range. Ctrl+A: select all mods in expanded groups and the profile list. Esc: exit selection.",
+                            "Shift+click: select a range. Ctrl+A: select every mod, including collapsed groups. Esc: exit selection.",
                         ));
-                        if ui.button("Select all").on_hover_text("Select all mods in the expanded list (Ctrl+A)").clicked() {
-                            Drag::select_visible(ui.ctx(), profile_name);
+                        if ui.button("Select all").on_hover_text("Select every mod in this profile, including collapsed groups (Ctrl+A)").clicked() {
+                            Drag::select_all(ui.ctx(), profile_name, &self.state.mod_data);
                         }
                         if ui.add_enabled(count > 0, egui::Button::new("Clear")).clicked() {
                             Drag::clear_selected(ui.ctx(), profile_name);
