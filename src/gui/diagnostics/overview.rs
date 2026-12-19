@@ -402,91 +402,30 @@ fn overview_row_with_actions(
 ) -> bool {
     let id = row.id();
     let mut open = row.is_open(ui.ctx());
-    // Allocate one full-width interactive response; the body is a separate scope.
-    let width = ui.available_width().max(0.0);
-    let height = ui.spacing().interact_size.y.max(25.0);
-    let (_, rect) = ui.allocate_space(egui::vec2(width, height));
     // Separate fixed hit targets for header actions; no overlapping toggle response.
-    let mut click_rect = rect;
-    if recheck_enabled.is_some() {
-        click_rect.max.x -= if matches!(row, OverviewRow::Updates) {
-            24.0_f32.min(rect.width())
-        } else {
-            48.0_f32.min(rect.width())
-        };
-    }
-    let response = ui
-        .interact(click_rect, id.with("header"), egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        open = !open;
+    let trailing = match (recheck_enabled, row) {
+        (None, _) => 0.0,
+        (Some(_), OverviewRow::Updates) => 24.0,
+        (Some(_), _) => 48.0,
+    };
+    let header = widget_style::overview_header(
+        ui,
+        id,
+        widget_style::OverviewHeaderStyle {
+            title: row.title(),
+            status,
+            color: tone.color(ui.visuals()),
+            accent: None,
+            stripe: row as usize,
+            trailing,
+        },
+        &mut open,
+        |_, painter, center, color| row.icon(painter, center, color),
+    );
+    if header.toggled {
         row.set_open(ui.ctx(), open);
     }
-    let visuals = ui.visuals();
-    let fill = widget_style::blend(
-        visuals.panel_fill,
-        visuals.text_color(),
-        if response.hovered() {
-            17
-        } else if (row as usize & 1) == 0 {
-            10
-        } else {
-            13
-        },
-    );
-    let painter = &ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 4_u8, fill);
-    let y = rect.center().y;
-    let x = rect.left() + 10.0;
-    let chevron = if open {
-        [
-            egui::pos2(x - 3., y - 2.),
-            egui::pos2(x, y + 1.),
-            egui::pos2(x + 3., y - 2.),
-        ]
-    } else {
-        [
-            egui::pos2(x - 2., y - 3.),
-            egui::pos2(x + 1., y),
-            egui::pos2(x - 2., y + 3.),
-        ]
-    };
-    painter.add(egui::Shape::line(
-        chevron.to_vec(),
-        egui::Stroke::new(1.2, widget_style::secondary_text_color(visuals)),
-    ));
-    let color = tone.color(visuals);
-    row.icon(painter, egui::pos2(rect.left() + 27., y), color);
-    let status_font = egui::TextStyle::Small.resolve(ui.style());
-    let status_galley = painter.layout_no_wrap(status.to_owned(), status_font, color);
-    let title_left = (rect.left() + 40.).min(click_rect.right());
-    let right = (click_rect.right() - 8.).max(title_left);
-    let status_width = status_galley
-        .size()
-        .x
-        .min((right - title_left).max(0.) * 0.46);
-    let status_left = right - status_width;
-    let title_right = (status_left - 8.).max(title_left);
-    let title_clip = egui::Rect::from_min_max(
-        egui::pos2(title_left, rect.top()),
-        egui::pos2(title_right, rect.bottom()),
-    );
-    let status_clip = egui::Rect::from_min_max(
-        egui::pos2(status_left, rect.top()),
-        egui::pos2(right, rect.bottom()),
-    );
-    painter.with_clip_rect(title_clip).text(
-        egui::pos2(title_left, y),
-        egui::Align2::LEFT_CENTER,
-        row.title(),
-        egui::TextStyle::Body.resolve(ui.style()),
-        widget_style::section_heading_color(visuals),
-    );
-    painter.with_clip_rect(status_clip).galley(
-        egui::pos2(status_left, y - status_galley.size().y * 0.5),
-        status_galley,
-        color,
-    );
+    let (rect, click_rect) = (header.rect, header.click_rect);
     let mut recheck = false;
     if let Some(enabled) = recheck_enabled {
         if matches!(row, OverviewRow::Updates) {
@@ -559,27 +498,12 @@ fn overview_row_with_actions(
         }
     }
     if open {
-        egui::Frame::new()
-            .fill(widget_style::blend(
-                ui.visuals().panel_fill,
-                ui.visuals().text_color(),
-                3,
-            ))
-            .corner_radius(4_u8)
-            .inner_margin(egui::Margin {
-                left: 18,
-                right: 6,
-                top: if matches!(row, OverviewRow::Installation | OverviewRow::Conflicts) {
-                    0
-                } else {
-                    4
-                },
-                bottom: 4,
-            })
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.push_id(id, body);
-            });
+        let top = if matches!(row, OverviewRow::Installation | OverviewRow::Conflicts) {
+            0
+        } else {
+            4
+        };
+        widget_style::overview_body(ui, id, top, None, body);
     }
     recheck
 }

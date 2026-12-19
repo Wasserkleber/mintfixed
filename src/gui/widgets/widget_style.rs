@@ -111,6 +111,34 @@ impl RowTone {
     }
 }
 
+/// A status colour softened toward the neutral text so saturated theme colours
+/// do not glare. Used only for accent bars, icons and faint fill tints.
+pub(in crate::gui) fn soft_accent(visuals: &egui::Visuals, color: Color32) -> Color32 {
+    blend(color, section_heading_color(visuals), 25)
+}
+
+/// Faint accent wash over a row or section fill.
+pub(in crate::gui) fn accent_tint(fill: Color32, accent: Color32) -> Color32 {
+    blend(fill, accent, 5)
+}
+
+/// Thin accent bar on a row's left edge, matching its 4 px corner radius.
+pub(in crate::gui) fn paint_accent_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            rect.left_top(),
+            egui::pos2(rect.left() + 3.0, rect.bottom()),
+        ),
+        egui::CornerRadius {
+            nw: 4,
+            sw: 4,
+            ne: 0,
+            se: 0,
+        },
+        color,
+    );
+}
+
 /// Compact pane header shared by the History and Crash Reporter panes.
 pub(in crate::gui) fn pane_toolbar(ui: &Ui) -> egui::Frame {
     egui::Frame::new()
@@ -260,11 +288,6 @@ impl<'a> PixelIcon<'a> {
             .map(|&(x, y)| self.point(x, y))
             .collect::<Vec<_>>();
         self.painter.add(egui::Shape::line(points, self.stroke));
-    }
-
-    pub(in crate::gui) fn circle(&self, x: f32, y: f32, radius: f32) {
-        let r = radius * self.rect.width().min(self.rect.height()) / 16.0;
-        self.painter.circle_stroke(self.point(x, y), r, self.stroke);
     }
 
     pub(in crate::gui) fn dot(&self, x: f32, y: f32) {
@@ -494,6 +517,159 @@ pub(in crate::gui) fn diagnostic_row_height(ui: &Ui) -> f32 {
         .y
         .max(18.0)
         .max(ui.text_style_height(&egui::TextStyle::Body))
+}
+
+/// What a collapsible section header shows, shared by the Diagnostics
+/// overview and Help.
+pub(in crate::gui) struct OverviewHeaderStyle<'a> {
+    pub(in crate::gui) title: &'a str,
+    /// Short right-aligned text, drawn in `color` like the icon.
+    pub(in crate::gui) status: &'a str,
+    pub(in crate::gui) color: Color32,
+    /// Adds the Crash Reporter finding treatment: tint and left-edge bar.
+    pub(in crate::gui) accent: Option<Color32>,
+    /// Alternates the header shade between neighbouring sections.
+    pub(in crate::gui) stripe: usize,
+    /// Space reserved on the right for header actions that the caller paints
+    /// with separate hit targets.
+    pub(in crate::gui) trailing: f32,
+}
+
+/// Where the header was drawn and whether this frame's click toggled it.
+pub(in crate::gui) struct OverviewHeader {
+    pub(in crate::gui) rect: egui::Rect,
+    pub(in crate::gui) click_rect: egui::Rect,
+    pub(in crate::gui) toggled: bool,
+}
+
+/// Full-width collapsible section header row.
+pub(in crate::gui) fn overview_header(
+    ui: &mut Ui,
+    id: egui::Id,
+    style: OverviewHeaderStyle<'_>,
+    open: &mut bool,
+    icon: impl FnOnce(&Ui, &egui::Painter, egui::Pos2, Color32),
+) -> OverviewHeader {
+    let OverviewHeaderStyle {
+        title,
+        status,
+        color,
+        accent,
+        stripe,
+        trailing,
+    } = style;
+    // Allocate one full-width interactive response; the body is a separate scope.
+    let width = ui.available_width().max(0.0);
+    let height = ui.spacing().interact_size.y.max(25.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+    let mut click_rect = rect;
+    click_rect.max.x -= trailing.min(rect.width());
+    let response = ui
+        .interact(click_rect, id.with("header"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let toggled = response.clicked();
+    if toggled {
+        *open = !*open;
+    }
+    let visuals = ui.visuals();
+    let fill = blend(
+        visuals.panel_fill,
+        visuals.text_color(),
+        if response.hovered() {
+            17
+        } else if (stripe & 1) == 0 {
+            10
+        } else {
+            13
+        },
+    );
+    let fill = accent.map_or(fill, |accent| accent_tint(fill, accent));
+    let painter = &ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 4_u8, fill);
+    if let Some(accent) = accent {
+        paint_accent_bar(painter, rect, accent);
+    }
+    let y = rect.center().y;
+    let x = rect.left() + 10.0;
+    let chevron = if *open {
+        [
+            egui::pos2(x - 3., y - 2.),
+            egui::pos2(x, y + 1.),
+            egui::pos2(x + 3., y - 2.),
+        ]
+    } else {
+        [
+            egui::pos2(x - 2., y - 3.),
+            egui::pos2(x + 1., y),
+            egui::pos2(x - 2., y + 3.),
+        ]
+    };
+    painter.add(egui::Shape::line(
+        chevron.to_vec(),
+        egui::Stroke::new(1.2, secondary_text_color(visuals)),
+    ));
+    icon(ui, painter, egui::pos2(rect.left() + 27., y), color);
+    let status_font = egui::TextStyle::Small.resolve(ui.style());
+    let status_galley = painter.layout_no_wrap(status.to_owned(), status_font, color);
+    let title_left = (rect.left() + 40.).min(click_rect.right());
+    let right = (click_rect.right() - 8.).max(title_left);
+    let status_width = status_galley
+        .size()
+        .x
+        .min((right - title_left).max(0.) * 0.46);
+    let status_left = right - status_width;
+    let title_right = (status_left - 8.).max(title_left);
+    let title_clip = egui::Rect::from_min_max(
+        egui::pos2(title_left, rect.top()),
+        egui::pos2(title_right, rect.bottom()),
+    );
+    let status_clip = egui::Rect::from_min_max(
+        egui::pos2(status_left, rect.top()),
+        egui::pos2(right, rect.bottom()),
+    );
+    painter.with_clip_rect(title_clip).text(
+        egui::pos2(title_left, y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::TextStyle::Body.resolve(ui.style()),
+        section_heading_color(visuals),
+    );
+    painter.with_clip_rect(status_clip).galley(
+        egui::pos2(status_left, y - status_galley.size().y * 0.5),
+        status_galley,
+        color,
+    );
+    OverviewHeader {
+        rect,
+        click_rect,
+        toggled,
+    }
+}
+
+/// Indented body of an open overview section. An accent carries the header's
+/// faint tint into the body.
+pub(in crate::gui) fn overview_body<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    top_margin: i8,
+    accent: Option<Color32>,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let fill = blend(ui.visuals().panel_fill, ui.visuals().text_color(), 3);
+    egui::Frame::new()
+        .fill(accent.map_or(fill, |accent| accent_tint(fill, accent)))
+        .corner_radius(4_u8)
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 6,
+            top: top_margin,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.push_id(id, body).inner
+        })
+        .inner
 }
 
 /// Shared compact spacing, without changing global widget styling.

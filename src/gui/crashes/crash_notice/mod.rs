@@ -902,7 +902,7 @@ fn finding_fill(ui: &egui::Ui, stripe: usize, tone: RowTone) -> egui::Color32 {
     if tone == RowTone::Neutral {
         base
     } else {
-        widget_style::blend(base, finding_accent(ui.visuals(), tone), 5)
+        widget_style::accent_tint(base, finding_accent(ui.visuals(), tone))
     }
 }
 
@@ -912,29 +912,13 @@ fn paint_tone_bar(ui: &egui::Ui, rect: egui::Rect, tone: RowTone) {
     if tone == RowTone::Neutral {
         return;
     }
-    ui.painter().rect_filled(
-        egui::Rect::from_min_max(
-            rect.left_top(),
-            egui::pos2(rect.left() + 3.0, rect.bottom()),
-        ),
-        egui::CornerRadius {
-            nw: 4,
-            sw: 4,
-            ne: 0,
-            se: 0,
-        },
-        finding_accent(ui.visuals(), tone),
-    );
+    widget_style::paint_accent_bar(ui.painter(), rect, finding_accent(ui.visuals(), tone));
 }
 
 /// The row colour, softened toward the neutral text so the theme's saturated
 /// error red does not glare. Used only for a row's bar, icon and fill tint.
 fn finding_accent(visuals: &egui::Visuals, tone: RowTone) -> egui::Color32 {
-    widget_style::blend(
-        tone.color(visuals),
-        widget_style::section_heading_color(visuals),
-        25,
-    )
+    widget_style::soft_accent(visuals, tone.color(visuals))
 }
 
 fn finding_frame(ui: &egui::Ui, stripe: usize, tone: RowTone) -> egui::Frame {
