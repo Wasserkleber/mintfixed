@@ -330,6 +330,7 @@ fn pak_fix_header_button(
     id: egui::Id,
     icon: egui::Image<'_>,
     enabled: bool,
+    filled: bool,
     tooltip: &str,
 ) -> bool {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -342,14 +343,28 @@ fn pak_fix_header_button(
     };
     let response = ui.interact(rect, id, sense);
     let visuals = ui.visuals();
-    if enabled && (response.hovered() || response.has_focus()) {
-        ui.painter()
-            .rect_filled(rect.shrink(1.0), 3_u8, visuals.widgets.hovered.weak_bg_fill);
+    // Same resting look as the copy-URL buttons: a visible fill and a full-strength
+    // glyph before hover. A caller-painted highlight (cache update) replaces the fill.
+    let fill = if enabled && (response.hovered() || response.has_focus()) {
+        Some(visuals.widgets.hovered.weak_bg_fill)
+    } else if !filled {
+        None
+    } else if enabled {
+        Some(icon_buttons::idle_fill(visuals))
+    } else {
+        Some(widget_style::blend(
+            visuals.panel_fill,
+            icon_buttons::idle_fill(visuals),
+            50,
+        ))
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect.shrink(1.0), 3_u8, fill);
     }
     let color = if enabled && response.hovered() {
-        visuals.text_color()
+        visuals.strong_text_color()
     } else if enabled {
-        widget_style::secondary_text_color(visuals)
+        visuals.text_color()
     } else {
         widget_style::blend(visuals.panel_fill, visuals.weak_text_color(), 55)
     };
@@ -477,7 +492,8 @@ fn overview_row_with_actions(
         if matches!(row, OverviewRow::Updates) {
             let button_rect =
                 egui::Rect::from_min_max(egui::pos2(click_rect.right(), rect.top()), rect.max);
-            if highlight_cache_update && enabled && ui.is_enabled() {
+            let highlighted = highlight_cache_update && enabled && ui.is_enabled();
+            if highlighted {
                 let accent = mod_list_style::swatch_color(Some("green"), ui.visuals().dark_mode);
                 ui.painter().rect_filled(
                     button_rect.shrink(1.0),
@@ -499,6 +515,7 @@ fn overview_row_with_actions(
                     "../../../assets/icons/pak_fix_recheck.svg"
                 )),
                 enabled && ui.is_enabled(),
+                !highlighted,
                 if enabled {
                     "Check cached mods for updates."
                 } else {
@@ -521,6 +538,7 @@ fn overview_row_with_actions(
                     "../../../assets/icons/pak_fix_browse.svg"
                 )),
                 true,
+                true,
                 "Browse PAK fixes",
             ) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(
@@ -535,6 +553,7 @@ fn overview_row_with_actions(
                     "../../../assets/icons/pak_fix_recheck.svg"
                 )),
                 enabled,
+                true,
                 "Recheck local and upstream PAK fixes",
             );
         }

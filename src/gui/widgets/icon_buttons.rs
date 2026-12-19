@@ -102,6 +102,16 @@ fn delete_button_sized(ui: &mut Ui, height: f32, icon_size: f32) -> egui::Respon
     })
     .inner
 }
+/// Resting fill shared by compact icon buttons (copy URL, open folder, header
+/// actions), so they read as buttons before the pointer reaches them.
+pub(in crate::gui) fn idle_fill(visuals: &egui::Visuals) -> Color32 {
+    if visuals.dark_mode {
+        Color32::from_rgb(46, 47, 50)
+    } else {
+        Color32::from_rgb(231, 233, 237)
+    }
+}
+
 /// Copy a single mod URL. Shares the delete button's compact dimensions and
 /// tinting, without changing the existing clipboard handler or tooltip.
 pub(in crate::gui) fn copy_url_button(ui: &mut Ui, group_color: Option<Color32>) -> egui::Response {
@@ -119,12 +129,7 @@ pub(in crate::gui) fn compact_copy_url_button(ui: &mut Ui) -> egui::Response {
 pub(in crate::gui) fn compact_open_folder_button(ui: &mut Ui) -> egui::Response {
     let height = ui.spacing().interact_size.y;
     with_stable_compact_geometry(ui, |ui| {
-        let dark = ui.visuals().dark_mode;
-        let fill = if dark {
-            Color32::from_rgb(46, 47, 50)
-        } else {
-            Color32::from_rgb(231, 233, 237)
-        };
+        let fill = idle_fill(ui.visuals());
         let icon_size = height.min(14.0);
         let image = egui::Image::new(egui::include_image!("../../../assets/icons/folder.svg"))
             .fit_to_exact_size(egui::vec2(icon_size, icon_size))
@@ -143,12 +148,7 @@ fn copy_url_button_sized(
     height: f32,
     icon_size: f32,
 ) -> egui::Response {
-    let dark = ui.visuals().dark_mode;
-    let base_bg = if dark {
-        Color32::from_rgb(46, 47, 50)
-    } else {
-        Color32::from_rgb(231, 233, 237)
-    };
+    let base_bg = idle_fill(ui.visuals());
     let base_icon = ui.visuals().text_color();
     let bg = group_color.map_or(base_bg, |accent| blend(base_bg, accent, 14));
     let glyph = group_color.map_or(base_icon, |accent| blend(base_icon, accent, 30));
