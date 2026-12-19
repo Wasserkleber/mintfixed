@@ -83,6 +83,35 @@ struct BitfixScriptDrag {
     row_origin: egui::Pos2,
 }
 
+/// Paint the Bitfix chip (matching `navigation_bitfix.svg`) in a 16 px box.
+/// `point` maps 16 px local coordinates to pixel-snapped screen positions.
+fn paint_bitfix_chip(
+    painter: &egui::Painter,
+    point: impl Fn(f32, f32) -> egui::Pos2,
+    stroke: egui::Stroke,
+) {
+    // Outer body and inner die; the inner square tells it apart from the DLL chip.
+    painter.rect_stroke(
+        egui::Rect::from_min_max(point(3.5, 3.5), point(12.5, 12.5)),
+        egui::CornerRadius::same(1),
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+    painter.rect_stroke(
+        egui::Rect::from_min_max(point(6.5, 6.5), point(9.5, 9.5)),
+        egui::CornerRadius::ZERO,
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+    // Two pins per side.
+    for p in [6.0, 10.0] {
+        painter.line_segment([point(p, 1.0), point(p, 3.5)], stroke);
+        painter.line_segment([point(p, 12.5), point(p, 15.0)], stroke);
+        painter.line_segment([point(1.0, p), point(3.5, p)], stroke);
+        painter.line_segment([point(12.5, p), point(15.0, p)], stroke);
+    }
+}
+
 fn bitfix_drag_handle(ui: &mut Ui, id: &str, row_origin: egui::Pos2, enabled: bool) {
     // Same grip geometry as Drag::handle in the Mods list.
     let (rect, response) = ui.allocate_exact_size(
@@ -571,21 +600,8 @@ impl App {
                                     );
                                     let stroke = egui::Stroke::new(physical_width / scale, icon_color);
                                     let painter = ui.painter();
-                                    // Folded document outline and code chevrons, simplified at 16 px.
-                                    painter.add(egui::Shape::line(vec![
-                                        point(3.0, 1.5), point(9.0, 1.5), point(13.0, 5.5),
-                                        point(13.0, 14.5), point(3.0, 14.5), point(3.0, 1.5),
-                                    ], stroke));
-                                    painter.add(egui::Shape::line(vec![
-                                        point(9.0, 1.5), point(9.0, 5.5), point(13.0, 5.5),
-                                    ], stroke));
-                                    painter.add(egui::Shape::line(vec![
-                                        point(6.5, 7.5), point(4.5, 9.5), point(6.5, 11.5),
-                                    ], stroke));
-                                    painter.add(egui::Shape::line(vec![
-                                        point(9.5, 7.5), point(11.5, 9.5), point(9.5, 11.5),
-                                    ], stroke));
-                                    painter.line_segment([point(8.5, 7.0), point(7.5, 12.0)], stroke);
+                                    // Chip glyph matching navigation_bitfix.svg, simplified at 16 px.
+                                    paint_bitfix_chip(painter, point, stroke);
                                 }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(ui.available_width(), height),
@@ -750,7 +766,7 @@ impl App {
                                                 "Script URL copied to clipboard".into()
                                             });
                                         }
-                                        // Draw the same folded-document glyph as the Bitfix header at list-icon size.
+                                        // Draw the same chip glyph as the Bitfix header and tab at list-icon size.
                                         // Direct vector strokes avoid reusing a scaled SVG texture from the header.
                                         let (rect, badge) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                                         if ui.is_rect_visible(rect) {
@@ -770,20 +786,7 @@ impl App {
                                             let point = |x: f32, y: f32| egui::pos2(snap(rect.left() + x), snap(rect.top() + y));
                                             let stroke = egui::Stroke::new(physical_width / scale, color);
                                             let painter = ui.painter();
-                                            painter.add(egui::Shape::line(vec![
-                                                point(3.0, 1.5), point(9.0, 1.5), point(13.0, 5.5),
-                                                point(13.0, 14.5), point(3.0, 14.5), point(3.0, 1.5),
-                                            ], stroke));
-                                            painter.add(egui::Shape::line(vec![
-                                                point(9.0, 1.5), point(9.0, 5.5), point(13.0, 5.5),
-                                            ], stroke));
-                                            painter.add(egui::Shape::line(vec![
-                                                point(6.5, 7.5), point(4.5, 9.5), point(6.5, 11.5),
-                                            ], stroke));
-                                            painter.add(egui::Shape::line(vec![
-                                                point(9.5, 7.5), point(11.5, 9.5), point(9.5, 11.5),
-                                            ], stroke));
-                                            painter.line_segment([point(8.5, 7.0), point(7.5, 12.0)], stroke);
+                                            paint_bitfix_chip(painter, point, stroke);
                                         }
                                         badge.on_hover_text(if local { "Local Bitfix Lua script" } else { "Remote Bitfix Lua script" });
                                         // Reuse Mods' clickable names, without profile selection behavior.
