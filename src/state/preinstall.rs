@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::providers::{ModSpecification, modio};
 use crate::state::{
     MemberOverrides, ModConfig, ModData_v0_1_0 as ModData, ModGroup, ModOrGroup,
-    ModProfile_v0_1_0 as ModProfile,
+    ModProfile_v0_1_0 as ModProfile, default_true,
 };
 
 const EMBEDDED_PRESET: &str = include_str!("../../assets/config/preinstall.json");
@@ -25,10 +25,6 @@ struct Preset {
 
 fn default_profile() -> String {
     "default".to_owned()
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Deserialize)]

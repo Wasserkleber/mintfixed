@@ -29,7 +29,7 @@ fn header(ui: &mut Ui) {
                 .collect::<Vec<_>>();
                 ui.painter().add(egui::Shape::line(
                     points,
-                    egui::Stroke::new(1.2, ui.visuals().text_color()),
+                    egui::Stroke::new(1.2_f32, ui.visuals().text_color()),
                 ));
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Max), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;

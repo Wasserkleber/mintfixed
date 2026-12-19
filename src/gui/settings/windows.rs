@@ -452,7 +452,7 @@ impl App {
                         {
                             let button = if issue.is_some() {
                                 mint_text_button(RichText::new("Configure").color(color))
-                                    .stroke(egui::Stroke::new(1.0, color))
+                                    .stroke(egui::Stroke::new(1.0_f32, color))
                             } else {
                                 mint_text_button("Configure")
                             };

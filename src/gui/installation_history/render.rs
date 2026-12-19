@@ -104,7 +104,7 @@ pub(super) fn group_disclosure_with_style(
                 egui::vec2(-1.5, 3.0),
             ]
         };
-        let stroke = egui::Stroke::new(1.4, color);
+        let stroke = egui::Stroke::new(1.4_f32, color);
         for pair in offsets.windows(2) {
             ui.painter()
                 .line_segment([center + pair[0], center + pair[1]], stroke);

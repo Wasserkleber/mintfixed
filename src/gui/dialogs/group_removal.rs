@@ -83,7 +83,7 @@ impl App {
         pending: PendingGroupModRemoval,
         ctx: &egui::Context,
     ) {
-        let before = self.state.mod_data.deref().deref().clone();
+        let before = self.state.mod_data.snapshot();
         let removed = group_controls::remove_group_member(
             self.state.mod_data.deref_mut().deref_mut(),
             &pending.group_name,
@@ -97,7 +97,7 @@ impl App {
             ));
             return;
         }
-        match self.state.mod_data.save() {
+        match self.state.mod_data.save_or_restore(before) {
             Ok(()) => {
                 self.profile_issues.clear();
 
@@ -108,7 +108,6 @@ impl App {
                 )));
             }
             Err(error) => {
-                *self.state.mod_data.deref_mut().deref_mut() = before;
                 self.status_state.last_action = Some(LastAction::failure(format!(
                     "Could not save group removal: {error}",
                 )));

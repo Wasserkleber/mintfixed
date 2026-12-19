@@ -253,7 +253,7 @@ impl OverviewRow {
     }
 
     fn icon(self, painter: &egui::Painter, center: egui::Pos2, color: Color32) {
-        let stroke = egui::Stroke::new(1.2, color);
+        let stroke = egui::Stroke::new(1.2_f32, color);
         let p = |x: f32, y: f32| center + egui::vec2(x, y);
         let line = |a: (f32, f32), b: (f32, f32)| {
             painter.line_segment([p(a.0, a.1), p(b.0, b.1)], stroke);
@@ -442,7 +442,7 @@ fn overview_row_with_actions(
                 ui.painter().rect_stroke(
                     button_rect.shrink(1.0),
                     3_u8,
-                    egui::Stroke::new(1.0, accent),
+                    egui::Stroke::new(1.0_f32, accent),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -641,7 +641,18 @@ impl App {
             .show_viewport(ui, |ui, viewport| {
                 painted_offset = viewport.min.y;
             ui.spacing_mut().item_spacing.y = 3.0;
-            let scope = ActiveDiagnosticScope::with_filter(&self.state.mod_data, &profile, false, |spec| self.eligible_install_spec(spec));
+            // The scope copies every enabled entry's identifiers; rebuild it only when the
+            // saved data or the component switches change, not on every frame.
+            let scope_key = (profile.clone(), revision, self.state.config.native_mods_enabled, self.state.config.bitfix_enabled);
+            let scope_id = egui::Id::new("mintfixed-diagnostics-active-scope");
+            let scope = match ui.ctx().data(|data| data.get_temp::<(Arc<(String, u64, bool, bool)>, Arc<ActiveDiagnosticScope>)>(scope_id)) {
+                Some((key, scope)) if *key == scope_key => scope,
+                _ => {
+                    let scope = Arc::new(ActiveDiagnosticScope::with_filter(&self.state.mod_data, &profile, false, |spec| self.eligible_install_spec(spec)));
+                    ui.ctx().data_mut(|data| data.insert_temp(scope_id, (Arc::new(scope_key.clone()), Arc::clone(&scope))));
+                    scope
+                }
+            };
             let missing = self.diagnostics.missing.as_ref().filter(|scan| scan.current(&profile, revision));
             let missing_paths = missing.filter(|scan| !matches!(scan.result.get(), Some(Err(_)))).map(|scan| scope.filter_missing_paths(scan.paths())).unwrap_or_default();
             let missing_scan_error = missing.and_then(|scan| scan.result.get()).and_then(|result| result.as_ref().err()).cloned();
@@ -830,7 +841,7 @@ impl App {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(update.latest_label()).color(RowTone::Healthy.color(ui.visuals())));
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                                    let stroke = egui::Stroke::new(1.2, widget_style::secondary_text_color(ui.visuals()));
+                                    let stroke = egui::Stroke::new(1.2_f32, widget_style::secondary_text_color(ui.visuals()));
                                     widget_style::paint_version_arrow(ui.painter(), rect, stroke);
                                     ui.label(RichText::new(update.installed_label()).color(widget_style::subheading_color(ui.visuals())));
                                 });
@@ -1392,7 +1403,7 @@ impl App {
         };
         // Save the profile first. A failed acknowledgement leaves a safe, explicit
         // pin with its warning intact; never claim it was kept if persistence failed.
-        let before = self.state.mod_data.deref().deref().clone();
+        let before = self.state.mod_data.snapshot();
         if !unavailable_mods::pin_cached_target(&mut self.state.mod_data, &location, pinned.clone())
         {
             tracing::warn!(
@@ -1405,8 +1416,7 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        if let Err(error) = self.state.mod_data.save() {
-            *self.state.mod_data.deref_mut().deref_mut() = before;
+        if let Err(error) = self.state.mod_data.save_or_restore(before) {
             tracing::error!("Could not pin cached version {}: {error}", pinned.url);
             self.status_state.last_action = Some(LastAction::failure(format!(
                 "Could not pin cached version: {error}"
@@ -1478,7 +1488,7 @@ impl App {
         let Some(profile_name) = location.profile else {
             return;
         };
-        let before = self.state.mod_data.deref().deref().clone();
+        let before = self.state.mod_data.snapshot();
         let Some(profile) = self.state.mod_data.profiles.get_mut(&profile_name) else {
             return;
         };
@@ -1488,7 +1498,7 @@ impl App {
             return;
         };
         profile.mods.remove(index);
-        match self.state.mod_data.save() {
+        match self.state.mod_data.save_or_restore(before) {
             Ok(()) => {
                 self.profile_issues.clear();
                 self.status_state.last_action = Some(LastAction::success(format!(
@@ -1503,7 +1513,6 @@ impl App {
                 }
             }
             Err(error) => {
-                *self.state.mod_data.deref_mut().deref_mut() = before;
                 self.status_state.last_action = Some(LastAction::failure(format!(
                     "Could not save mod removal: {error}"
                 )));

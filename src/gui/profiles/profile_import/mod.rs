@@ -118,7 +118,7 @@ pub(in crate::gui) fn ui_inline(
                 editor.json = json;
                 editor.name = name;
                 editor.package_path = package_path;
-                editor.source_path = Some(path.clone());
+                editor.source_path = Some(path);
                 editor.error = None;
             }
             Err(error) => {

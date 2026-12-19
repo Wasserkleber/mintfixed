@@ -76,156 +76,22 @@ fn dropped_lua_paths(files: &[egui::DroppedFile]) -> Result<Vec<PathBuf>, &'stat
 }
 
 // Dedicated payload: a global Lua script must never be treated as a profile mod.
-#[derive(Clone)]
-struct BitfixScriptDrag {
-    id: String,
-    press_origin: egui::Pos2,
-    row_origin: egui::Pos2,
-}
+/// Marks drags in the Bitfix script list.
+struct BitfixRows;
+type BitfixScriptDrag = reorder_rows::RowDrag<BitfixRows>;
 
 /// Paint the Bitfix chip (matching `navigation_bitfix.svg`) in a 16 px box.
-/// `point` maps 16 px local coordinates to pixel-snapped screen positions.
-fn paint_bitfix_chip(
-    painter: &egui::Painter,
-    point: impl Fn(f32, f32) -> egui::Pos2,
-    stroke: egui::Stroke,
-) {
+fn paint_bitfix_chip(ui: &Ui, rect: egui::Rect, color: egui::Color32) {
+    let icon = crate::gui::widget_style::PixelIcon::list_glyph(ui, rect, color);
     // Outer body and inner die; the inner square tells it apart from the DLL chip.
-    painter.rect_stroke(
-        egui::Rect::from_min_max(point(3.5, 3.5), point(12.5, 12.5)),
-        egui::CornerRadius::same(1),
-        stroke,
-        egui::StrokeKind::Middle,
-    );
-    painter.rect_stroke(
-        egui::Rect::from_min_max(point(6.5, 6.5), point(9.5, 9.5)),
-        egui::CornerRadius::ZERO,
-        stroke,
-        egui::StrokeKind::Middle,
-    );
+    icon.outline((3.5, 3.5), (12.5, 12.5), 1);
+    icon.outline((6.5, 6.5), (9.5, 9.5), 0);
     // Two pins per side.
     for p in [6.0, 10.0] {
-        painter.line_segment([point(p, 1.0), point(p, 3.5)], stroke);
-        painter.line_segment([point(p, 12.5), point(p, 15.0)], stroke);
-        painter.line_segment([point(1.0, p), point(3.5, p)], stroke);
-        painter.line_segment([point(12.5, p), point(15.0, p)], stroke);
-    }
-}
-
-fn bitfix_drag_handle(ui: &mut Ui, id: &str, row_origin: egui::Pos2, enabled: bool) {
-    // Same grip geometry as Drag::handle in the Mods list.
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(18.0, ui.spacing().interact_size.y),
-        if enabled {
-            egui::Sense::click_and_drag()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    let center = rect.center();
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    for offset in [-4.0, 0.0, 4.0] {
-        ui.painter().hline(
-            center.x - 5.0..=center.x + 5.0,
-            center.y + offset,
-            (1.5, color),
-        );
-    }
-    if enabled {
-        let response = response
-            .on_hover_cursor(egui::CursorIcon::Grab)
-            .on_hover_text("Drag to move");
-        if response.drag_started()
-            && let Some(press_origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            response.dnd_set_drag_payload(BitfixScriptDrag {
-                id: id.to_owned(),
-                press_origin,
-                row_origin,
-            });
-            ui.ctx().request_repaint();
-        }
-        if response.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-    } else {
-        response
-            .on_hover_text("Clear the search and wait for any active operation to reorder scripts");
-    }
-}
-
-fn paint_bitfix_drag_row(
-    ui: &mut Ui,
-    id: &str,
-    draw: impl FnOnce(&mut Ui) -> egui::Response,
-) -> egui::Response {
-    let Some(drag) =
-        egui::DragAndDrop::payload::<BitfixScriptDrag>(ui.ctx()).filter(|drag| drag.id == id)
-    else {
-        return draw(ui);
-    };
-    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
-        return draw(ui);
-    };
-    // Match Mods: paint the moving row above the list, but leave its original hitbox in place.
-    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("moving-bitfix-row"));
-    let painted = ui.scope_builder(egui::UiBuilder::new().layer_id(layer), |preview_ui| {
-        preview_ui.set_clip_rect(egui::Rect::EVERYTHING);
-        draw(preview_ui)
-    });
-    let current = painted.inner.rect.min;
-    let delta = (pointer - drag.press_origin) + (drag.row_origin - current);
-    ui.ctx()
-        .transform_layer_shapes(layer, egui::emath::TSTransform::from_translation(delta));
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    painted.inner
-}
-
-fn bitfix_drop_slot(ui: &Ui, rect: egui::Rect, index: usize) -> Option<(usize, egui::Rect)> {
-    let half_gap = ui.spacing().item_spacing.y * 0.5;
-    let mut hit = rect;
-    hit.min.y -= half_gap;
-    hit.max.y += half_gap;
-    if !ui.rect_contains_pointer(hit) {
-        return None;
-    }
-    let pointer = ui.ctx().pointer_interact_pos()?;
-    let after = pointer.y > rect.center().y;
-    let y = if after { rect.bottom() } else { rect.top() };
-    // Same rounded, inset insertion marker as the Mods list.
-    let marker = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, y),
-        egui::vec2((rect.width() - 16.0).max(0.0), 3.0),
-    );
-    Some((index + usize::from(after), marker))
-}
-
-fn bitfix_drag_auto_scroll(ui: &Ui) {
-    if egui::DragAndDrop::payload::<BitfixScriptDrag>(ui.ctx()).is_none() {
-        return;
-    }
-    let (pointer, down, dt) =
-        ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down(), i.stable_dt));
-    let view = ui.clip_rect();
-    let Some(pointer) = pointer.filter(|p| view.contains(*p) && down) else {
-        return;
-    };
-    if view.height() <= 0.0 {
-        return;
-    }
-    // Same speed and edge band as the Mods list.
-    let band = 80.0_f32.min(view.height() * 0.45);
-    let top = ((view.top() + band - pointer.y) / band).clamp(0.0, 1.0);
-    let bottom = ((pointer.y - (view.bottom() - band)) / band).clamp(0.0, 1.0);
-    let delta = (top * top - bottom * bottom) * 2_400.0 * dt.clamp(0.0, 0.05);
-    if delta != 0.0 {
-        ui.scroll_with_delta(egui::vec2(0.0, delta));
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(16));
+        icon.segment((p, 1.0), (p, 3.5));
+        icon.segment((p, 12.5), (p, 15.0));
+        icon.segment((1.0, p), (3.5, p));
+        icon.segment((12.5, p), (15.0, p));
     }
 }
 
@@ -509,7 +375,7 @@ impl App {
                     let install_label = self.install_toolbar_label(pending, install_label);
                     let button = if pending {
                         mint_text_button(RichText::new(install_label).color(ui.visuals().warn_fg_color))
-                            .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color))
                     } else {
                         mint_text_button(install_label)
                     };
@@ -584,24 +450,12 @@ impl App {
                             ui.add_space(8.0);
                             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                                 let icon_color = ui.visuals().text_color();
-                                // Draw the small Bitfix glyph directly as vector strokes. Snap
-                                // stroke centers to the physical pixel grid at the current DPI.
+                                // Pixel-snapped vector glyph, not a resampled SVG texture.
                                 let (icon_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(16.0, 16.0), egui::Sense::hover(),
                                 );
                                 if ui.is_rect_visible(icon_rect) {
-                                    let scale = ui.ctx().pixels_per_point();
-                                    let physical_width = (1.25 * scale).round().max(1.0);
-                                    let offset = (physical_width % 2.0) * 0.5;
-                                    let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-                                    let point = |x: f32, y: f32| egui::pos2(
-                                        snap(icon_rect.left() + x),
-                                        snap(icon_rect.top() + y),
-                                    );
-                                    let stroke = egui::Stroke::new(physical_width / scale, icon_color);
-                                    let painter = ui.painter();
-                                    // Chip glyph matching navigation_bitfix.svg, simplified at 16 px.
-                                    paint_bitfix_chip(painter, point, stroke);
+                                    paint_bitfix_chip(ui, icon_rect, icon_color);
                                 }
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(ui.available_width(), height),
@@ -629,7 +483,9 @@ impl App {
             ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
             let can_edit = !self.bitfix_busy();
             if can_edit {
-                before = Some(self.state.mod_data.deref().deref().clone());
+                // Only this list changes on the page; copying all mod data every
+                // frame just to undo a failed save was the most expensive part.
+                before = Some(self.state.mod_data.bitfix_scripts.clone());
             }
             // Match the Mods toolbar: a 10% text tint over the panel and 4 px corners.
             let toolbar_fill = crate::gui::widget_style::blend(
@@ -732,12 +588,12 @@ impl App {
                         visible += 1;
                         let id = mc.id.clone();
                         let row = ui.push_id(&id, |ui| {
-                            paint_bitfix_drag_row(ui, &id, |ui| {
+                            reorder_rows::paint_row::<BitfixRows>(ui, &id, |ui| {
                                 let row_origin = ui.next_widget_position();
                                 mod_list_style::show_removal_hover_row(ui, frame, |ui, removal_hover| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        bitfix_drag_handle(ui, &id, row_origin, can_reorder);
+                                        reorder_rows::drag_handle::<BitfixRows>(ui, &id, row_origin, can_reorder, "Clear the search and wait for any active operation to reorder scripts");
                                         let response = ui.add_enabled_ui(can_edit, |ui| {
                                             icon_buttons::delete_button(ui)
                                                 .on_hover_text_at_pointer("Remove Bitfix script")
@@ -770,23 +626,8 @@ impl App {
                                         // Direct vector strokes avoid reusing a scaled SVG texture from the header.
                                         let (rect, badge) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                                         if ui.is_rect_visible(rect) {
-                                            let color = if mc.enabled {
-                                                if ui.visuals().dark_mode {
-                                                    egui::Color32::from_rgb(178, 155, 203)
-                                                } else {
-                                                    egui::Color32::from_rgb(121, 89, 156)
-                                                }
-                                            } else {
-                                                ui.visuals().weak_text_color()
-                                            };
-                                            let scale = ui.ctx().pixels_per_point();
-                                            let physical_width = (1.25 * scale).round().max(1.0);
-                                            let offset = (physical_width % 2.0) * 0.5;
-                                            let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-                                            let point = |x: f32, y: f32| egui::pos2(snap(rect.left() + x), snap(rect.top() + y));
-                                            let stroke = egui::Stroke::new(physical_width / scale, color);
-                                            let painter = ui.painter();
-                                            paint_bitfix_chip(painter, point, stroke);
+                                            let color = crate::gui::widget_style::list_glyph_color(ui, mc.enabled);
+                                            paint_bitfix_chip(ui, rect, color);
                                         }
                                         badge.on_hover_text(if local { "Local Bitfix Lua script" } else { "Remote Bitfix Lua script" });
                                         // Reuse Mods' clickable names, without profile selection behavior.
@@ -809,7 +650,7 @@ impl App {
                         if can_reorder && target.is_none()
                             && egui::DragAndDrop::payload::<BitfixScriptDrag>(ui.ctx()).is_some()
                         {
-                            target = bitfix_drop_slot(ui, row.rect, index);
+                            target = reorder_rows::drop_slot(ui, row.rect, index);
                         }
                     }
                     if let Some((slot, marker)) = target
@@ -821,7 +662,7 @@ impl App {
                             egui::DragAndDrop::clear_payload(ui.ctx());
                         }
                     }
-                    if can_reorder { bitfix_drag_auto_scroll(ui); }
+                    if can_reorder { reorder_rows::auto_scroll::<BitfixRows>(ui); }
                     if visible == 0 {
                         ui.weak(if filter.is_empty() {
                             "No Bitfix scripts added yet."
@@ -862,7 +703,7 @@ impl App {
                 }
                 Err(error) => {
                     if let Some(before) = before {
-                        *self.state.mod_data.deref_mut().deref_mut() = before;
+                        self.state.mod_data.bitfix_scripts = before;
                     }
                     self.status_state.last_action = Some(LastAction::failure(format!(
                         "Unable to save Bitfix script changes: {error}"

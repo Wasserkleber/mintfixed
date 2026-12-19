@@ -114,6 +114,78 @@
                     }
 
                     let toggle_from_menu;
+                    // Shared by rows with and without metadata: they differ only in the shown
+                    // name, the provider badge before it and the tags after it.
+                    macro_rules! copy_source_button {
+                        () => {
+                            if icon_buttons::copy_url_button(ui, issue_control_tint)
+                                .on_hover_text_at_pointer(if Drag::is_local_mod_path(&mc.spec.url) {
+                                    "Copy file path"
+                                } else {
+                                    "Copy URL"
+                                })
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(mc.spec.url.to_string());
+                                crate::gui::LastAction::queue_success(ui.ctx(), if Drag::is_local_mod_path(&mc.spec.url) {
+                                    "File path copied to clipboard".into()
+                                } else {
+                                    "Mod URL copied to clipboard".into()
+                                });
+                            }
+                        };
+                    }
+                    macro_rules! name_and_badges {
+                        ($name:expr) => {
+                            let search = searchable_text($name, &self.search.search_string, {
+                                TextFormat {
+                                    color: ui.visuals().hyperlink_color,
+                                    ..Default::default()
+                                }
+                            });
+
+                            let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
+                            row_tint.set(issue_tint);
+                            if mod_row_errors.has_error() || mod_row_errors.unavailable.is_some() {
+                                let tooltip = mod_row_errors.tooltip();
+                                let badge = if mod_row_errors.has_error() {
+                                    icon_buttons::mod_row_error_badge(ui)
+                                } else {
+                                    icon_buttons::mod_row_unavailable_badge(ui)
+                                };
+                                if icon_buttons::mod_row_issue_tooltip(badge, &tooltip, mod_row_errors.has_error()).clicked() {
+                                    ctx.open_badge_diagnostics = mod_row_errors.diagnostic();
+                                    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
+                                    ui.ctx().request_repaint();
+                                }
+                            } else if parent_enabled && enabled
+                                && let Some(tooltip) = updates.get(&mc.spec.url)
+                                && icon_buttons::mod_row_update_badge(ui, tooltip).clicked()
+                            {
+                                ctx.open_updates = true;
+                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));
+                                ui.ctx().request_repaint();
+                            }
+                            // Draw membership next to the name, before the trailing metadata tags.
+                            if sorting_config.is_some() && let Some(group) = group {
+                                let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());
+                                match sorted_group_label(ui, group, parent_enabled, tint) {
+                                    Some(ContextEntryAction::Toggle) => ctx.toggle_sorted_group = true,
+                                    Some(ContextEntryAction::Remove) => {
+                                        if let Some(index) = group_entry_id.and_then(|id| group_profile_indices.get(id)) {
+                                            ctx.btn_remove = Some((None, *index, GroupRemovalMode::Confirm));
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            if search.is_match && ctx.scroll_to_match {
+                                res.scroll_to_me(None);
+                                ctx.scroll_to_match = false;
+                            }
+                            toggle_from_menu = move_menu(ctx, &res, group, row_index, &mc.id, &mc.spec.url, enabled);
+                        };
+                    }
                     if let Some(info) = &info {
                         if info.provider == "file" {
                             ui.scope(|ui| {
@@ -195,21 +267,7 @@
                         }
                     });
 
-                        if icon_buttons::copy_url_button(ui, issue_control_tint)
-                            .on_hover_text_at_pointer(if Drag::is_local_mod_path(&mc.spec.url) {
-                                "Copy file path"
-                            } else {
-                                "Copy URL"
-                            })
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(mc.spec.url.to_string());
-                            crate::gui::LastAction::queue_success(ui.ctx(), if Drag::is_local_mod_path(&mc.spec.url) {
-                                "File path copied to clipboard".into()
-                            } else {
-                                "Mod URL copied to clipboard".into()
-                            });
-                        }
+                        copy_source_button!();
 
                         if enabled && parent_enabled {
                             // ModHub requirements can be fulfilled by one enabled alternative.
@@ -272,7 +330,7 @@
                                 ui.add(img);
                             }
                             "http" => {
-                                ui.label("ðŸŒ");
+                                ui.label("🌐");
                             }
                             "file" => {
                                 icon_buttons::folder_badge(ui, issue_control_tint);
@@ -280,53 +338,7 @@
                             _ => unimplemented!("unimplemented provider kind"),
                         }
 
-                        let search = searchable_text(&info.name, &self.search.search_string, {
-                            TextFormat {
-                                color: ui.visuals().hyperlink_color,
-                                ..Default::default()
-                            }
-                        });
-
-                        let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
-                        row_tint.set(issue_tint);
-                        if mod_row_errors.has_error() || mod_row_errors.unavailable.is_some() {
-                            let tooltip = mod_row_errors.tooltip();
-                            let badge = if mod_row_errors.has_error() {
-                                icon_buttons::mod_row_error_badge(ui)
-                            } else {
-                                icon_buttons::mod_row_unavailable_badge(ui)
-                            };
-                            if icon_buttons::mod_row_issue_tooltip(badge, &tooltip, mod_row_errors.has_error()).clicked() {
-                                ctx.open_badge_diagnostics = mod_row_errors.diagnostic();
-                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
-                                ui.ctx().request_repaint();
-                            }
-                        } else if parent_enabled && enabled
-                            && let Some(tooltip) = updates.get(&mc.spec.url)
-                            && icon_buttons::mod_row_update_badge(ui, tooltip).clicked()
-                        {
-                            ctx.open_updates = true;
-                            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));
-                            ui.ctx().request_repaint();
-                        }
-                        // Draw membership next to the name, before the trailing metadata tags.
-                        if sorting_config.is_some() && let Some(group) = group {
-                            let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());
-                            match sorted_group_label(ui, group, parent_enabled, tint) {
-                                Some(ContextEntryAction::Toggle) => ctx.toggle_sorted_group = true,
-                                Some(ContextEntryAction::Remove) => {
-                                    if let Some(index) = group_entry_id.and_then(|id| group_profile_indices.get(id)) {
-                                        ctx.btn_remove = Some((None, *index, GroupRemovalMode::Confirm));
-                                    }
-                                }
-                                None => {}
-                            }
-                        }
-                        if search.is_match && ctx.scroll_to_match {
-                            res.scroll_to_me(None);
-                            ctx.scroll_to_match = false;
-                        }
-                        toggle_from_menu = move_menu(ctx, &res, group, row_index, &mc.id, &mc.spec.url, enabled);
+                        name_and_badges!(&info.name);
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if let Some(description) = mc
@@ -347,69 +359,9 @@
                             );
                         });
                     } else {
-                        if icon_buttons::copy_url_button(ui, issue_control_tint)
-                            .on_hover_text_at_pointer(if Drag::is_local_mod_path(&mc.spec.url) {
-                                "Copy file path"
-                            } else {
-                                "Copy URL"
-                            })
-                            .clicked()
-                        {
-                            ui.ctx().copy_text(mc.spec.url.to_string());
-                            crate::gui::LastAction::queue_success(ui.ctx(), if Drag::is_local_mod_path(&mc.spec.url) {
-                                "File path copied to clipboard".into()
-                            } else {
-                                "Mod URL copied to clipboard".into()
-                            });
-                        }
+                        copy_source_button!();
 
-                        let search = searchable_text(&mc.spec.url, &self.search.search_string, {
-                            TextFormat {
-                                color: ui.visuals().hyperlink_color,
-                                ..Default::default()
-                            }
-                        });
-
-                        let res = Drag::select_name(ui, profile_name, &mc.id, search.job, &mc.spec.url, sorting_config.is_none());
-                        row_tint.set(issue_tint);
-                        if mod_row_errors.has_error() || mod_row_errors.unavailable.is_some() {
-                            let tooltip = mod_row_errors.tooltip();
-                            let badge = if mod_row_errors.has_error() {
-                                icon_buttons::mod_row_error_badge(ui)
-                            } else {
-                                icon_buttons::mod_row_unavailable_badge(ui)
-                            };
-                            if icon_buttons::mod_row_issue_tooltip(badge, &tooltip, mod_row_errors.has_error()).clicked() {
-                                ctx.open_badge_diagnostics = mod_row_errors.diagnostic();
-                                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-error-focus"), (mc.spec.clone(), Instant::now())));
-                                ui.ctx().request_repaint();
-                            }
-                        } else if parent_enabled && enabled
-                            && let Some(tooltip) = updates.get(&mc.spec.url)
-                            && icon_buttons::mod_row_update_badge(ui, tooltip).clicked()
-                        {
-                            ctx.open_updates = true;
-                            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("mintfixed-mod-update-focus"), mc.spec.url.clone()));
-                            ui.ctx().request_repaint();
-                        }
-                        // Draw membership next to the name, before the trailing metadata tags.
-                        if sorting_config.is_some() && let Some(group) = group {
-                            let tint = group_tint_snapshot.get(group).and_then(|tint| tint.as_deref());
-                            match sorted_group_label(ui, group, parent_enabled, tint) {
-                                Some(ContextEntryAction::Toggle) => ctx.toggle_sorted_group = true,
-                                Some(ContextEntryAction::Remove) => {
-                                    if let Some(index) = group_entry_id.and_then(|id| group_profile_indices.get(id)) {
-                                        ctx.btn_remove = Some((None, *index, GroupRemovalMode::Confirm));
-                                    }
-                                }
-                                None => {}
-                            }
-                        }
-                        if search.is_match && ctx.scroll_to_match {
-                            res.scroll_to_me(None);
-                            ctx.scroll_to_match = false;
-                        }
-                        toggle_from_menu = move_menu(ctx, &res, group, row_index, &mc.id, &mc.spec.url, enabled);
+                        name_and_badges!(&mc.spec.url);
                         if let Some(description) = mc
                             .description
                             .as_deref()

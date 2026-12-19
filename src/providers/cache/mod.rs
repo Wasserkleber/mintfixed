@@ -289,7 +289,6 @@ impl BlobCache {
 
     pub(super) fn verify(&self, blob: &BlobRef, expected: Option<&str>) -> bool {
         use sha2::{Digest, Sha256};
-        use std::io::Read;
         let Some(hash) = self.hash_of(blob) else {
             return false;
         };
@@ -300,15 +299,7 @@ impl BlobCache {
             return false;
         };
         let mut digest = Sha256::new();
-        let mut buffer = [0; 65536];
-        loop {
-            match file.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => digest.update(&buffer[..count]),
-                Err(_) => return false,
-            }
-        }
-        hex::encode(digest.finalize()) == hash
+        std::io::copy(&mut file, &mut digest).is_ok() && hex::encode(digest.finalize()) == hash
     }
 
     pub(super) fn get_path(&self, blob: &BlobRef) -> Option<PathBuf> {

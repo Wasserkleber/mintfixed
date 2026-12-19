@@ -894,7 +894,7 @@ impl PakFixDownload {
             }
             let path = staged.destination.to_str().ok_or("Unsupported local PAK path.")?.to_owned();
             let local_spec = ModSpecification::new(path);
-            let before = app.state.mod_data.deref().deref().clone();
+            let before = app.state.mod_data.snapshot();
             let mut next = before.clone();
             apply(&mut next, &profile_name, &job.item, &local_spec, &identities)?;
             let created = if staged.reuse_existing {
@@ -908,8 +908,7 @@ impl PakFixDownload {
                 true
             };
             *app.state.mod_data.deref_mut().deref_mut() = next;
-            if let Err(error) = app.state.mod_data.save() {
-                *app.state.mod_data.deref_mut().deref_mut() = before;
+            if let Err(error) = app.state.mod_data.save_or_restore(before) {
                 if created && let Err(cleanup) = std::fs::remove_file(&staged.destination) {
                     return Err(format!("Could not save mod list: {error}; could not remove downloaded PAK: {cleanup}"));
                 }
@@ -1363,7 +1362,7 @@ impl App {
                 handle,
                 state: DownloadJob {
                     folder,
-                    profile_id: scan.profile_id.clone(),
+                    profile_id: scan.profile_id,
                     revision,
                     item,
                     progress,

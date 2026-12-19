@@ -1,4 +1,3 @@
-// Main frame concern extracted from app/frame.rs; original statements and ordering preserved.
 use crate::gui::*;
 
 // A higher-priority window retains its state even if it is hidden for a frame.
@@ -39,10 +38,15 @@ impl App {
                 local_mod_folder.as_deref(),
             )
         {
-            self.state.mod_data.save().unwrap();
-            self.status_state.last_action = Some(LastAction::success(
-                "Relinked missing local mod file(s)".into(),
-            ));
+            self.status_state.last_action = Some(match self.state.mod_data.save() {
+                Ok(()) => LastAction::success("Relinked missing local mod file(s)".into()),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not save relinked local mod files");
+                    LastAction::failure(format!(
+                        "Relinked missing local mod file(s), but could not save the mod list: {error}"
+                    ))
+                }
+            });
             self.edit_history
                 .reset(&self.state.mod_data, self.state.mod_data.revision());
         }

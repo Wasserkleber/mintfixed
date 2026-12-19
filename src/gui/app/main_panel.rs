@@ -1,4 +1,3 @@
-// Main frame concern extracted from app/frame.rs; original statements and ordering preserved.
 use crate::gui::*;
 
 impl App {
@@ -67,9 +66,15 @@ impl App {
                 Some(profile_copy_button),
                 self.resolve_state.resolve_mod_rid.is_none() && self.pending_group_files == 0,
             );
+            // A failed save keeps the change in memory and reports it; the next
+            // successful save writes it. Never take the window down over it.
+            let mut save_error = None;
             if profile_toolbar_changed || group_changed {
                 Drag::clear_history_selection(ctx);
-                self.state.mod_data.save().unwrap();
+                if let Err(error) = self.state.mod_data.save() {
+                    tracing::warn!(%error, "Could not save profile or group change");
+                    save_error = Some(error);
+                }
                 self.edit_history.reset(&self.state.mod_data, self.state.mod_data.revision());
             }
             if let Some(message) = group_success {
@@ -83,6 +88,11 @@ impl App {
                     Ok(message) => LastAction::success(message),
                     Err(message) => LastAction::failure(message),
                 });
+            }
+            if let Some(error) = save_error {
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not save the mod list: {error}"
+                )));
             }
 
             let mut open_local_folder_import = false;
@@ -307,7 +317,7 @@ impl App {
                     egui::pos2(toolbar_bounds.left(), toolbar_rect.bottom()),
                     egui::pos2(toolbar_bounds.right(), toolbar_rect.bottom()),
                 ],
-                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
             );
             ui.add_space(Self::PAGE_HEADER_GAP);
 

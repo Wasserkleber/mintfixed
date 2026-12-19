@@ -535,7 +535,7 @@ pub(in crate::gui) fn color_menu_option(
             egui::pos2(rect.left() + 26.0, center_y),
             egui::Align2::LEFT_CENTER,
             label,
-            font.clone(),
+            font,
             foreground,
         );
         if selected {

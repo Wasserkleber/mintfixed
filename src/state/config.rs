@@ -79,6 +79,32 @@ impl<C: ConfigTrait> ConfigWrapper<C> {
         })
     }
 
+    /// A copy of the in-memory data to hand to [`Self::save_or_restore`].
+    pub(crate) fn snapshot(&self) -> <C as std::ops::Deref>::Target
+    where
+        C: std::ops::Deref,
+        <C as std::ops::Deref>::Target: Clone,
+    {
+        (*self.config).clone()
+    }
+
+    /// Save, or put `before` back when the save fails, so memory never holds an edit the
+    /// file does not.
+    pub(crate) fn save_or_restore(
+        &mut self,
+        before: <C as std::ops::Deref>::Target,
+    ) -> Result<(), StateError>
+    where
+        C: std::ops::DerefMut,
+        <C as std::ops::Deref>::Target: Sized,
+    {
+        let result = self.save();
+        if result.is_err() {
+            *self.config = before;
+        }
+        result
+    }
+
     pub fn revision(&self) -> u64 {
         self.save_revision
             .load(std::sync::atomic::Ordering::Relaxed)

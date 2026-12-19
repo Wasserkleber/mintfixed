@@ -1,6 +1,6 @@
 //! Snapshot file contents, validate mounts, and compare transfer manifests.
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::io::{self};
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -33,16 +33,7 @@ pub(super) fn fingerprint(path: &Path) -> io::Result<EntryKind> {
     }
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
-    let mut size = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-        size += n as u64;
-    }
+    let size = io::copy(&mut file, &mut hash)?;
     Ok(EntryKind::File {
         size,
         hash: hex::encode(hash.finalize()),

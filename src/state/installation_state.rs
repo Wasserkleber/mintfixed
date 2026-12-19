@@ -149,11 +149,13 @@ impl Fingerprint {
     ) -> Option<Self> {
         let entries = entries
             .iter()
-            .filter(|entry| config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
             .filter(|entry| {
-                config.native_mods_enabled || !crate::native_mods::is_native_spec(&entry.spec)
+                super::install_eligible(
+                    &entry.spec,
+                    config.bitfix_enabled,
+                    config.native_mods_enabled,
+                )
             })
-            .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
             .map(|entry| {
                 let local = !entry.spec.url.contains("://");
                 Some(Entry {
@@ -660,11 +662,13 @@ impl HistoryCapture {
             .try_ordered_install_entries(profile)
             .ok()?
             .into_iter()
-            .filter(|entry| bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
             .filter(|entry| {
-                state.config.native_mods_enabled || !crate::native_mods::is_native_spec(&entry.spec)
+                super::install_eligible(
+                    &entry.spec,
+                    bitfix_enabled,
+                    state.config.native_mods_enabled,
+                )
             })
-            .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
             .map(|entry| entry.spec.url)
             .collect();
         let mut configured = Vec::new();

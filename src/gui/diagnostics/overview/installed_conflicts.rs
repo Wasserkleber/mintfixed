@@ -61,7 +61,7 @@ pub(super) fn conflict_row_surface(
             .into_iter()
             .map(|(x, y)| center + egui::vec2(x, y))
             .collect(),
-        egui::Stroke::new(1.2, widget_style::secondary_text_color(visuals)),
+        egui::Stroke::new(1.2_f32, widget_style::secondary_text_color(visuals)),
     ));
     (response, open)
 }
@@ -230,7 +230,7 @@ pub(super) fn show_conflict_groups(
         if arrow_width >= 12.0 {
             let x = arrow_left + arrow_width / 2.0;
             let y = rect.center().y;
-            let stroke = egui::Stroke::new(1.0, muted);
+            let stroke = egui::Stroke::new(1.0_f32, muted);
             painter.line_segment([egui::pos2(x - 5.0, y), egui::pos2(x + 4.0, y)], stroke);
             painter.add(egui::Shape::line(
                 vec![
@@ -385,7 +385,7 @@ fn show_conflict_asset(
         egui::pos2(left, rect.top()),
         egui::pos2((rule_left - 6.0).max(left), rect.bottom()),
     ));
-    let name_galley = text_painter.layout_no_wrap(name.to_owned(), font.clone(), color);
+    let name_galley = text_painter.layout_no_wrap(name.to_owned(), font, color);
     let mut x = left + name_galley.size().x;
     text_painter.galley(
         egui::pos2(left, rect.center().y - name_galley.size().y / 2.0),

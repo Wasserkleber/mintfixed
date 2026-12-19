@@ -573,7 +573,7 @@ pub(super) fn version_tooltip(response: egui::Response, versions: &Versions) {
                 crate::gui::widget_style::paint_version_arrow(
                     ui.painter(),
                     rect,
-                    egui::Stroke::new(1.2, color),
+                    egui::Stroke::new(1.2_f32, color),
                 );
                 ui.colored_label(color, &versions.after);
             },
@@ -855,7 +855,7 @@ fn type_tag_cell(ui: &mut egui::Ui, tag: Option<&str>, row_height: f32) {
     painter.rect_stroke(
         pill,
         4.0,
-        egui::Stroke::new(1.0, border),
+        egui::Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
     painter.galley(
@@ -1018,6 +1018,40 @@ fn status_label(ui: &mut egui::Ui, status: &str) {
         .on_hover_text(hover);
 }
 
+fn group_count(
+    ui: &mut egui::Ui,
+    kind: &str,
+    mods: &[String],
+    expanded: &mut bool,
+    search_expands: bool,
+    affected_id: egui::Id,
+) {
+    let (singular, plural, explanation) = match kind {
+        "Deleted" => ("member", "members", "Former group members"),
+        "Updated" | "Edited" => ("change", "changes", "Recorded membership changes"),
+        "Added" | "Removed" => ("member", "members", "Recorded group members"),
+        _ => ("mod", "mods", "Affected group mods"),
+    };
+    let count = format!(
+        "{} {}",
+        mods.len(),
+        if mods.len() == 1 { singular } else { plural }
+    );
+    if mods.is_empty() {
+        ui.weak(count)
+            .on_hover_text("No members recorded; older entries may have incomplete details.");
+    } else if group_disclosure(ui, count, *expanded)
+        .on_hover_text(format!(
+            "{explanation}. Independent installation changes may also appear separately."
+        ))
+        .clicked()
+        && !search_expands
+    {
+        *expanded = !*expanded;
+        ui.data_mut(|data| data.insert_temp(affected_id, *expanded));
+    }
+}
+
 #[cfg(test)]
 mod preview_wording_tests {
     use super::*;
@@ -1142,39 +1176,5 @@ mod preview_wording_tests {
             preview_detail("A (version: Latest to Pinned (file 3))", Some("g")),
             "A (version: Latest to Pinned (file 3)) (group g)"
         );
-    }
-}
-
-fn group_count(
-    ui: &mut egui::Ui,
-    kind: &str,
-    mods: &[String],
-    expanded: &mut bool,
-    search_expands: bool,
-    affected_id: egui::Id,
-) {
-    let (singular, plural, explanation) = match kind {
-        "Deleted" => ("member", "members", "Former group members"),
-        "Updated" | "Edited" => ("change", "changes", "Recorded membership changes"),
-        "Added" | "Removed" => ("member", "members", "Recorded group members"),
-        _ => ("mod", "mods", "Affected group mods"),
-    };
-    let count = format!(
-        "{} {}",
-        mods.len(),
-        if mods.len() == 1 { singular } else { plural }
-    );
-    if mods.is_empty() {
-        ui.weak(count)
-            .on_hover_text("No members recorded; older entries may have incomplete details.");
-    } else if group_disclosure(ui, count, *expanded)
-        .on_hover_text(format!(
-            "{explanation}. Independent installation changes may also appear separately."
-        ))
-        .clicked()
-        && !search_expands
-    {
-        *expanded = !*expanded;
-        ui.data_mut(|data| data.insert_temp(affected_id, *expanded));
     }
 }

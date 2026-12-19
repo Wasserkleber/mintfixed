@@ -63,7 +63,8 @@ pub(in crate::gui) fn description_help_button(
                 ] {
                     visuals.weak_bg_fill = egui::Color32::from_gray(shade);
                     visuals.bg_fill = visuals.weak_bg_fill;
-                    visuals.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_gray(border));
+                    visuals.bg_stroke =
+                        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(border));
                     visuals.expansion = 0.0;
                 }
                 ui.add(

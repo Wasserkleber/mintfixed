@@ -103,6 +103,58 @@ struct Hashed {
 /// `Err(())` while a worker thread computes it; `Ok(None)` for a missing or unreadable file.
 type DisplaySha = Result<Option<Hashed>, ()>;
 
+/// What the DLLs page shows from disk. Read again only when [`crate::native_mods::page_stamp`]
+/// changes, so a frame costs a few metadata calls instead of several file reads and path
+/// canonicalizations.
+#[derive(Default)]
+struct DiskView {
+    installed: Vec<mint_lib::native_manifest::Entry>,
+    status: Option<(
+        crate::native_mods::Session,
+        Vec<crate::native_mods::StatusRow>,
+    )>,
+    ue4ss_published: Option<mint_lib::ue4ss_manifest::Manifest>,
+    elsewhere: bool,
+    /// Names of installed entries whose copy is on disk.
+    present: std::collections::HashSet<String>,
+}
+
+type DiskKey = (PathBuf, PathBuf, Vec<Option<(u64, SystemTime)>>);
+
+fn page_disk_view(
+    ctx: &egui::Context,
+    installation: &mint_lib::DRGInstallation,
+    data_dir: &Path,
+) -> std::sync::Arc<DiskView> {
+    let id = egui::Id::new("mintfixed-native-mods-disk-view");
+    let key: DiskKey = (
+        installation.root.clone(),
+        data_dir.to_path_buf(),
+        crate::native_mods::page_stamp(installation, data_dir),
+    );
+    if let Some((cached_key, view)) =
+        ctx.data(|d| d.get_temp::<(std::sync::Arc<DiskKey>, std::sync::Arc<DiskView>)>(id))
+        && *cached_key == key
+    {
+        return view;
+    }
+    let installed = crate::native_mods::installed(installation, data_dir);
+    let present = installed
+        .iter()
+        .filter(|e| crate::native_mods::copy_present(installation, data_dir, e))
+        .map(|e| e.name.clone())
+        .collect();
+    let view = std::sync::Arc::new(DiskView {
+        status: crate::native_mods::load_status(installation, data_dir),
+        ue4ss_published: crate::native_mods::published_ue4ss(installation, data_dir),
+        elsewhere: crate::native_mods::points_elsewhere(installation, data_dir),
+        installed,
+        present,
+    });
+    ctx.data_mut(|d| d.insert_temp(id, (std::sync::Arc::new(key), view.clone())));
+    view
+}
+
 /// SHA-256 of a DLL for the page, never for authorization (the page asks every frame). Keyed by
 /// size and mtime; a new stamp is hashed on a worker thread, so a frame never reads a file.
 fn display_sha(ctx: &egui::Context, path: &str) -> DisplaySha {
@@ -205,28 +257,18 @@ fn native_warning_icon(ui: &mut Ui, color: egui::Color32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let scale = ui.ctx().pixels_per_point();
-    let physical_width = (1.25 * scale).round().max(1.0);
-    // Odd-width strokes are centered on half-pixels, even-width strokes on whole pixels.
-    let offset = (physical_width % 2.0) * 0.5;
-    let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-    let point = |x: f32, y: f32| egui::pos2(snap(rect.left() + x), snap(rect.top() + y));
-    let stroke = egui::Stroke::new(physical_width / scale, color);
-    let painter = ui.painter();
-    painter.add(egui::Shape::line(
-        vec![
-            point(7.0, 2.5),
-            point(9.0, 2.5),
-            point(14.5, 12.5),
-            point(13.5, 14.0),
-            point(2.5, 14.0),
-            point(1.5, 12.5),
-            point(7.0, 2.5),
-        ],
-        stroke,
-    ));
-    painter.line_segment([point(8.0, 6.0), point(8.0, 9.0)], stroke);
-    painter.circle_filled(point(8.0, 11.5), physical_width * 0.55 / scale, color);
+    let icon = widget_style::PixelIcon::list_glyph(ui, rect, color);
+    icon.line(&[
+        (7.0, 2.5),
+        (9.0, 2.5),
+        (14.5, 12.5),
+        (13.5, 14.0),
+        (2.5, 14.0),
+        (1.5, 12.5),
+        (7.0, 2.5),
+    ]);
+    icon.segment((8.0, 6.0), (8.0, 9.0));
+    icon.dot_sized(8.0, 11.5, 0.55);
 }
 
 fn warning(ui: &mut Ui, title: &str) {
@@ -284,130 +326,9 @@ fn native_input_specs(input: &str) -> Result<Vec<ModSpecification>, &'static str
         .collect()
 }
 
-// Draw the DLL chip at list-icon size using Bitfix's pixel-aligned vector style.
-#[derive(Clone)]
-struct NativeDllDrag {
-    id: String,
-    press_origin: egui::Pos2,
-    row_origin: egui::Pos2,
-}
-
-fn native_dll_drag_handle(ui: &mut Ui, id: &str, row_origin: egui::Pos2, enabled: bool) {
-    // Same grip geometry as Drag::handle in the Mods list.
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(18.0, ui.spacing().interact_size.y),
-        if enabled {
-            egui::Sense::click_and_drag()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    let center = rect.center();
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    for offset in [-4.0, 0.0, 4.0] {
-        ui.painter().hline(
-            center.x - 5.0..=center.x + 5.0,
-            center.y + offset,
-            (1.5, color),
-        );
-    }
-    if enabled {
-        let response = response
-            .on_hover_cursor(egui::CursorIcon::Grab)
-            .on_hover_text("Drag to move");
-        if response.drag_started()
-            && let Some(press_origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            response.dnd_set_drag_payload(NativeDllDrag {
-                id: id.to_owned(),
-                press_origin,
-                row_origin,
-            });
-            ui.ctx().request_repaint();
-        }
-        if response.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-    } else {
-        response
-            .on_hover_text("Clear search and finish active operations to reorder standalone DLLs. Shared-group members retain their group order.");
-    }
-}
-
-fn paint_native_dll_drag_row(
-    ui: &mut Ui,
-    id: &str,
-    draw: impl FnOnce(&mut Ui) -> egui::Response,
-) -> egui::Response {
-    let Some(drag) =
-        egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx()).filter(|drag| drag.id == id)
-    else {
-        return draw(ui);
-    };
-    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
-        return draw(ui);
-    };
-    // Match Mods: paint the moving row above the list, but leave its original hitbox in place.
-    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("moving-native-dll-row"));
-    let painted = ui.scope_builder(egui::UiBuilder::new().layer_id(layer), |preview_ui| {
-        preview_ui.set_clip_rect(egui::Rect::EVERYTHING);
-        draw(preview_ui)
-    });
-    let current = painted.inner.rect.min;
-    let delta = (pointer - drag.press_origin) + (drag.row_origin - current);
-    ui.ctx()
-        .transform_layer_shapes(layer, egui::emath::TSTransform::from_translation(delta));
-    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    painted.inner
-}
-
-fn native_dll_drop_slot(ui: &Ui, rect: egui::Rect, index: usize) -> Option<(usize, egui::Rect)> {
-    let half_gap = ui.spacing().item_spacing.y * 0.5;
-    let mut hit = rect;
-    hit.min.y -= half_gap;
-    hit.max.y += half_gap;
-    if !ui.rect_contains_pointer(hit) {
-        return None;
-    }
-    let pointer = ui.ctx().pointer_interact_pos()?;
-    let after = pointer.y > rect.center().y;
-    let y = if after { rect.bottom() } else { rect.top() };
-    // Same rounded, inset insertion marker as the Mods list.
-    let marker = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, y),
-        egui::vec2((rect.width() - 16.0).max(0.0), 3.0),
-    );
-    Some((index + usize::from(after), marker))
-}
-
-fn native_dll_drag_auto_scroll(ui: &Ui) {
-    if egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx()).is_none() {
-        return;
-    }
-    let (pointer, down, dt) =
-        ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_down(), i.stable_dt));
-    let view = ui.clip_rect();
-    let Some(pointer) = pointer.filter(|p| view.contains(*p) && down) else {
-        return;
-    };
-    if view.height() <= 0.0 {
-        return;
-    }
-    // Same speed and edge band as the Mods list.
-    let band = 80.0_f32.min(view.height() * 0.45);
-    let top = ((view.top() + band - pointer.y) / band).clamp(0.0, 1.0);
-    let bottom = ((pointer.y - (view.bottom() - band)) / band).clamp(0.0, 1.0);
-    let delta = (top * top - bottom * bottom) * 2_400.0 * dt.clamp(0.0, 0.05);
-    if delta != 0.0 {
-        ui.scroll_with_delta(egui::vec2(0.0, delta));
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(16));
-    }
-}
+/// Marks drags in the DLL list.
+struct NativeDllRows;
+type NativeDllDrag = reorder_rows::RowDrag<NativeDllRows>;
 
 // Reorder only the standalone DLL slots. PAKs and shared-group entries retain
 // their exact positions; never mutate a shared group from this tab.
@@ -435,36 +356,21 @@ fn move_native_dll_slots<T>(items: &mut [T], slots: &[usize], from: usize, slot:
     true
 }
 
+// Draw the DLL chip at list-icon size using Bitfix's pixel-aligned vector style.
 fn native_row_glyph(ui: &mut Ui, enabled: bool) {
     let (rect, badge) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
-        let color = if enabled {
-            if ui.visuals().dark_mode {
-                egui::Color32::from_rgb(178, 155, 203)
-            } else {
-                egui::Color32::from_rgb(121, 89, 156)
-            }
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        let scale = ui.ctx().pixels_per_point();
-        let physical_width = (1.25 * scale).round().max(1.0);
-        let offset = (physical_width % 2.0) * 0.5;
-        let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-        let point = |x: f32, y: f32| egui::pos2(snap(rect.left() + x), snap(rect.top() + y));
-        let stroke = egui::Stroke::new(physical_width / scale, color);
-        let painter = ui.painter();
-        painter.rect_stroke(
-            egui::Rect::from_min_max(point(4.0, 4.0), point(12.0, 12.0)),
-            egui::CornerRadius::same(1),
-            stroke,
-            egui::StrokeKind::Middle,
+        let icon = widget_style::PixelIcon::list_glyph(
+            ui,
+            rect,
+            widget_style::list_glyph_color(ui, enabled),
         );
+        icon.outline((4.0, 4.0), (12.0, 12.0), 1);
         for p in [6.25, 9.75] {
-            painter.line_segment([point(p, 1.5), point(p, 4.0)], stroke);
-            painter.line_segment([point(p, 12.0), point(p, 14.5)], stroke);
-            painter.line_segment([point(1.5, p), point(4.0, p)], stroke);
-            painter.line_segment([point(12.0, p), point(14.5, p)], stroke);
+            icon.segment((p, 1.5), (p, 4.0));
+            icon.segment((p, 12.0), (p, 14.5));
+            icon.segment((1.5, p), (4.0, p));
+            icon.segment((12.0, p), (14.5, p));
         }
     }
     badge.on_hover_text("Local native DLL");
@@ -1083,17 +989,19 @@ impl App {
             .as_deref()
             .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
         let data_dir = self.state.dirs.data_dir.clone();
-        let installed = installation
+        let disk = installation
             .as_ref()
-            .map(|i| crate::native_mods::installed(i, &data_dir))
+            .map(|i| page_disk_view(ctx, i, &data_dir))
             .unwrap_or_default();
-        let status = installation
-            .as_ref()
-            .and_then(|i| crate::native_mods::load_status(i, &data_dir));
-        let ue4ss_published = installation
-            .as_ref()
-            .and_then(|i| crate::native_mods::published_ue4ss(i, &data_dir));
-        let library = self.ue4ss_library_view();
+        let DiskView {
+            installed,
+            status,
+            ue4ss_published,
+            present,
+            ..
+        } = &*disk;
+        let elsewhere = disk.elsewhere;
+        let library = self.ue4ss_library_view(ctx);
         let library_hint = ue4ss_library::mod_hint(
             &library,
             &self.state.config.native_mods_trusted,
@@ -1101,9 +1009,6 @@ impl App {
         );
         let ue4ss_mods = rows.iter().filter(|r| r.ue4ss && r.effective()).count();
         let mut library_action = None;
-        let elsewhere = installation
-            .as_ref()
-            .is_some_and(|i| crate::native_mods::points_elsewhere(i, &data_dir));
         let mut browse = false;
         let mut submit = false;
         let mut revoke_all = false;
@@ -1169,7 +1074,7 @@ impl App {
                 egui::Frame::new()
                     .fill(widget_style::blend(ui.visuals().panel_fill, warn_color, 7))
                     .stroke(egui::Stroke::new(
-                        1.0,
+                        1.0_f32,
                         widget_style::blend(ui.visuals().panel_fill, warn_color, 65),
                     ))
                     .corner_radius(4_u8)
@@ -1183,11 +1088,11 @@ impl App {
                                     let panel = ui.visuals().panel_fill;
                                     let widgets = &mut ui.visuals_mut().widgets;
                                     widgets.inactive.weak_bg_fill = widget_style::blend(panel, warn_color, 7);
-                                    widgets.inactive.bg_stroke = egui::Stroke::new(1.0, widget_style::blend(panel, warn_color, 45));
+                                    widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, widget_style::blend(panel, warn_color, 45));
                                     widgets.hovered.weak_bg_fill = widget_style::blend(panel, warn_color, 18);
-                                    widgets.hovered.bg_stroke = egui::Stroke::new(1.0, warn_color);
+                                    widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, warn_color);
                                     widgets.active.weak_bg_fill = widget_style::blend(panel, warn_color, 28);
-                                    widgets.active.bg_stroke = egui::Stroke::new(1.0, warn_color);
+                                    widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, warn_color);
                                     ui.add(egui::Button::new(RichText::new("Dismiss").color(warn_color)))
                                 }).inner
                                     .on_hover_text("Hide this warning until Mintfixed restarts")
@@ -1296,7 +1201,7 @@ impl App {
                         visible += 1;
                         let key = drag_key(&row.id);
                         let row_response = ui.push_id((&row.id, row.group.as_ref().map(|g| &g.1)), |ui| {
-                            paint_native_dll_drag_row(ui, &key, |ui| {
+                            reorder_rows::paint_row::<NativeDllRows>(ui, &key, |ui| {
                                 let row_origin = ui.next_widget_position();
                                 mod_list_style::show_removal_hover_row(ui, frame, |ui, removal_hover| {
                                 ui.set_min_width(ui.available_width());
@@ -1326,7 +1231,7 @@ impl App {
                                     (None, None) => "Not installed".to_owned(),
                                     (Some(e), _) => {
                                         let current = row.sha.as_deref() == Some(e.sha256.as_str());
-                                        let present = installation.as_ref().is_some_and(|i| crate::native_mods::copy_present(i, &data_dir, e));
+                                        let present = present.contains(&e.name);
                                         if !present {
                                             "Installed copy missing".to_owned()
                                         } else if !current {
@@ -1353,7 +1258,7 @@ impl App {
                                                 .on_hover_text("A UE4SS mod: it runs on the UE4SS library, which Mintfixed starts for it.");
                                         }
                                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                            native_dll_drag_handle(ui, &key, row_origin, can_reorder && row.group.is_none());
+                                            reorder_rows::drag_handle::<NativeDllRows>(ui, &key, row_origin, can_reorder && row.group.is_none(), "Clear search and finish active operations to reorder standalone DLLs. Shared-group members retain their group order.");
                                             let remove_hint = match &row.group {
                                                 Some((group, ..)) => format!("Remove from shared group {group}: from EVERY profile that uses it (asks first)"),
                                                 None => "Remove from this profile".to_owned(),
@@ -1420,7 +1325,7 @@ impl App {
                             && egui::DragAndDrop::payload::<NativeDllDrag>(ui.ctx()).is_some()
                             && let Some(index) = standalone.iter().position(|r| r.id == row.id)
                         {
-                            target = native_dll_drop_slot(ui, row_response.rect, index);
+                            target = reorder_rows::drop_slot(ui, row_response.rect, index);
                         }
                     }
                     if let Some((slot, marker)) = target
@@ -1434,7 +1339,7 @@ impl App {
                             egui::DragAndDrop::clear_payload(ui.ctx());
                         }
                     }
-                    if can_reorder { native_dll_drag_auto_scroll(ui); }
+                    if can_reorder { reorder_rows::auto_scroll::<NativeDllRows>(ui); }
                     if visible == 0 {
                         ui.weak(if filter.is_empty() { "No native DLL mods in this profile." } else { "No matching native mods." });
                     }
@@ -1681,7 +1586,7 @@ impl App {
                     let install_label = self.install_toolbar_label(pending, install_label);
                     let button = if pending {
                         mint_text_button(RichText::new(install_label).color(ui.visuals().warn_fg_color))
-                            .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color))
                     } else {
                         mint_text_button(install_label)
                     };

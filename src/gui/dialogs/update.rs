@@ -250,7 +250,7 @@ fn release_notes_icon(ui: &mut egui::Ui, url: String, newer: bool) {
             ui.painter().rect_stroke(
                 rect.shrink(1.0),
                 2.0,
-                egui::Stroke::new(1.0, green),
+                egui::Stroke::new(1.0_f32, green),
                 egui::StrokeKind::Inside,
             );
         }
@@ -342,7 +342,7 @@ impl App {
                             ui.colored_label(secondary, name);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if let Some(release) = release {
-                                    release_notes_icon(ui, release.url().to_string(), newer);
+                                    release_notes_icon(ui, release.url(), newer);
                                     let color = if newer {
                                         if release.prerelease { ui.visuals().warn_fg_color } else { green }
                                     } else { body };
@@ -400,7 +400,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if state.check_updates_rid.is_some() {
                             ui.spinner();
-                            ui.colored_label(secondary, "Checking updatesâ€¦");
+                            ui.colored_label(secondary, "Checking updates…");
                         } else if let Some(checked) = state.last_checked {
                             let seconds = checked.elapsed().unwrap_or_default().as_secs();
                             ui.colored_label(secondary, checked_age(seconds))

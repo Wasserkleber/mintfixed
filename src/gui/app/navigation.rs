@@ -200,7 +200,7 @@ fn navigation_tab(
         ui.painter().rect_stroke(
             rect.shrink(2.0),
             3.0,
-            egui::Stroke::new(1.0, accent),
+            egui::Stroke::new(1.0_f32, accent),
             egui::StrokeKind::Inside,
         );
     }
@@ -234,7 +234,7 @@ fn navigation_header(
             }
             let bounds = ui.max_rect();
             let divider =
-                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+                egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
             let previous = *active;
             let mut next = previous;
             let rects = ui
@@ -350,7 +350,7 @@ fn navigation_header(
             };
             let selected = rects[selected_index];
             let divider = egui::Stroke::new(
-                1.0,
+                1.0_f32,
                 crate::gui::widget_style::blend(divider.color, strip, 25),
             );
             let y = selected.bottom() - 0.5;

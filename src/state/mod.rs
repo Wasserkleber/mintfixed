@@ -23,6 +23,28 @@ pub use self::models::*;
 pub use self::operations::{InstallEntry, SelectionError};
 pub use self::persistence::State;
 
+/// Whether `spec` belongs to a component that is switched on: Bitfix scripts need Bitfix,
+/// DLL mods need native mod support. Everything else always does.
+pub(crate) fn component_enabled(
+    spec: &crate::providers::ModSpecification,
+    bitfix_enabled: bool,
+    native_mods_enabled: bool,
+) -> bool {
+    (bitfix_enabled || !crate::bitfix::is_patch_spec(spec))
+        && (native_mods_enabled || !crate::native_mods::is_native_spec(spec))
+}
+
+/// Whether the next installation installs `spec`. The one rule shared by installation,
+/// verification, update detection and Diagnostics, so they cannot disagree.
+pub(crate) fn install_eligible(
+    spec: &crate::providers::ModSpecification,
+    bitfix_enabled: bool,
+    native_mods_enabled: bool,
+) -> bool {
+    component_enabled(spec, bitfix_enabled, native_mods_enabled)
+        && mint_lib::mod_replacements::removal_for(spec).is_none()
+}
+
 /// Persisted identity; independent of names, list positions and mod URLs.
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
@@ -47,7 +69,7 @@ use crate::{
 use crate::{gui::SortBy, providers::ProviderError};
 use mint_lib::{DRGInstallation, mod_info::MetaConfig};
 
-fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 

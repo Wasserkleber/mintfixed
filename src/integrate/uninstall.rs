@@ -97,8 +97,7 @@ fn uninstall_modio(
             .whatever_context("failed to read game Mods directory")?
             .map(|f| {
                 let f = f.whatever_context("failed to read game Mods subdirectory")?;
-                Ok((!f.path().is_file())
-                    .then_some(f.file_name().to_string_lossy().to_string().to_string()))
+                Ok((!f.path().is_file()).then_some(f.file_name().to_string_lossy().to_string()))
             })
             .collect::<Result<Vec<Option<String>>, Whatever>>()?;
         let to_remove = HashSet::from_iter(ugc_section.iter().map(|(k, _)| k))

@@ -19,8 +19,6 @@ mod imports;
 use imports::folder_import;
 mod crashes;
 mod dialogs;
-// Keep the detached history renderer for its upcoming dedicated tab.
-#[allow(dead_code)]
 mod installation_history;
 use crashes::crash_history;
 use crashes::crash_notice;
@@ -30,6 +28,7 @@ mod widgets;
 use widgets::icon_buttons;
 use widgets::management_popup;
 use widgets::named_combobox;
+use widgets::reorder_rows;
 use widgets::search_field;
 use widgets::text_controls;
 use widgets::toggle_switch;

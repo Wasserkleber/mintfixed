@@ -1,4 +1,4 @@
-// GUI profile rows and group rendering. Extracted without changing behavior.
+// GUI profile rows and group rendering.
 use crate::gui::{dialogs::group_removal::GroupRemovalMode, *};
 
 // Cached unlisted mods are warnings, not installation failures.
@@ -386,7 +386,7 @@ impl App {
                 });
             if let Some(enabled) = bulk_enabled {
                 let ids = Drag::selected_ids(ui.ctx(), profile_name);
-                let before = self.state.mod_data.deref().deref().clone();
+                let before = self.state.mod_data.snapshot();
                 let mut changed = 0;
                 {
                     let ModData {
@@ -423,7 +423,7 @@ impl App {
                     }
                 }
                 if changed > 0 {
-                    match self.state.mod_data.save() {
+                    match self.state.mod_data.save_or_restore(before) {
                         Ok(()) => {
                             self.status_state.last_action = Some(LastAction::success(format!(
                                 "{} {changed} mods",
@@ -431,7 +431,6 @@ impl App {
                             )));
                         }
                         Err(error) => {
-                            *self.state.mod_data.deref_mut().deref_mut() = before;
                             self.status_state.last_action = Some(LastAction::failure(format!(
                                 "Could not save selection changes: {error}"
                             )));
@@ -994,7 +993,7 @@ impl App {
         if ui.is_enabled()
             && let Some((source, dest)) = ctx.menu_move.or(ctx.drag)
         {
-            let before = self.state.mod_data.deref().deref().clone();
+            let before = self.state.mod_data.snapshot();
             let destination_group = dest.group.clone();
             let selected_ids = if is_menu_move {
                 Vec::new()
@@ -1038,7 +1037,7 @@ impl App {
                         self.groups_to_open.insert((profile.to_owned(), name));
                         ui.ctx().request_repaint();
                     }
-                    match self.state.mod_data.save() {
+                    match self.state.mod_data.save_or_restore(before) {
                         Ok(()) => {
                             ctx.needs_save = false;
                             if let Some(action) = feedback {
@@ -1047,7 +1046,6 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                         Err(error) => {
-                            *self.state.mod_data.deref_mut().deref_mut() = before;
                             self.status_state.last_action =
                                 Some(LastAction::failure(format!("Could not save move: {error}")));
                         }

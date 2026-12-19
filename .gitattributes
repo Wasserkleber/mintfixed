@@ -1,1 +1,20 @@
+# Normalize text to LF in the repository; Git picks the checkout line ending.
+* text=auto
+
 *.sh text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Game assets, archives and test fixtures must reach the tests byte for byte.
+*.uasset binary
+*.uexp binary
+*.ubulk binary
+*.umap binary
+*.ushaderbytecode binary
+*.bin binary
+*.pak binary
+*.zip binary
+*.dll binary
+*.exe binary
+*.png binary
+*.ico binary

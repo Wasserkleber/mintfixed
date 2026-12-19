@@ -9,6 +9,13 @@ enum HistoryScope {
     Dlls,
 }
 
+/// Restore preview for the selected point, keyed by (entry ID, mod data
+/// revision, entries generation).
+type InlinePreview = (
+    (u64, u64, u64),
+    Result<installation_history::RestorePreview, String>,
+);
+
 #[derive(Default)]
 pub(in crate::gui) struct HistoryWindow {
     open: bool,
@@ -38,12 +45,7 @@ pub(in crate::gui) struct HistoryWindow {
     scope: HistoryScope,
     active_profile_id: Option<String>,
     selected: Option<usize>,
-    // Restore preview for the selected point: (entry ID, mod data revision,
-    // entries generation).
-    inline_preview: Option<(
-        (u64, u64, u64),
-        Result<installation_history::RestorePreview, String>,
-    )>,
+    inline_preview: Option<InlinePreview>,
     // Bumped whenever `entries` is replaced or edited, to invalidate caches.
     entries_generation: u64,
     // Which point matches the profile: (revision, generation) -> index.

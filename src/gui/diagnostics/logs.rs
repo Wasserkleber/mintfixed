@@ -70,7 +70,7 @@ fn file_group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     };
     painter.add(egui::Shape::line(
         points.to_vec(),
-        egui::Stroke::new(1.2, color),
+        egui::Stroke::new(1.2_f32, color),
     ));
     painter.text(
         egui::pos2(rect.left() + 22.0, y),
@@ -260,7 +260,7 @@ fn file_row(
         text_painter.rect_stroke(
             pill,
             4.0,
-            egui::Stroke::new(1.0, tag_border),
+            egui::Stroke::new(1.0_f32, tag_border),
             egui::StrokeKind::Inside,
         );
         text_painter.galley(

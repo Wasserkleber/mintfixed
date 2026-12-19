@@ -273,6 +273,20 @@ impl<'a> PixelIcon<'a> {
         }
     }
 
+    /// The 1.25-point list-glyph weight used by the Bitfix, DLL and Crash Reporter
+    /// glyphs, painted in `rect` as given (16 design units across).
+    pub(in crate::gui) fn list_glyph(ui: &'a Ui, rect: egui::Rect, color: Color32) -> Self {
+        let scale = ui.ctx().pixels_per_point();
+        let physical_width = (1.25 * scale).round().max(1.0);
+        Self {
+            painter: ui.painter(),
+            rect,
+            scale,
+            physical_width,
+            stroke: egui::Stroke::new(physical_width / scale, color),
+        }
+    }
+
     fn point(&self, x: f32, y: f32) -> egui::Pos2 {
         let offset = (self.physical_width % 2.0) * 0.5;
         let snap = |value: f32| ((value * self.scale - offset).round() + offset) / self.scale;
@@ -291,11 +305,44 @@ impl<'a> PixelIcon<'a> {
     }
 
     pub(in crate::gui) fn dot(&self, x: f32, y: f32) {
+        self.dot_sized(x, y, 0.75);
+    }
+
+    /// A filled dot whose radius is `factor` stroke widths.
+    pub(in crate::gui) fn dot_sized(&self, x: f32, y: f32, factor: f32) {
         self.painter.circle_filled(
             self.point(x, y),
-            self.stroke.width * 0.75,
+            self.stroke.width * factor,
             self.stroke.color,
         );
+    }
+
+    pub(in crate::gui) fn segment(&self, from: (f32, f32), to: (f32, f32)) {
+        self.painter.line_segment(
+            [self.point(from.0, from.1), self.point(to.0, to.1)],
+            self.stroke,
+        );
+    }
+
+    /// An outlined rectangle between two design-grid corners.
+    pub(in crate::gui) fn outline(&self, min: (f32, f32), max: (f32, f32), radius: u8) {
+        self.painter.rect_stroke(
+            egui::Rect::from_min_max(self.point(min.0, min.1), self.point(max.0, max.1)),
+            egui::CornerRadius::same(radius),
+            self.stroke,
+            egui::StrokeKind::Middle,
+        );
+    }
+}
+
+/// Colour of the small source glyph in the Bitfix and DLL rows.
+pub(in crate::gui) fn list_glyph_color(ui: &Ui, enabled: bool) -> Color32 {
+    if !enabled {
+        ui.visuals().weak_text_color()
+    } else if ui.visuals().dark_mode {
+        Color32::from_rgb(178, 155, 203)
+    } else {
+        Color32::from_rgb(121, 89, 156)
     }
 }
 
@@ -606,7 +653,7 @@ pub(in crate::gui) fn overview_header(
     };
     painter.add(egui::Shape::line(
         chevron.to_vec(),
-        egui::Stroke::new(1.2, secondary_text_color(visuals)),
+        egui::Stroke::new(1.2_f32, secondary_text_color(visuals)),
     ));
     icon(ui, painter, egui::pos2(rect.left() + 27., y), color);
     let status_font = egui::TextStyle::Small.resolve(ui.style());

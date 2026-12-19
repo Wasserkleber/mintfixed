@@ -545,43 +545,26 @@ impl App {
                     let (icon_rect, _) =
                         ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
                     if ui.is_rect_visible(icon_rect) {
-                        let scale = ui.ctx().pixels_per_point();
-                        let physical_width = (1.25 * scale).round().max(1.0);
-                        let offset = (physical_width % 2.0) * 0.5;
-                        let snap = |value: f32| ((value * scale - offset).round() + offset) / scale;
-                        let point = |x: f32, y: f32| {
-                            egui::pos2(snap(icon_rect.left() + x), snap(icon_rect.top() + y))
-                        };
-                        let stroke =
-                            egui::Stroke::new(physical_width / scale, ui.visuals().text_color());
-                        let painter = ui.painter();
+                        let icon = crate::gui::widget_style::PixelIcon::list_glyph(
+                            ui,
+                            icon_rect,
+                            ui.visuals().text_color(),
+                        );
                         // Monitor outline, fracture and stand, simplified for 16 px.
-                        painter.add(egui::Shape::line(
-                            vec![
-                                point(2.5, 2.0),
-                                point(13.5, 2.0),
-                                point(14.5, 3.0),
-                                point(14.5, 11.0),
-                                point(13.5, 12.0),
-                                point(2.5, 12.0),
-                                point(1.5, 11.0),
-                                point(1.5, 3.0),
-                                point(2.5, 2.0),
-                            ],
-                            stroke,
-                        ));
-                        painter.add(egui::Shape::line(
-                            vec![
-                                point(8.0, 2.0),
-                                point(6.5, 5.5),
-                                point(9.0, 6.5),
-                                point(7.0, 9.0),
-                                point(8.5, 12.0),
-                            ],
-                            stroke,
-                        ));
-                        painter.line_segment([point(8.0, 12.0), point(8.0, 14.5)], stroke);
-                        painter.line_segment([point(5.0, 14.5), point(11.0, 14.5)], stroke);
+                        icon.line(&[
+                            (2.5, 2.0),
+                            (13.5, 2.0),
+                            (14.5, 3.0),
+                            (14.5, 11.0),
+                            (13.5, 12.0),
+                            (2.5, 12.0),
+                            (1.5, 11.0),
+                            (1.5, 3.0),
+                            (2.5, 2.0),
+                        ]);
+                        icon.line(&[(8.0, 2.0), (6.5, 5.5), (9.0, 6.5), (7.0, 9.0), (8.5, 12.0)]);
+                        icon.segment((8.0, 12.0), (8.0, 14.5));
+                        icon.segment((5.0, 14.5), (11.0, 14.5));
                     }
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), height),
@@ -684,8 +667,8 @@ impl App {
     /// name Mintfixed exports to the reporter: the cached mod name, which for
     /// local files is the file name.
     fn disable_crashed_mod(&mut self, name: &str) {
-        use std::ops::{Deref, DerefMut};
-        let before = self.state.mod_data.deref().deref().clone();
+        use std::ops::DerefMut;
+        let before = self.state.mod_data.snapshot();
         let store = &self.state.store;
         let changed =
             super::disable_mod_everywhere(self.state.mod_data.deref_mut().deref_mut(), |mc| {
@@ -699,7 +682,7 @@ impl App {
             )));
             return;
         }
-        match self.state.mod_data.save() {
+        match self.state.mod_data.save_or_restore(before) {
             Ok(()) => {
                 self.profile_issues.clear();
                 self.install_state
@@ -710,7 +693,6 @@ impl App {
                 )));
             }
             Err(error) => {
-                *self.state.mod_data.deref_mut().deref_mut() = before;
                 self.status_state.last_action = Some(LastAction::failure(format!(
                     "Could not disable {name}: {error}"
                 )));
@@ -763,7 +745,7 @@ impl App {
                         mint_text_button(
                             egui::RichText::new(install_label).color(ui.visuals().warn_fg_color),
                         )
-                        .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                        .stroke(egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color))
                     } else {
                         mint_text_button(install_label)
                     };

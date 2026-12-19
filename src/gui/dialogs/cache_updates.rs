@@ -144,7 +144,7 @@ impl App {
                                     egui::vec2(arrow_width, height),
                                     egui::Sense::hover(),
                                 );
-                                let stroke = egui::Stroke::new(1.0, secondary);
+                                let stroke = egui::Stroke::new(1.0_f32, secondary);
                                 widget_style::paint_version_arrow(ui.painter(), arrow, stroke);
                                 let label = if change.before == change.after {
                                     format!("{} (new file)", change.after)

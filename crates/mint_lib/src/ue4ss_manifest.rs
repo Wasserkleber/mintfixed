@@ -27,7 +27,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::native_manifest::{is_safe_component, name_key};
+use crate::native_manifest::{is_safe_component, is_sha256, name_key};
 
 /// The manifest, in the installation's storage folder (see `native_manifest::DIR`).
 pub const MANIFEST: &str = "mint_ue4ss.txt";
@@ -117,10 +117,6 @@ pub struct Manifest {
     /// The generation folder's name, `ue4ss-<n>`.
     pub root: String,
     pub files: Vec<FileEntry>,
-}
-
-fn is_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `ue4ss-<digits>`, nothing else.
@@ -403,11 +399,7 @@ mod tests {
             ),
             (
                 "runtime under Mods",
-                ok.replace("file\truntime\t", "file\truntime\t").replacen(
-                    "UE4SS.dll",
-                    "Mods/UE4SS.dll",
-                    1,
-                ),
+                ok.replacen("UE4SS.dll", "Mods/UE4SS.dll", 1),
             ),
             ("unknown kind", ok.replace("\tmod\t", "\texec\t")),
             ("mod without source", ok.replace("C:\\mods\\Cool.dll", "-")),
@@ -478,7 +470,7 @@ mod tests {
 
     /// A stand-in hash: the file's text, so a test can name the "hash" it expects.
     fn text_hash(p: &Path) -> io::Result<String> {
-        Ok(std::fs::read_to_string(p)?)
+        std::fs::read_to_string(p)
     }
 
     #[test]

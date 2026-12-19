@@ -1,4 +1,3 @@
-// Main frame concern extracted from app/frame.rs; original statements and ordering preserved.
 use crate::gui::*;
 
 // All main tabs use the same bottom-toolbar geometry. Keep the existing
@@ -121,26 +120,26 @@ impl App {
         let launch_dialog_id = egui::Id::new("mintfixed_pending_installation_launch");
         if !self.main_tab.shows_mods_toolbar() {
             ctx.data_mut(|data| data.remove::<bool>(launch_dialog_id));
-            if self.main_tab == MainTab::Bitfix {
-                self.frame_bitfix_toolbar(ctx, pending_installation);
-            } else if self.main_tab == MainTab::History {
-                self.frame_history_toolbar(ctx, pending_installation);
-            } else if self.main_tab == MainTab::Diagnostics {
-                self.frame_diagnostics_toolbar(ctx, pending_installation);
-            } else if self.main_tab == MainTab::CrashReporter {
-                self.frame_crash_reporter_toolbar(ctx, pending_installation);
-            } else if self.main_tab == MainTab::NativeMods {
-                self.frame_native_mods_toolbar(ctx, pending_installation);
-            } else if self.main_tab == MainTab::Help {
-                self.frame_help_toolbar(ctx);
-            } else if self.main_tab == MainTab::Settings {
-                show_bottom_toolbar(ctx, "mintfixed_settings_toolbar", |ui| {
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        self.show_pak_fix_download_progress(ui);
-                        self.frame_install_cancel_controls(ui);
-                        self.frame_toolbar_status(ui, false);
+            match self.main_tab {
+                MainTab::Bitfix => self.frame_bitfix_toolbar(ctx, pending_installation),
+                MainTab::History => self.frame_history_toolbar(ctx, pending_installation),
+                MainTab::Diagnostics => self.frame_diagnostics_toolbar(ctx, pending_installation),
+                MainTab::CrashReporter => {
+                    self.frame_crash_reporter_toolbar(ctx, pending_installation)
+                }
+                MainTab::NativeMods => self.frame_native_mods_toolbar(ctx, pending_installation),
+                MainTab::Help => self.frame_help_toolbar(ctx),
+                MainTab::Settings => {
+                    show_bottom_toolbar(ctx, "mintfixed_settings_toolbar", |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            self.show_pak_fix_download_progress(ui);
+                            self.frame_install_cancel_controls(ui);
+                            self.frame_toolbar_status(ui, false);
+                        });
                     });
-                });
+                }
+                // Handled below: only the Mods tab shows the full toolbar.
+                MainTab::Mods => {}
             }
             return;
         }
@@ -187,7 +186,7 @@ impl App {
                                         RichText::new(install_label)
                                             .color(ui.visuals().warn_fg_color),
                                     )
-                                    .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                                    .stroke(egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color))
                                 } else {
                                     crate::gui::mint_text_button(install_label)
                                 };
@@ -319,7 +318,7 @@ impl App {
             let accent =
                 crate::gui::mod_list_style::swatch_color(Some("green"), ui.visuals().dark_mode);
             crate::gui::mint_text_button(RichText::new("Update cache").color(accent))
-                .stroke(egui::Stroke::new(1.0, accent))
+                .stroke(egui::Stroke::new(1.0_f32, accent))
         };
         if ui
             .add_enabled(
@@ -694,7 +693,9 @@ mod bottom_toolbar_tests {
                                             RichText::new("Install mods")
                                                 .color(ui.visuals().warn_fg_color),
                                         )
-                                        .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                                        .stroke(
+                                            egui::Stroke::new(1.0_f32, ui.visuals().warn_fg_color),
+                                        )
                                     } else {
                                         mint_text_button("Install mods")
                                     };

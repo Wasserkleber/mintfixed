@@ -301,12 +301,12 @@ pub(in crate::state) fn record_with_context_policy(
     policy: HistoryRetention,
     data: Option<&crate::state::ModData_v0_1_0>,
 ) -> Result<(), String> {
-    let _writer = lock_history_writer()?;
+    let writer = lock_history_writer()?;
     if selection.is_none() && !dir.join(FILE_NAME).exists() {
         return Ok(());
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let mut history = read_history_for_write(dir, &_writer)?;
+    let mut history = read_history_for_write(dir, &writer)?;
     let pruned = data.is_some_and(|data| prune_deleted_profiles(&mut history, data));
     match selection {
         Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
@@ -371,12 +371,12 @@ fn record_dll_history_inner(
     enabled: bool,
 ) -> Result<(), String> {
     let dir = &state.dirs.data_dir;
-    let _writer = lock_history_writer()?;
+    let writer = lock_history_writer()?;
     if !state.config.installation_history_enabled && !dir.join(FILE_NAME).exists() {
         return Ok(());
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let mut history = read_history_for_write(dir, &_writer)?;
+    let mut history = read_history_for_write(dir, &writer)?;
     let policy = state.config.installation_history_retention;
     let pruned = prune_deleted_profiles(&mut history, &state.mod_data);
     if !state.config.installation_history_enabled {
@@ -571,8 +571,8 @@ pub(crate) fn record_cache_update(
         return Ok(false);
     }
     fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let _writer = lock_history_writer()?;
-    let mut history = read_history_for_write(dir, &_writer)?;
+    let writer = lock_history_writer()?;
+    let mut history = read_history_for_write(dir, &writer)?;
     prune_deleted_profiles(&mut history, data);
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

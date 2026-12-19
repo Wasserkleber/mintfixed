@@ -235,11 +235,11 @@ pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui, reason: &UpdateTooltip) 
     ui.painter().rect_stroke(
         rect,
         4.0,
-        egui::Stroke::new(1.0, border),
+        egui::Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
     let center = egui::pos2(rect.left() + 10.5, rect.center().y);
-    let stroke = egui::Stroke::new(1.1, foreground);
+    let stroke = egui::Stroke::new(1.1_f32, foreground);
     let p = |x, y| center + egui::vec2(x, y);
     ui.painter()
         .line_segment([p(0.0, 4.0), p(0.0, -4.0)], stroke);
@@ -262,7 +262,7 @@ pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui, reason: &UpdateTooltip) 
                 ui.colored_label(foreground, installed);
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                let stroke = egui::Stroke::new(1.2, foreground);
+                let stroke = egui::Stroke::new(1.2_f32, foreground);
                 paint_version_arrow(ui.painter(), rect, stroke);
                 ui.colored_label(foreground, latest);
             }
@@ -320,7 +320,7 @@ fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
     ui.painter().rect_stroke(
         rect,
         4.0,
-        egui::Stroke::new(1.0, border),
+        egui::Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
     let icon_rect = egui::Rect::from_center_size(
@@ -335,7 +335,7 @@ fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
     } else {
         // Same ban glyph as the Diagnostics unavailable-mods section, drawn crisply.
         let center = icon_rect.center();
-        let stroke = egui::Stroke::new(1.0, foreground);
+        let stroke = egui::Stroke::new(1.0_f32, foreground);
         ui.painter().circle_stroke(center, 4.5, stroke);
         ui.painter().line_segment(
             [

@@ -2,10 +2,7 @@ use super::{Message, MessageHandle};
 use crate::gui::{App, LastAction, WindowProviderParameters, request_counter::RequestID};
 use crate::providers::{ModInfo, ModSpecification, ProviderError};
 use crate::state::{ModConfig, ModData_v0_1_0 as ModData, ModOrGroup};
-use std::{
-    collections::HashMap,
-    ops::{Deref, DerefMut},
-};
+use std::{collections::HashMap, ops::DerefMut};
 use tracing::error;
 
 #[derive(Debug)]
@@ -239,7 +236,7 @@ impl ResolveMods {
                 // Bitfix additions are global; they must not depend on a profile still existing.
                 match self.result {
                     Ok(_) => {
-                        let before = app.state.mod_data.deref().deref().clone();
+                        let before = app.state.mod_data.snapshot();
                         let mut added = 0;
                         for spec in self.specs {
                             let global = &mut app.state.mod_data.bitfix_scripts;
@@ -258,8 +255,7 @@ impl ResolveMods {
                                 added += 1;
                             }
                         }
-                        if let Err(error) = app.state.mod_data.save() {
-                            *app.state.mod_data.deref_mut().deref_mut() = before;
+                        if let Err(error) = app.state.mod_data.save_or_restore(before) {
                             app.status_state.last_action = Some(LastAction::failure(format!(
                                 "Could not save global Bitfix scripts: {error}"
                             )));
@@ -310,7 +306,7 @@ impl ResolveMods {
             };
             match self.result {
                 Ok(mut resolved_mods) => {
-                    let before = app.state.mod_data.deref().deref().clone();
+                    let before = app.state.mod_data.snapshot();
                     // `resolve_mods` returns a HashMap, so its iteration order cannot
                     // be used to reconstruct the order of pasted mods.
                     // Insert explicit mods in reverse order at index 0.
@@ -412,8 +408,7 @@ impl ResolveMods {
                             );
                         }
                     }
-                    if let Err(error) = app.state.mod_data.save() {
-                        *app.state.mod_data.deref_mut().deref_mut() = before;
+                    if let Err(error) = app.state.mod_data.save_or_restore(before) {
                         app.resolve_state.resolve_mod_rid = None;
                         app.status_state.last_action = Some(LastAction::failure(format!(
                             "Could not save additions: {error}"

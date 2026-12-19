@@ -22,6 +22,8 @@ pub(super) struct LibraryUi {
     /// The library as last scanned. `None`: scan again before showing it. Reset by every action
     /// on the library, so the page never hashes it per frame.
     view: Option<LibraryView>,
+    /// A scan running on a worker thread; hashing the library can take a while.
+    scan: Option<std::sync::mpsc::Receiver<LibraryView>>,
     review: Option<LibraryReview>,
     /// Which release the Download button fetches. Kept for the session only.
     channel: Channel,
@@ -30,6 +32,8 @@ pub(super) struct LibraryUi {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LibraryView {
+    /// Being hashed on a worker thread.
+    Checking,
     Missing,
     Present {
         tree: String,
@@ -102,6 +106,7 @@ pub(super) fn mod_hint(
         return Some("the UE4SS library is turned off");
     }
     match library {
+        LibraryView::Checking => Some("the UE4SS library is still being checked"),
         LibraryView::Missing => Some("the UE4SS library is not installed"),
         LibraryView::Unreadable(_) => Some("the UE4SS library cannot be read"),
         LibraryView::Present { tree, .. } => match library_trust(tree, trusted) {
@@ -161,14 +166,50 @@ fn scan_view(data_dir: &std::path::Path) -> LibraryView {
 }
 
 impl App {
-    /// The library, scanned at most once until an action on it resets the cache.
-    pub(super) fn ue4ss_library_view(&mut self) -> LibraryView {
-        if let Some(view) = &self.native_mods.library.view {
+    /// The library, scanned at most once until an action on it resets the cache. The scan
+    /// hashes every file, so it runs on a worker and the page shows `Checking` meanwhile.
+    pub(super) fn ue4ss_library_view(&mut self, ctx: &egui::Context) -> LibraryView {
+        let library = &mut self.native_mods.library;
+        if let Some(view) = &library.view {
             return view.clone();
         }
-        let view = scan_view(&self.state.dirs.data_dir);
-        self.native_mods.library.view = Some(view.clone());
-        view
+        if let Some(scan) = &library.scan {
+            match scan.try_recv() {
+                Ok(view) => {
+                    library.scan = None;
+                    library.view = Some(view.clone());
+                    return view;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return LibraryView::Checking,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => library.scan = None,
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (data_dir, ctx) = (self.state.dirs.data_dir.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new()
+            .name("ue4ss-library-scan".into())
+            .spawn(move || {
+                let _ = tx.send(scan_view(&data_dir));
+                ctx.request_repaint();
+            });
+        match spawned {
+            Ok(_) => {
+                library.scan = Some(rx);
+                LibraryView::Checking
+            }
+            Err(e) => {
+                let view =
+                    LibraryView::Unreadable(format!("Could not start the library scan: {e}"));
+                library.view = Some(view.clone());
+                view
+            }
+        }
+    }
+
+    /// Forget the scanned library, and any scan still running, after an action changed it.
+    fn invalidate_ue4ss_library_view(&mut self) {
+        self.native_mods.library.view = None;
+        self.native_mods.library.scan = None;
     }
 
     /// The section between the import panel and the DLL list. Returns what was clicked; the
@@ -184,6 +225,7 @@ impl App {
         let trusted = &self.state.config.native_mods_trusted;
         let mode = self.state.config.ue4ss_library_mode;
         let present = matches!(library, LibraryView::Present { .. });
+        let checking = matches!(library, LibraryView::Checking);
         let trust = match library {
             LibraryView::Present { tree, .. } => Some(library_trust(tree, trusted)),
             _ => None,
@@ -207,7 +249,7 @@ impl App {
                             }
                             if ui
                                 .add_enabled(
-                                    !matches!(library, LibraryView::Missing),
+                                    !matches!(library, LibraryView::Missing | LibraryView::Checking),
                                     mint_text_button("Review"),
                                 )
                                 .on_hover_text("Review the library's files and tree hash and manage its trust")
@@ -229,7 +271,7 @@ impl App {
                                     .response
                                     .on_hover_text(channel.hint());
                                 self.native_mods.library.channel = channel;
-                                let label = match (downloading, present) {
+                                let label = match (downloading, present || checking) {
                                     (true, _) => "Downloading...",
                                     (false, true) => "Update",
                                     (false, false) => "Download",
@@ -242,7 +284,7 @@ impl App {
                                     action = Some(LibraryAction::Download(channel));
                                 }
                             });
-                            let label = if present { "Replace..." } else { "Install UE4SS..." };
+                            let label = if present || checking { "Replace..." } else { "Install UE4SS..." };
                             if ui
                                 .add(mint_text_button(label))
                                 .on_hover_text("Or select a UE4SS release folder you already have: the one with UE4SS.dll, or its parent with the ue4ss folder. Mintfixed copies it into its own data folder and keeps only this newest copy. It must then be reviewed and trusted.")
@@ -275,6 +317,11 @@ impl App {
                             );
                             let weak = ui.visuals().weak_text_color();
                             let (text, color, hover) = match (library, trust) {
+                                (LibraryView::Checking, _) => (
+                                    "Checking...".to_owned(),
+                                    weak,
+                                    "Hashing the library's files.".to_owned(),
+                                ),
                                 (LibraryView::Missing, _) => (
                                     "Not installed".to_owned(),
                                     weak,
@@ -403,7 +450,7 @@ impl App {
 
     /// An import from a folder or a download: show the review of exactly what was copied.
     fn finish_ue4ss_import(&mut self, result: Result<(ue4ss::Imported, String), String>) {
-        self.native_mods.library.view = None;
+        self.invalidate_ue4ss_library_view();
         match result {
             Ok((imported, what)) => {
                 let files = imported.files.len();
@@ -426,7 +473,7 @@ impl App {
     /// Hash the library afresh: the dialog shows, and Trust records, what is on disk now.
     fn open_ue4ss_library_review(&mut self) {
         let dir = ue4ss::library_dir(&self.state.dirs.data_dir);
-        self.native_mods.library.view = None;
+        self.invalidate_ue4ss_library_view();
         let (tree, files) = match ue4ss::scan(&dir) {
             Ok(files) if files.iter().any(|(p, _)| p == manifest::RUNTIME_DLL) => {
                 (Ok(ue4ss::tree_sha256(&files)), files)
@@ -446,7 +493,7 @@ impl App {
 
     fn remove_ue4ss_library(&mut self) {
         let removed = ue4ss::remove_library(&self.state.dirs.data_dir);
-        self.native_mods.library.view = None;
+        self.invalidate_ue4ss_library_view();
         self.native_mods.library.review = None;
         // Revoke even if the delete failed: the trust is what lets an install stage it.
         if self
@@ -600,7 +647,7 @@ impl App {
             return;
         }
         let review = self.native_mods.library.review.take().unwrap();
-        self.native_mods.library.view = None;
+        self.invalidate_ue4ss_library_view();
         if trust && let Ok(tree) = review.tree {
             self.change_native_trust(
                 move |t| {

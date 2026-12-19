@@ -161,12 +161,12 @@ fn selected_specs(state: &State) -> Option<Vec<String>> {
             .ok()?
             .into_iter()
             .filter(|entry| {
-                state.config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec)
+                crate::state::install_eligible(
+                    &entry.spec,
+                    state.config.bitfix_enabled,
+                    state.config.native_mods_enabled,
+                )
             })
-            .filter(|entry| {
-                state.config.native_mods_enabled || !crate::native_mods::is_native_spec(&entry.spec)
-            })
-            .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
             .map(|entry| entry.spec.url)
             .collect(),
     )

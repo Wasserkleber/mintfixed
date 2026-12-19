@@ -78,9 +78,7 @@ pub(in crate::gui) fn install_spec_eligible(
     native_mods_enabled: bool,
     bitfix_enabled: bool,
 ) -> bool {
-    (native_mods_enabled || !crate::native_mods::is_native_spec(spec))
-        && (bitfix_enabled || !crate::bitfix::is_patch_spec(spec))
-        && mint_lib::mod_replacements::removal_for(spec).is_none()
+    crate::state::install_eligible(spec, bitfix_enabled, native_mods_enabled)
 }
 
 impl App {

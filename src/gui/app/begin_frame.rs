@@ -1,4 +1,3 @@
-// Main frame concern extracted from app/frame.rs; original statements and ordering preserved.
 use crate::gui::*;
 
 impl App {

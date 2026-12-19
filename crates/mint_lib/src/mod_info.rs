@@ -332,7 +332,9 @@ mod server_list_string_tests {
                 ("Alpha", ApprovalStatus::Sandbox)
             ])
             .to_server_list_string(),
-            "mint;1.2.3;V;mintfixed;V;Zed;S;Alpha"
+            // Real mods keep the released order: Sandbox, Approved, Verified,
+            // then by name.
+            "mint;1.2.3;V;mintfixed;S;Alpha;V;Zed"
         );
     }
 

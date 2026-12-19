@@ -222,7 +222,7 @@ fn paint_version_conflict_tooltip(
     painter.rect_stroke(
         bounds,
         5_u8,
-        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
     for (y, h, inset, galley, tint, stripe) in lines {
@@ -744,7 +744,7 @@ fn paint_dependency_tooltip(ui: &Ui, id: egui::Id, rect: egui::Rect, row: &Depen
     painter.rect_stroke(
         bounds,
         5_u8,
-        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
     for (y, row_height, inset, galley, color, stripe) in lines {
@@ -987,7 +987,7 @@ impl App {
             tracing::warn!("Newest cached file for mod {mod_id} changed before resolution");
             return;
         }
-        let before = self.state.mod_data.deref().deref().clone();
+        let before = self.state.mod_data.snapshot();
         let store = &self.state.store;
         let changed = crate::mod_identity::disable_older_version_entries(
             self.state.mod_data.deref_mut().deref_mut(),
@@ -1000,7 +1000,7 @@ impl App {
             tracing::warn!("Version conflict for mod {mod_id} changed before resolution");
             return;
         }
-        match self.state.mod_data.save() {
+        match self.state.mod_data.save_or_restore(before) {
             Ok(()) => {
                 self.profile_issues.remove(profile);
                 self.status_state.last_action = Some(LastAction::success(format!(
@@ -1010,7 +1010,6 @@ impl App {
                 )));
             }
             Err(error) => {
-                *self.state.mod_data.deref_mut().deref_mut() = before;
                 tracing::error!(
                     "Could not save version conflict resolution for mod {mod_id}, file {newest}: {error}"
                 );

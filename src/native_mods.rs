@@ -771,6 +771,30 @@ pub fn points_elsewhere(installation: &DRGInstallation, data_dir: &Path) -> bool
         && !points_to(installation, &storage_dir(data_dir, installation))
 }
 
+/// Size and modification time of every file the DLLs page reads, plus the storage folder
+/// itself (its time changes when a copy is added or removed). When this is unchanged, nothing
+/// that [`installed`], [`load_status`], [`published_ue4ss`], [`points_elsewhere`] or
+/// [`copy_present`] report can have changed, so the page reads the files only when it differs.
+pub fn page_stamp(
+    installation: &DRGInstallation,
+    data_dir: &Path,
+) -> Vec<Option<(u64, std::time::SystemTime)>> {
+    let dir = storage_dir(data_dir, installation);
+    [
+        bootstrap_path(installation),
+        dir.join(MANIFEST),
+        dir.join(STATUS),
+        dir.join(mint_lib::ue4ss_manifest::MANIFEST),
+        dir,
+    ]
+    .iter()
+    .map(|path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    })
+    .collect()
+}
+
 /// Whether the installed copy for `entry` is on disk (it can vanish, or be held aside).
 pub fn copy_present(installation: &DRGInstallation, data_dir: &Path, entry: &Entry) -> bool {
     storage_dir(data_dir, installation)

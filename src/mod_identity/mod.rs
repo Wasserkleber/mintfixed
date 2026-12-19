@@ -26,7 +26,6 @@ impl Artifact {
 /// Re-read on each add/install; a filename or timestamp is not content identity.
 pub(crate) fn local_digest(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
-    use std::io::Read;
     let path = std::fs::canonicalize(path)?;
     let mut file = std::fs::File::open(&path)?;
     let before = file.metadata()?;
@@ -34,14 +33,7 @@ pub(crate) fn local_digest(path: &std::path::Path) -> std::io::Result<[u8; 32]> 
         return Err(std::io::Error::other("Expected a regular file"));
     }
     let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
+    std::io::copy(&mut file, &mut digest)?;
     let after = std::fs::metadata(&path)?;
     if before.len() != after.len() || before.modified()? != after.modified()? {
         return Err(std::io::Error::other(

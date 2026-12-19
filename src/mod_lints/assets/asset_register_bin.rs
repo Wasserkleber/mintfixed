@@ -18,7 +18,7 @@ impl Lint for AssetRegisterBinLint {
                 && filename == "AssetRegistry.bin"
             {
                 asset_register_bin_mods
-                    .entry(mod_spec.clone())
+                    .entry(mod_spec)
                     .and_modify(|paths: &mut BTreeSet<String>| {
                         paths.insert(normalized_path.clone());
                     })

@@ -442,8 +442,8 @@ fn mirror_file(native_path: &Path, name: &str) -> Result<(), StateError> {
         // Remember the last actual publication if an earlier commit was interrupted.
         if old_digest.as_ref() == pending.as_ref() && pending.is_some() {
             match name {
-                SHARED_CONFIG => baseline.config = old_digest.clone(),
-                _ => baseline.mod_data = old_digest.clone(),
+                SHARED_CONFIG => baseline.config = old_digest,
+                _ => baseline.mod_data = old_digest,
             }
         }
         match name {

@@ -85,30 +85,6 @@ pub(super) fn changed_selection_keys(before: &[SelectedMod], after: &[SelectedMo
 }
 
 #[cfg(test)]
-mod moved_tests {
-    #[test]
-    fn one_mod_jumping_far_is_one_move() {
-        // Mod at old rank 2 now loads last; everything else kept its order.
-        let moved = super::moved_flags(&[1, 3, 4, 5, 6, 2]);
-        assert_eq!(moved, [false, false, false, false, false, true]);
-    }
-
-    #[test]
-    fn unchanged_order_has_no_moves() {
-        assert!(super::moved_flags(&[1, 2, 3]).iter().all(|moved| !moved));
-        assert!(super::moved_flags(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_swap_is_one_move() {
-        assert_eq!(
-            super::moved_flags(&[2, 1]).iter().filter(|m| **m).count(),
-            1
-        );
-    }
-}
-
-#[cfg(test)]
 pub(super) fn differences(before: &[SelectedMod], after: &[SelectedMod]) -> Vec<Change> {
     contextual_differences(before, after, None, None)
 }
@@ -298,4 +274,28 @@ pub(super) fn sourced_keys(changes: &[SourcedChange]) -> Vec<String> {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod moved_tests {
+    #[test]
+    fn one_mod_jumping_far_is_one_move() {
+        // Mod at old rank 2 now loads last; everything else kept its order.
+        let moved = super::moved_flags(&[1, 3, 4, 5, 6, 2]);
+        assert_eq!(moved, [false, false, false, false, false, true]);
+    }
+
+    #[test]
+    fn unchanged_order_has_no_moves() {
+        assert!(super::moved_flags(&[1, 2, 3]).iter().all(|moved| !moved));
+        assert!(super::moved_flags(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_swap_is_one_move() {
+        assert_eq!(
+            super::moved_flags(&[2, 1]).iter().filter(|m| **m).count(),
+            1
+        );
+    }
 }

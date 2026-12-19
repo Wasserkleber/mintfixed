@@ -42,8 +42,8 @@ fn compact_missing_local_file_details(details: &str) -> String {
             continue;
         }
         preceding_context_path = trimmed
-            .split_once(" â€” profile ")
-            .or_else(|| trimmed.split_once(" â€” group "))
+            .split_once(" — profile ")
+            .or_else(|| trimmed.split_once(" — group "))
             .and_then(|(path, _)| missing_local_path_key(path));
         result.push(line);
     }
@@ -256,16 +256,16 @@ mod missing_local_status_compaction_tests {
         let original = concat!(
             "Installation blocked: 2 enabled local files are missing.\n\n",
             "Relocate, disable or replace the files.\n\n",
-            "\\\\?\\C:\\mods\\alpha.pak â€” profile \"test\", group \"t\"\n\n",
+            "\\\\?\\C:\\mods\\alpha.pak — profile \"test\", group \"t\"\n\n",
             "C:\\mods\\alpha.pak\n\n",
-            "C:\\mods\\beta.zip â€” profile \"test\", group \"t\"\n\n",
+            "C:\\mods\\beta.zip — profile \"test\", group \"t\"\n\n",
             "C:\\mods\\beta.zip"
         );
         let expected = concat!(
             "Installation blocked: 2 enabled local files are missing.\n\n",
             "Relocate, disable or replace the files.\n\n",
-            "\\\\?\\C:\\mods\\alpha.pak â€” profile \"test\", group \"t\"\n\n",
-            "C:\\mods\\beta.zip â€” profile \"test\", group \"t\""
+            "\\\\?\\C:\\mods\\alpha.pak — profile \"test\", group \"t\"\n\n",
+            "C:\\mods\\beta.zip — profile \"test\", group \"t\""
         );
         assert_eq!(compact_missing_local_file_details(original), expected);
     }
@@ -274,16 +274,16 @@ mod missing_local_status_compaction_tests {
     fn preserves_different_files_and_multiple_profile_occurrences() {
         let original = concat!(
             "Installation blocked: 3 enabled local files are missing.\n\n",
-            "C:\\mods\\alpha.pak â€” profile \"one\"\n\n",
+            "C:\\mods\\alpha.pak — profile \"one\"\n\n",
             "C:\\mods\\beta.pak\n\n",
-            "C:\\mods\\alpha.pak â€” profile \"two\"\n\n",
+            "C:\\mods\\alpha.pak — profile \"two\"\n\n",
             "C:\\mods\\alpha.pak"
         );
         let expected = concat!(
             "Installation blocked: 3 enabled local files are missing.\n\n",
-            "C:\\mods\\alpha.pak â€” profile \"one\"\n\n",
+            "C:\\mods\\alpha.pak — profile \"one\"\n\n",
             "C:\\mods\\beta.pak\n\n",
-            "C:\\mods\\alpha.pak â€” profile \"two\""
+            "C:\\mods\\alpha.pak — profile \"two\""
         );
         assert_eq!(compact_missing_local_file_details(original), expected);
     }
@@ -293,33 +293,33 @@ mod missing_local_status_compaction_tests {
         let original = concat!(
             "Installation blocked: 1 enabled local file is missing.\n\n",
             "Relocate, disable or replace these local mod entries, then retry. Your saved entries and existing installation have not been changed.\n\n",
-            "\\\\?\\C:\\mods\\CustomMissionSelector_S6.pak â€” profile \"test3\"\n\n",
+            "\\\\?\\C:\\mods\\CustomMissionSelector_S6.pak — profile \"test3\"\n\n",
             "\\\\?\\C:\\mods\\CustomMissionSelector_S6.pak"
         );
         let expected = concat!(
             "Installation blocked: 1 enabled local file is missing.\n\n",
             "Relocate, disable or replace these local mod entries, then retry. Your saved entries and existing installation have not been changed.\n\n",
-            "\\\\?\\C:\\mods\\CustomMissionSelector_S6.pak â€” profile \"test3\""
+            "\\\\?\\C:\\mods\\CustomMissionSelector_S6.pak — profile \"test3\""
         );
         assert_eq!(compact_missing_local_file_details(original), expected);
     }
 
     #[test]
     fn also_removes_duplicate_without_blank_line() {
-        let original = "Installation blocked: 1 enabled local file is missing.\n\nC:\\mods\\a.pak â€” profile \"x\"\nC:\\mods\\a.pak";
-        let expected = "Installation blocked: 1 enabled local file is missing.\n\nC:\\mods\\a.pak â€” profile \"x\"";
+        let original = "Installation blocked: 1 enabled local file is missing.\n\nC:\\mods\\a.pak — profile \"x\"\nC:\\mods\\a.pak";
+        let expected = "Installation blocked: 1 enabled local file is missing.\n\nC:\\mods\\a.pak — profile \"x\"";
         assert_eq!(compact_missing_local_file_details(original), expected);
     }
 
     #[test]
     fn leaves_unrelated_status_messages_unchanged() {
-        let original = "Cache updated.\n\nC:\\mods\\a.pak â€” profile \"x\"\n\nC:\\mods\\a.pak";
+        let original = "Cache updated.\n\nC:\\mods\\a.pak — profile \"x\"\n\nC:\\mods\\a.pak";
         assert_eq!(compact_missing_local_file_details(original), original);
     }
 
     #[test]
     fn is_idempotent() {
-        let original = "Installation blocked: 1 enabled local file is missing.\n\nC:\\mods\\a.pak â€” profile \"x\"\n\nC:\\mods\\a.pak";
+        let original = "Installation blocked: 1 enabled local file is missing.\n\nC:\\mods\\a.pak — profile \"x\"\n\nC:\\mods\\a.pak";
         let compacted = compact_missing_local_file_details(original);
         assert_eq!(compact_missing_local_file_details(&compacted), compacted);
     }
