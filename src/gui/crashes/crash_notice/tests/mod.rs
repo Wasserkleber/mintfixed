@@ -488,7 +488,7 @@ fn crash_notice_keeps_all_reported_candidates() {
 }
 
 #[test]
-fn crash_notice_keeps_all_static_names_and_reports_upstream_omissions() {
+fn crash_notice_keeps_all_static_names() {
     let mut body = format!("{STATIC_MARKER}\nanalysis.ownership : verified_current_installation\n");
     for i in 1..=7 {
         body.push_str(&format!(
@@ -502,9 +502,26 @@ fn crash_notice_keeps_all_static_names_and_reports_upstream_omissions() {
     let info = parse_static_evidence(&body);
     assert_eq!(info.imports.len(), 7);
     assert_eq!(info.owners.len(), 7);
-    assert!(!info.report_omitted);
-    body.push_str("symbol_match.omitted : 2\n");
-    assert!(parse_static_evidence(&body).report_omitted);
+}
+
+#[test]
+fn static_evidence_keeps_entries_past_former_display_caps() {
+    let mut body = format!("{STATIC_MARKER}\nanalysis.ownership : verified_current_installation\n");
+    for i in 1..=40 {
+        body.push_str(&format!(
+            "static_mod_evidence.export_definition[{i}].mod : Def {i} (integration_order={i})\n"
+        ));
+        body.push_str(&format!(
+            "static_write[{i}].ownership : effective\nstatic_write[{i}].mod : Writer {i}\n"
+        ));
+        body.push_str(&format!(
+            "frame_map[{i}].ownership : effective\nframe_map[{i}].mod : Frame {i}\n"
+        ));
+    }
+    let info = parse_static_evidence(&body);
+    assert_eq!(info.exports.len(), 40);
+    assert_eq!(info.writes.len(), 40);
+    assert_eq!(info.owners.len(), 80);
 }
 
 // Minimal, de-identified fixture retaining the actual 1.8.1 report fields from
@@ -673,4 +690,32 @@ fn modern_stale_copy_updates_existing_popup_after_triage() {
     assert!(events.iter().any(|event| matches!(event,
         CrashEvent::Info(_, info) if info.stale_copies.len() == 1 && info.stale_copies[0].target_related
     )));
+}
+
+#[test]
+fn crash_error_splits_sentence_from_engine_tags() {
+    assert_eq!(
+        split_error(
+            "LowLevelFatalError [File:Unknown] [Line: 3159]  Could not find SuperStruct ModManifest_C to create EmmManifest_C",
+            true,
+        ),
+        (
+            "Could not find SuperStruct ModManifest_C to create EmmManifest_C".to_owned(),
+            "LowLevelFatalError · line 3159".to_owned(),
+        )
+    );
+    assert_eq!(
+        split_error("ACCESS_VIOLATION Access: read at 0x0", false),
+        (
+            "Access: read at 0x0".to_owned(),
+            "ACCESS_VIOLATION".to_owned()
+        )
+    );
+    assert_eq!(
+        split_error("Failed to find function Foo in Bar", true),
+        (
+            "Failed to find function Foo in Bar".to_owned(),
+            "Assertion failed".to_owned()
+        )
+    );
 }

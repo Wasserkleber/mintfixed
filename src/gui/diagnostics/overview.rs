@@ -322,38 +322,7 @@ impl OverviewRow {
     }
 }
 
-#[derive(Clone, Copy)]
-enum RowTone {
-    Neutral,
-    Healthy,
-    Info,
-    Warning,
-    Error,
-}
-
-impl RowTone {
-    fn color(self, visuals: &egui::Visuals) -> Color32 {
-        match self {
-            Self::Neutral => widget_style::secondary_text_color(visuals),
-            Self::Healthy => {
-                if visuals.dark_mode {
-                    Color32::from_rgb(145, 183, 157)
-                } else {
-                    Color32::from_rgb(40, 105, 66)
-                }
-            }
-            Self::Info => {
-                if visuals.dark_mode {
-                    Color32::from_rgb(140, 172, 199)
-                } else {
-                    Color32::from_rgb(49, 91, 126)
-                }
-            }
-            Self::Warning => visuals.warn_fg_color,
-            Self::Error => visuals.error_fg_color,
-        }
-    }
-}
+use widget_style::RowTone;
 
 fn pak_fix_header_button(
     ui: &Ui,

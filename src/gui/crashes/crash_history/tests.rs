@@ -385,3 +385,63 @@ fn history_summary_prioritizes_verified_incompatible_mod() {
         "Potential incompatibility: StayInMyHands!.pak"
     );
 }
+
+#[test]
+fn disable_mod_everywhere_covers_profiles_groups_and_overrides() {
+    use crate::state::{MemberOverrides, ModConfig, ModData, ModOrGroup};
+    use mint_lib::mod_info::ModSpecification;
+    let config = |url: &str, enabled: bool| ModConfig {
+        id: crate::state::new_id(),
+        spec: ModSpecification::new(url.into()),
+        description: None,
+        required: false,
+        member_id: None,
+        enabled,
+        priority: 0,
+    };
+    let mut data = ModData::default();
+    let mut member = config("/mods/bad.pak", false);
+    let mut overrides = MemberOverrides::default();
+    // Disabled by default but switched on in this profile only.
+    overrides.set(&mut member, true);
+    data.groups.get_mut("default").unwrap().mods.push(member);
+    let default = data.profiles.get_mut("default").unwrap();
+    default
+        .mods
+        .push(ModOrGroup::Individual(config("/mods/bad.pak", true)));
+    default
+        .mods
+        .push(ModOrGroup::Individual(config("/mods/good.pak", true)));
+    default.mods.push(ModOrGroup::Group {
+        id: crate::state::new_id(),
+        group_name: "default".into(),
+        enabled: true,
+        member_overrides: overrides,
+    });
+    let mut other = default.clone();
+    other.id = crate::state::new_id();
+    data.profiles.insert("other".into(), other);
+
+    let changed = disable_mod_everywhere(&mut data, |mc| mc.spec.url.ends_with("bad.pak"));
+    // Two individual entries and the group member enabled in both profiles.
+    assert_eq!(changed, 4);
+    for profile in data.profiles.values() {
+        for item in &profile.mods {
+            match item {
+                ModOrGroup::Individual(mc) => {
+                    assert_eq!(mc.enabled, mc.spec.url.ends_with("good.pak"));
+                }
+                ModOrGroup::Group {
+                    member_overrides, ..
+                } => {
+                    let member = &data.groups["default"].mods[0];
+                    assert!(!member_overrides.enabled(member));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        disable_mod_everywhere(&mut data, |mc| mc.spec.url.ends_with("bad.pak")),
+        0
+    );
+}

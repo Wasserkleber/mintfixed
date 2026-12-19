@@ -2,14 +2,7 @@
 use crate::gui::*;
 
 pub(super) fn mini_toolbar(ui: &Ui) -> egui::Frame {
-    egui::Frame::new()
-        .fill(crate::gui::widget_style::blend(
-            ui.visuals().panel_fill,
-            ui.visuals().text_color(),
-            10,
-        ))
-        .corner_radius(4_u8)
-        .inner_margin(egui::Margin::symmetric(8, 4))
+    crate::gui::widget_style::pane_toolbar(ui)
 }
 
 fn history_heading(ui: &mut Ui) {

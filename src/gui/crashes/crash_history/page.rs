@@ -3,24 +3,9 @@ use super::super::crash_notice;
 use super::*;
 use crate::gui::{App, LastAction, mint_text_button, toggle_switch};
 
-fn technical_excerpt(path: &Path) -> String {
-    let mut bytes = Vec::new();
-    match fs::File::open(path).and_then(|file| file.take(24 * 1024).read_to_end(&mut bytes)) {
-        Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(error) => format!("Could not read report excerpt: {error}"),
-    }
-}
-
-// Match the page header without adding another nested panel or scroll area.
+// Same compact pane header as the History Timeline and Changes panes.
 fn crash_reporter_mini_toolbar(ui: &egui::Ui) -> egui::Frame {
-    egui::Frame::new()
-        .fill(crate::gui::widget_style::blend(
-            ui.visuals().panel_fill,
-            ui.visuals().text_color(),
-            10,
-        ))
-        .corner_radius(4_u8)
-        .inner_margin(egui::Margin::symmetric(6, 1))
+    crate::gui::widget_style::pane_toolbar(ui).inner_margin(egui::Margin::symmetric(8, 1))
 }
 
 impl CrashHistory {
@@ -108,9 +93,8 @@ impl CrashHistory {
                 // Refuse to read a path replaced with a symlink after scanning.
                 let result = if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
                 {
-                    let excerpt = technical_excerpt(&path);
                     let report = crash_notice::read_history_report(path, timestamp);
-                    Ok(LoadedReport { report, excerpt })
+                    Ok(LoadedReport { report })
                 } else {
                     Err(
                         "Report no longer exists or is not a regular file. Refresh to retry."
@@ -131,7 +115,10 @@ impl CrashHistory {
         let top = ui.cursor().top();
         crash_reporter_mini_toolbar(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width().max(0.0));
+            let row_height = crate::gui::widget_style::pane_row_height(ui);
+            ui.spacing_mut().interact_size.y = row_height;
             ui.horizontal(|ui| {
+                ui.set_min_height(row_height);
                 ui.colored_label(
                     crate::gui::widget_style::section_heading_color(ui.visuals()),
                     "Crash history",
@@ -166,11 +153,14 @@ impl CrashHistory {
         let remaining = (height - (ui.cursor().top() - top))
             .min(ui.available_height())
             .max(0.0);
-        egui::ScrollArea::vertical()
-            .id_salt("crash-history-list")
-            .max_height(remaining)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        // Non-floating bar, as in the mod lists, so it never covers the rows.
+        crate::gui::mod_list::mod_list_style::show_mod_list_scroll(
+            ui,
+            egui::ScrollArea::vertical()
+                .id_salt("crash-history-list")
+                .max_height(remaining)
+                .auto_shrink([false, false]),
+            |ui| {
                 let mut count = 0;
                 for report in &self.reports {
                     if !search.is_empty()
@@ -188,47 +178,50 @@ impl CrashHistory {
                     count += 1;
                     let selected = self.selected.as_ref() == Some(&report.path);
                     ui.push_id(&report.path, |ui| {
+                        // Same order as the History timeline: what happened on the
+                        // first line, secondary metadata underneath.
                         let visuals = ui.visuals();
-                        let date_color = if selected {
+                        let secondary = if selected {
                             visuals.text_color()
                         } else {
-                            visuals.widgets.inactive.text_color()
+                            crate::gui::widget_style::secondary_text_color(visuals)
                         };
                         let mut summary_color = report.summary.as_ref().map_or_else(
-                            || crate::gui::widget_style::body_text_color(visuals),
+                            || crate::gui::widget_style::heading_color(visuals),
                             |summary| summary.color(visuals),
                         );
                         // Preserve legibility on the muted green selection background.
                         if selected {
                             summary_color =
-                                crate::gui::widget_style::blend(summary_color, date_color, 65);
+                                crate::gui::widget_style::blend(summary_color, secondary, 65);
                         }
                         let summary = report
                             .summary
                             .as_ref()
                             .map_or("Unknown exception", |summary| summary.label());
+                        // Minutes are enough in the list.
+                        let when = report.timestamp.get(..16).unwrap_or(&report.timestamp);
                         let font_id = egui::TextStyle::Button.resolve(ui.style());
                         let mut label = egui::text::LayoutJob::default();
                         label.wrap.max_rows = 2;
                         label.append(
-                            &format!("{}\n", report.timestamp),
+                            &format!("{summary}\n"),
                             0.0,
                             egui::TextFormat {
                                 font_id: font_id.clone(),
-                                color: date_color,
-                                ..Default::default()
-                            },
-                        );
-                        label.append(
-                            summary,
-                            0.0,
-                            egui::TextFormat {
-                                font_id,
                                 color: summary_color,
                                 ..Default::default()
                             },
                         );
-                        let tooltip = format!("{}\n{}\n{}", summary, report.reason, report.name);
+                        label.append(
+                            when,
+                            0.0,
+                            egui::TextFormat {
+                                font_id,
+                                color: secondary,
+                                ..Default::default()
+                            },
+                        );
                         if ui
                             .with_layout(
                                 egui::Layout::top_down(egui::Align::Min)
@@ -241,7 +234,6 @@ impl CrashHistory {
                                         selected,
                                         label,
                                     )
-                                    .on_hover_text(tooltip)
                                 },
                             )
                             .inner
@@ -260,7 +252,8 @@ impl CrashHistory {
                         "No matching reports."
                     });
                 }
-            });
+            },
+        );
         if let Some(path) = select {
             self.set_selection(Some(path));
             self.poll_detail(ui.ctx());
@@ -275,44 +268,90 @@ impl CrashHistory {
         };
         let key = self.key_for(&path);
         let exists = self.reports.iter().any(|report| report.path == path);
+        let can_delete = exists
+            && key.stamp.is_some()
+            && self.pending.is_none()
+            && !self.refresh_requested
+            && !self.scan_failed;
+        let timestamp = self
+            .reports
+            .iter()
+            .find(|report| report.path == path)
+            .map(|report| report.timestamp.clone());
+        let version = self
+            .detail
+            .as_ref()
+            .filter(|(loaded, _)| loaded.path == path)
+            .and_then(|(_, report)| report.report.reporter_version().map(str::to_owned));
+        // History's Changes pane layout: label and context left, actions right.
         crash_reporter_mini_toolbar(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width().max(0.0));
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    crate::gui::widget_style::section_heading_color(ui.visuals()),
-                    "Report details",
-                );
-                if ui
-                    .add_enabled(exists, mint_text_button("Open report"))
-                    .clicked()
-                    && let Err(error) = opener::open(&path)
-                {
-                    LastAction::queue_failure(ui.ctx(), format!("Could not open report: {error}"));
-                }
-                if ui
-                    .add_enabled(exists, mint_text_button("Copy path"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(path.display().to_string());
-                    LastAction::queue_success(
-                        ui.ctx(),
-                        "Crash report path copied to clipboard".into(),
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        exists
-                            && key.stamp.is_some()
-                            && self.pending.is_none()
-                            && !self.refresh_requested
-                            && !self.scan_failed,
-                        mint_text_button("Delete…"),
-                    )
-                    .clicked()
-                {
-                    self.delete_confirmation = Some(key.clone());
-                }
-            });
+            let row_height = crate::gui::widget_style::pane_row_height(ui);
+            ui.spacing_mut().interact_size.y = row_height;
+            ui.spacing_mut().button_padding.y = 0.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), row_height),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if ui
+                        .add_enabled_ui(can_delete, |ui| {
+                            crate::gui::icon_buttons::compact_delete_button(ui)
+                                .on_hover_text("Delete report…")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.delete_confirmation = Some(key.clone());
+                    }
+                    if ui
+                        .add_enabled_ui(exists, |ui| {
+                            crate::gui::icon_buttons::compact_copy_url_button(ui)
+                                .on_hover_text("Copy report path")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(path.display().to_string());
+                        LastAction::queue_success(
+                            ui.ctx(),
+                            "Crash report path copied to clipboard".into(),
+                        );
+                    }
+                    if ui
+                        .add_enabled(exists, mint_text_button("Open full report"))
+                        .on_hover_text("Open the full report in the default text editor")
+                        .clicked()
+                        && let Err(error) = opener::open(&path)
+                    {
+                        LastAction::queue_failure(
+                            ui.ctx(),
+                            format!("Could not open report: {error}"),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.colored_label(
+                            crate::gui::widget_style::section_heading_color(ui.visuals()),
+                            "Report",
+                        );
+                        let context = [
+                            timestamp,
+                            version.map(|version| format!("BP-Crash-Reporter {version}")),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        if !context.is_empty() {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(context).color(
+                                    crate::gui::widget_style::secondary_text_color(ui.visuals()),
+                                ))
+                                .truncate(),
+                            );
+                        }
+                    });
+                },
+            );
         });
         if let Some(confirmed) = self.delete_confirmation.clone() {
             ui.horizontal_wrapped(|ui| {
@@ -381,14 +420,19 @@ impl CrashHistory {
             } else {
                 scroll
             };
-            scroll
-                .max_height(remaining).auto_shrink([false, false]).show(ui, |ui| {
-                    crash_notice::history_details(ui, &report.report);
-                    egui::CollapsingHeader::new(egui::RichText::new("Technical report excerpt").color(crate::gui::widget_style::subheading_color(ui.visuals()))).show(ui, |ui| {
-                        ui.weak("First 24 KiB; open the full report for all technical and installation-context details.");
-                        ui.add(egui::Label::new(egui::RichText::new(report.excerpt.as_str()).monospace()).wrap());
-                    });
-                });
+            let mut disable = None;
+            // Non-floating bar (as in the mod lists and Logs) so it never
+            // overlaps the Disable mod buttons on the right.
+            crate::gui::mod_list::mod_list_style::show_mod_list_scroll(
+                ui,
+                scroll.max_height(remaining).auto_shrink([false, false]),
+                |ui| {
+                    disable = crash_notice::history_details(ui, &report.report);
+                },
+            );
+            if disable.is_some() {
+                self.disable_request = disable;
+            }
         } else if let Some(error) = &self.detail_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         } else if exists || self.pending.is_some() || self.refresh_requested {
@@ -628,6 +672,50 @@ impl App {
                 self.crash_history.body(ui)
             });
         });
+        if let Some(name) = self.crash_history.disable_request.take()
+            && !self.crash_reporter_busy()
+            && self.consolidation.is_none()
+        {
+            self.disable_crashed_mod(&name);
+        }
+    }
+
+    /// Disable a mod named in a crash report in every profile. Matches the
+    /// name Mintfixed exports to the reporter: the cached mod name, which for
+    /// local files is the file name.
+    fn disable_crashed_mod(&mut self, name: &str) {
+        use std::ops::{Deref, DerefMut};
+        let before = self.state.mod_data.deref().deref().clone();
+        let store = &self.state.store;
+        let changed =
+            super::disable_mod_everywhere(self.state.mod_data.deref_mut().deref_mut(), |mc| {
+                store
+                    .get_mod_info(&mc.spec)
+                    .is_some_and(|info| info.name == name)
+            });
+        if changed == 0 {
+            self.status_state.last_action = Some(LastAction::info(format!(
+                "{name} is not enabled in any profile"
+            )));
+            return;
+        }
+        match self.state.mod_data.save() {
+            Ok(()) => {
+                self.profile_issues.clear();
+                self.install_state
+                    .installation_tracker
+                    .recheck_preserving_record();
+                self.status_state.last_action = Some(LastAction::success(format!(
+                    "Disabled {name}; press Apply changes"
+                )));
+            }
+            Err(error) => {
+                *self.state.mod_data.deref_mut().deref_mut() = before;
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not disable {name}: {error}"
+                )));
+            }
+        }
     }
 
     pub(in crate::gui) fn frame_crash_reporter_toolbar(

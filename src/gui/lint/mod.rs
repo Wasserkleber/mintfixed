@@ -90,7 +90,7 @@ impl LintOptions {
         options
     }
 
-    pub(super) fn to_saved(&mut self) -> Vec<String> {
+    pub(super) fn saved_checks(&mut self) -> Vec<String> {
         self.slots()
             .into_iter()
             .filter_map(|(key, value)| (*value).then(|| key.to_owned()))

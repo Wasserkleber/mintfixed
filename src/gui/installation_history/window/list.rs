@@ -15,10 +15,7 @@ impl HistoryWindow {
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width().max(0.0));
                 // Match both panes to the text height, including the Refresh button.
-                let row_height = ui
-                    .text_style_height(&egui::TextStyle::Button)
-                    .max(ui.text_style_height(&egui::TextStyle::Body))
-                    + 2.0;
+                let row_height = crate::gui::widget_style::pane_row_height(ui);
                 ui.spacing_mut().interact_size.y = row_height;
                 ui.horizontal(|ui| {
                     ui.set_min_height(row_height);

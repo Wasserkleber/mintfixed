@@ -3,7 +3,7 @@ use super::super::*;
 
 impl App {
     pub(super) fn show_lint_checks(&mut self, ui: &mut egui::Ui) {
-        let saved_before = self.lint_state.lint_options.to_saved();
+        let saved_before = self.lint_state.lint_options.saved_checks();
         let pak_available = self.state.config.drg_pak_path.is_some();
         let secondary = crate::gui::widget_style::secondary_text_color(ui.visuals());
 
@@ -89,7 +89,7 @@ impl App {
             });
 
         // Persist changes so the choice survives a restart.
-        let saved_after = self.lint_state.lint_options.to_saved();
+        let saved_after = self.lint_state.lint_options.saved_checks();
         if saved_after != saved_before {
             self.state.config.lint_enabled_checks = Some(saved_after);
             if let Err(error) = self.state.config.save() {

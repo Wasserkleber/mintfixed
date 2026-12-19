@@ -56,10 +56,10 @@ impl App {
                             None => {}
                         }
                         // Open TXT lives in the Diagnostics toolbar.
-                        if let Some(path) = self.lint_state.lint_report_path.clone() {
-                            if ui.button("Copy path").clicked() {
-                                ui.ctx().copy_text(path.to_string_lossy().to_string());
-                            }
+                        if let Some(path) = self.lint_state.lint_report_path.clone()
+                            && ui.button("Copy path").clicked()
+                        {
+                            ui.ctx().copy_text(path.to_string_lossy().to_string());
                         }
                     });
                     if let Some(run) = &self.lint_state.lint_run {

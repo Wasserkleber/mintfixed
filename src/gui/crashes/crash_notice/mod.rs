@@ -190,7 +190,6 @@ struct StaticEvidence {
     analysis_seen: bool,
     analysis_verified: bool,
     coverage: Option<String>,
-    report_omitted: bool,
     exports: Vec<String>,
     imports: Vec<String>,
     writes: Vec<String>,
@@ -244,13 +243,6 @@ fn parse_static_evidence(body: &str) -> StaticEvidence {
                     result.ownership = Some(value.to_owned());
                 }
             }
-            "static_mod_evidence.export_definition.omitted"
-            | "static_mod_evidence.resolved_import.omitted"
-            | "static_write.omitted"
-            | "symbol_match.omitted"
-            | "frame_map.omitted" => {
-                result.report_omitted |= value.parse::<u64>().is_ok_and(|count| count > 0);
-            }
             "static_mod_evidence.coverage" => {
                 if value.len() <= 128 {
                     result.coverage = Some(value.to_owned());
@@ -261,25 +253,22 @@ fn parse_static_evidence(body: &str) -> StaticEvidence {
                     ("static_mod_evidence.export_definition[", &mut exports),
                     ("static_mod_evidence.resolved_import[", &mut imports),
                 ] {
+                    // Keep every reported entry; only the per-name length is bounded.
                     if let Some(index) = indexed_key(key, prefix, "].mod")
-                        && index <= 15
                         && let Some(name) = static_evidence_name(value)
                     {
                         group.insert(index, name);
                     }
                 }
-                for (kind, prefix, limit) in [
-                    (0, "static_write[", 15),
-                    (1, "symbol_match[", 15),
-                    (2, "frame_map[", 32),
+                for (kind, prefix) in [
+                    (0, "static_write["),
+                    (1, "symbol_match["),
+                    (2, "frame_map["),
                 ] {
-                    if let Some(index) = indexed_key(key, prefix, "].ownership")
-                        && index <= limit
-                    {
+                    if let Some(index) = indexed_key(key, prefix, "].ownership") {
                         records.entry((kind, index)).or_default().0 = value == "effective";
                     }
                     if let Some(index) = indexed_key(key, prefix, "].mod")
-                        && index <= limit
                         && !value.is_empty()
                         && value.len() <= 4096
                     {
@@ -744,105 +733,665 @@ fn format_report_timestamp(name: &str) -> Option<String> {
     ))
 }
 
-// Use the application's current visuals instead of a separate crash popup palette.
-// Semantic accents are deliberately muted and never encode proof of causation.
+// Crash report details use the Diagnostics tones and overview row shades, so
+// the Crash Reporter reads like the rest of Mintfixed. Tones are deliberately
+// muted and never encode proof of causation.
+use crate::gui::widget_style;
+use crate::gui::widget_style::RowTone;
+
 #[derive(Clone, Copy)]
-enum CrashSectionTone {
-    Error,
-    Suspected,
+enum CrashRowIcon {
+    Incompatible,
+    Culprit,
+    Compatibility,
     Static,
     Bitfix,
 }
 
-impl CrashSectionTone {
-    fn color(self, visuals: &egui::Visuals) -> egui::Color32 {
-        let (r, g, b) = match (self, visuals.dark_mode) {
-            (Self::Error, true) => (212, 124, 124),
-            (Self::Suspected, true) => (214, 177, 122),
-            (Self::Static, true) => (140, 172, 199),
-            (Self::Bitfix, true) => (181, 160, 206),
-            (Self::Error, false) => (151, 54, 54),
-            (Self::Suspected, false) => (127, 84, 31),
-            (Self::Static, false) => (49, 91, 126),
-            (Self::Bitfix, false) => (104, 75, 141),
+impl CrashRowIcon {
+    // Same 1.2 pt stroke and ~12 pt footprint as the Diagnostics overview icons.
+    fn paint(self, painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+        let stroke = egui::Stroke::new(1.2_f32, color);
+        let p = |x: f32, y: f32| center + egui::vec2(x, y);
+        let line = |a: (f32, f32), b: (f32, f32)| {
+            painter.line_segment([p(a.0, a.1), p(b.0, b.1)], stroke);
         };
-        egui::Color32::from_rgb(r, g, b)
+        let path = |points: &[(f32, f32)]| {
+            painter.add(egui::Shape::line(
+                points.iter().map(|&(x, y)| p(x, y)).collect(),
+                stroke,
+            ));
+        };
+        match self {
+            Self::Incompatible => {
+                painter.circle_stroke(center, 5.5, stroke);
+                line((-2.5, -2.5), (2.5, 2.5));
+                line((-2.5, 2.5), (2.5, -2.5));
+            }
+            Self::Culprit => {
+                painter.circle_stroke(p(-1., -1.), 4.0, stroke);
+                line((2., 2.), (5.5, 5.5));
+            }
+            Self::Compatibility => {
+                path(&[
+                    (-5.5, -5.5),
+                    (1.5, -5.5),
+                    (1.5, 1.5),
+                    (-5.5, 1.5),
+                    (-5.5, -5.5),
+                ]);
+                path(&[
+                    (-1.5, 1.5),
+                    (-1.5, 5.5),
+                    (5.5, 5.5),
+                    (5.5, -1.5),
+                    (1.5, -1.5),
+                ]);
+            }
+            Self::Static => {
+                line((-4., -3.), (4., -3.));
+                line((-4., -3.), (0., 4.));
+                line((4., -3.), (0., 4.));
+                for (x, y) in [(-4., -3.), (4., -3.), (0., 4.)] {
+                    painter.circle_filled(p(x, y), 1.8, color);
+                }
+            }
+            Self::Bitfix => path(&[
+                (-5., 5.),
+                (-6., 3.),
+                (-1., -2.),
+                (-1., -5.),
+                (2., -6.),
+                (1., -3.),
+                (3., -1.),
+                (6., -2.),
+                (5., 1.),
+                (2., 2.),
+                (-3., 6.),
+                (-5., 5.),
+            ]),
+        }
     }
 }
 
-fn crash_verified_color(visuals: &egui::Visuals) -> egui::Color32 {
-    if visuals.dark_mode {
-        egui::Color32::from_rgb(145, 200, 173)
+/// What the tab and the popup show, derived the same way for both.
+struct Findings<'a> {
+    /// Verified incompatible mods tied to the crashed Blueprint.
+    direct: Vec<&'a VerifiedStaleCopy>,
+    /// Ranked culprit candidates not already listed as incompatible.
+    candidates: Vec<&'a String>,
+    /// Reporter compatibility verdicts, minus those repeated by `direct`.
+    compatibility: Vec<&'a str>,
+    bitfix: BitfixFinding<'a>,
+}
+
+enum BitfixFinding<'a> {
+    NotReported,
+    NoPatch,
+    Patch(&'a [String]),
+}
+
+impl<'a> Findings<'a> {
+    fn of(crash: &'a RecentCrash) -> Self {
+        let direct: Vec<_> = crash
+            .info
+            .stale_copies
+            .iter()
+            .filter(|finding| finding.target_related)
+            .collect();
+        let candidates = match &crash.attribution {
+            ModAttribution::Candidates(names) => names
+                .iter()
+                .filter(|name| !direct.iter().any(|finding| &finding.name == *name))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let compatibility = crash
+            .info
+            .compatibility
+            .iter()
+            .map(String::as_str)
+            .filter(|finding| {
+                direct.is_empty()
+                    || !matches!(
+                        *finding,
+                        "Outdated Blueprint replacement detected."
+                            | "Potential outdated Blueprint replacement."
+                    )
+            })
+            .collect();
+        let bitfix = match crash.bitfix.as_slice() {
+            [] => BitfixFinding::NotReported,
+            [only]
+                if only
+                    .trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("no bitfix patch is at or near this crash") =>
+            {
+                BitfixFinding::NoPatch
+            }
+            lines => BitfixFinding::Patch(lines),
+        };
+        Self {
+            direct,
+            candidates,
+            compatibility,
+            bitfix,
+        }
+    }
+}
+
+/// Alphabetical, ignoring case, for scanning; reports keep their own order.
+fn sorted_names(mut names: Vec<&String>) -> Vec<&String> {
+    names.sort_by_cached_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+// Fill for one finding row: the Diagnostics overview shades, alternating.
+fn finding_fill(ui: &egui::Ui, stripe: usize, tone: RowTone) -> egui::Color32 {
+    let base = widget_style::blend(
+        ui.visuals().panel_fill,
+        ui.visuals().text_color(),
+        if stripe.is_multiple_of(2) { 10 } else { 13 },
+    );
+    if tone == RowTone::Neutral {
+        base
     } else {
-        egui::Color32::from_rgb(36, 100, 66)
+        widget_style::blend(base, finding_accent(ui.visuals(), tone), 5)
     }
 }
 
-fn crash_static_subheading_color(visuals: &egui::Visuals) -> egui::Color32 {
-    crate::gui::widget_style::blend(
-        crate::gui::widget_style::subheading_color(visuals),
-        CrashSectionTone::Static.color(visuals),
-        45,
+/// Thin severity bar on a finding's left edge, as on the popup header. Neutral
+/// findings get none, so colour only appears where there is something to see.
+fn paint_tone_bar(ui: &egui::Ui, rect: egui::Rect, tone: RowTone) {
+    if tone == RowTone::Neutral {
+        return;
+    }
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(
+            rect.left_top(),
+            egui::pos2(rect.left() + 3.0, rect.bottom()),
+        ),
+        egui::CornerRadius {
+            nw: 4,
+            sw: 4,
+            ne: 0,
+            se: 0,
+        },
+        finding_accent(ui.visuals(), tone),
+    );
+}
+
+/// The row colour, softened toward the neutral text so the theme's saturated
+/// error red does not glare. Used only for a row's bar, icon and fill tint.
+fn finding_accent(visuals: &egui::Visuals, tone: RowTone) -> egui::Color32 {
+    widget_style::blend(
+        tone.color(visuals),
+        widget_style::section_heading_color(visuals),
+        25,
     )
 }
 
-fn crash_notice_section(
-    ui: &mut egui::Ui,
-    tone: CrashSectionTone,
-    title: egui::RichText,
-    content: impl FnOnce(&mut egui::Ui),
-) {
-    let accent = tone.color(ui.visuals());
-    let border = crate::gui::widget_style::blend(
-        ui.visuals().widgets.noninteractive.bg_stroke.color,
-        accent,
-        28,
-    );
-    egui::Frame::group(ui.style())
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(egui::Stroke::new(1.0, border))
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width().max(0.0));
-            let body_color = crate::gui::widget_style::body_text_color(ui.visuals());
-            ui.label(title.size(14.0).color(accent));
-            ui.visuals_mut().override_text_color = Some(body_color);
-            content(ui);
-        });
+fn finding_frame(ui: &egui::Ui, stripe: usize, tone: RowTone) -> egui::Frame {
+    egui::Frame::new()
+        .fill(finding_fill(ui, stripe, tone))
+        .corner_radius(4_u8)
+        .inner_margin(egui::Margin::symmetric(8, 2))
 }
 
-// Static relationships are deliberately separate from culprit attribution.
-fn show_static_evidence(ui: &mut egui::Ui, evidence: &StaticEvidence) {
-    if !evidence.analysis_seen {
-        return;
+// Row height matching a Diagnostics section header inside the frame margin.
+fn finding_line_height(ui: &egui::Ui) -> f32 {
+    ui.spacing().interact_size.y.max(25.0) - 4.0
+}
+
+fn finding_icon(ui: &mut egui::Ui, icon: CrashRowIcon, tone: RowTone) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    icon.paint(
+        ui.painter(),
+        rect.center(),
+        finding_accent(ui.visuals(), tone),
+    );
+}
+
+/// Mod names in the normal UI font (same size as in the title lines), comma
+/// separated, wrapping between names.
+fn name_list(ui: &mut egui::Ui, names: &[&String]) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let name_color = widget_style::heading_color(ui.visuals());
+    let separator = widget_style::secondary_text_color(ui.visuals());
+    let mut job = egui::text::LayoutJob::default();
+    for (index, name) in names.iter().enumerate() {
+        for (part, color) in [
+            (if index > 0 { ", " } else { "" }, separator),
+            (name.as_str(), name_color),
+        ] {
+            job.append(
+                part,
+                0.0,
+                egui::TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
     }
-    crash_notice_section(
-        ui,
-        CrashSectionTone::Static,
-        egui::RichText::new("Static Blueprint evidence"),
-        |ui| {
-            if !evidence.analysis_verified {
-                ui.label("Static evidence ownership is not verified for this installation.");
-                return;
-            }
-            let mut shown = false;
-            for (heading, names) in [
-                ("Blueprint definitions", &evidence.exports),
-                ("Related Blueprint writes", &evidence.writes),
-                ("Resolved Blueprint imports", &evidence.imports),
-            ] {
-                if !names.is_empty() {
-                    shown = true;
-                    ui.label(
-                        egui::RichText::new(heading)
-                            .color(crash_static_subheading_color(ui.visuals())),
-                    );
-                    for name in names {
-                        ui.add(egui::Label::new(format!("• {name}")).wrap());
-                    }
+    ui.add(egui::Label::new(job).wrap());
+}
+
+/// Detail value in the normal UI font, so every line of a finding uses one
+/// font and size. Long package paths may break anywhere so they wrap inside
+/// their column instead of pushing their label onto a line of its own.
+fn detail_text(ui: &mut egui::Ui, text: &str) {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: egui::TextStyle::Body.resolve(ui.style()),
+            color: widget_style::body_text_color(ui.visuals()),
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: ui.available_width(),
+        break_anywhere: true,
+        ..Default::default()
+    };
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    ui.add(egui::Label::new(galley));
+}
+
+/// One-line explanation shown when hovering a finding's title.
+fn finding_help(title: &str) -> Option<&'static str> {
+    Some(match title {
+        "Incompatible mod" | "Potential incompatible mod" => {
+            "Outdated Blueprint copy that no longer matches the game"
+        }
+        "Possible culprit mod" | "Possible culprit mods" => {
+            "Mods most involved near the crash, not a confirmed cause"
+        }
+        "Compatibility issue" | "Compatibility issues" => {
+            "Mismatches between installed mods and game files"
+        }
+        "Static Blueprint evidence" => "Mods connected to the crashed code, not the cause",
+        "Bitfix" | "Bitfix patch evidence" => "Whether a Bitfix patch was active near the crash",
+        _ => return None,
+    })
+}
+
+/// One-line explanation shown when hovering a detail label.
+fn detail_help(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "Package" => "Game package this mod replaces",
+        "Missing function" => "Function the mod's copy is missing",
+        "Definitions" => "Mods defining the crashed Blueprint",
+        "Writes" => "Mods changing values on the crashed Blueprint",
+        "Imports" => "Mods using the crashed Blueprint",
+        "Other owners" => "Other mods owning related packages",
+        _ => return None,
+    })
+}
+
+const DETAIL_LABEL_WIDTH: f32 = 116.0;
+
+/// One line of the label/value grid under a stacked finding.
+fn detail_value(ui: &mut egui::Ui, label: &str, value: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(DETAIL_LABEL_WIDTH, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(DETAIL_LABEL_WIDTH);
+                let response = ui.label(
+                    egui::RichText::new(label)
+                        .color(widget_style::secondary_text_color(ui.visuals())),
+                );
+                if let Some(help) = detail_help(label) {
+                    response.on_hover_text(help);
                 }
+            },
+        );
+        ui.vertical(value);
+    });
+}
+
+// Short finding: icon and title on the left, one piece of content on the right.
+fn compact_finding(
+    ui: &mut egui::Ui,
+    stripe: &mut usize,
+    icon: CrashRowIcon,
+    tone: RowTone,
+    title: &str,
+    text: &str,
+) {
+    let response = finding_frame(ui, *stripe, tone).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let height = finding_line_height(ui);
+        let title_width = (ui.available_width() * 0.34).clamp(150.0, 230.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_height(height);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_width, height),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(title_width);
+                        finding_icon(ui, icon, tone);
+                        let response = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(title)
+                                    .color(widget_style::section_heading_color(ui.visuals())),
+                            )
+                            .truncate(),
+                        );
+                        if let Some(help) = finding_help(title) {
+                            response.on_hover_text(help);
+                        }
+                    },
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text)
+                            .color(widget_style::secondary_text_color(ui.visuals())),
+                    )
+                    .truncate(),
+                );
+            },
+        );
+    });
+    paint_tone_bar(ui, response.response.rect, tone);
+    *stripe += 1;
+}
+
+// Finding with details: a full-width title line (title · subject, optional
+// action button on the right), then any details indented under the title text.
+#[allow(clippy::too_many_arguments)]
+fn stacked_finding(
+    ui: &mut egui::Ui,
+    stripe: &mut usize,
+    icon: CrashRowIcon,
+    tone: RowTone,
+    title: &str,
+    subject: Option<&str>,
+    action: Option<(&str, &str)>,
+    body: Option<impl FnOnce(&mut egui::Ui)>,
+) -> bool {
+    let mut clicked = false;
+    let response = finding_frame(ui, *stripe, tone)
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: 2,
+            // A title-only finding is as compact as a one-line finding.
+            bottom: if body.is_some() { 7 } else { 2 },
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let height = finding_line_height(ui);
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_height(height);
+                    finding_icon(ui, icon, tone);
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(
+                        title,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font.clone(),
+                            color: widget_style::section_heading_color(ui.visuals()),
+                            ..Default::default()
+                        },
+                    );
+                    if let Some(subject) = subject {
+                        for (part, color) in [
+                            ("  ·  ", widget_style::secondary_text_color(ui.visuals())),
+                            (subject, widget_style::heading_color(ui.visuals())),
+                        ] {
+                            job.append(
+                                part,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some((label, tooltip)) = action {
+                            // Keep the button inside the header row height.
+                            widget_style::diagnostic_row_spacing(ui);
+                            clicked = ui
+                                .add(crate::gui::mint_text_button(label))
+                                .on_hover_text(tooltip)
+                                .clicked();
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let response = ui.add(egui::Label::new(job).truncate());
+                            if let Some(help) = finding_help(title) {
+                                response.on_hover_text(help);
+                            }
+                        });
+                    });
+                },
+            );
+            // Indent under the title text: icon (16) plus item spacing.
+            if let Some(body) = body {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(16.0 + ui.spacing().item_spacing.x);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        body(ui);
+                    });
+                });
             }
-            let other: Vec<_> = evidence
+        });
+    paint_tone_bar(ui, response.response.rect, tone);
+    *stripe += 1;
+    clicked
+}
+
+const DISABLE_MOD: (&str, &str) = ("Disable mod", "Disables the mod, press Apply changes after");
+
+/// One culprit candidate: the mod name, with its own Disable button on the right.
+fn candidate_line(ui: &mut egui::Ui, name: &str) -> bool {
+    let height = widget_style::diagnostic_row_height(ui);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widget_style::diagnostic_row_spacing(ui);
+                let clicked = ui
+                    .add(crate::gui::mint_text_button(DISABLE_MOD.0))
+                    .on_hover_text(DISABLE_MOD.1)
+                    .clicked();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(name)
+                                .color(widget_style::heading_color(ui.visuals())),
+                        )
+                        .truncate(),
+                    );
+                });
+                clicked
+            })
+            .inner
+        },
+    )
+    .inner
+}
+
+impl RecentCrash {
+    /// BP-Crash-Reporter version recorded in the report, if any.
+    pub(in crate::gui) fn reporter_version(&self) -> Option<&str> {
+        self.info.version.as_deref()
+    }
+}
+
+// Crash Reporter tab: the full error, then every finding as its own row. Short
+// findings stay one line; findings with details stack a label/value grid.
+// Tones only colour the icons and never claim causation.
+/// Returns the mod name when its "Disable mod" button was clicked.
+pub(in crate::gui) fn history_details(ui: &mut egui::Ui, crash: &RecentCrash) -> Option<String> {
+    let mut disable = None;
+    let Findings {
+        direct,
+        candidates: other_candidates,
+        compatibility,
+        bitfix,
+    } = Findings::of(crash);
+    let evidence = &crash.info.static_evidence;
+    ui.scope(|ui| {
+        // The error block and every finding share the same 3 pt gap.
+        ui.spacing_mut().item_spacing.y = 3.0;
+        if let Some(detail) = &crash.info.detail {
+            notice_error(ui, detail, crash.info.assertion, usize::MAX);
+        }
+        let mut stripe = 0;
+        for finding in &direct {
+            let (title, tone, verdict) = if finding.probable {
+                (
+                    "Potential incompatible mod",
+                    RowTone::Warning,
+                    "Potential outdated Blueprint replacement.",
+                )
+            } else {
+                (
+                    "Incompatible mod",
+                    RowTone::Error,
+                    "Outdated Blueprint replacement.",
+                )
+            };
+            if stacked_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Incompatible,
+                tone,
+                title,
+                Some(&finding.name),
+                Some(DISABLE_MOD),
+                Some(|ui: &mut egui::Ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{verdict} Update or remove it and reinstall."
+                            ))
+                            .color(widget_style::body_text_color(ui.visuals())),
+                        )
+                        .wrap(),
+                    );
+                    if !finding.package.is_empty() {
+                        detail_value(ui, "Package", |ui| detail_text(ui, &finding.package));
+                    }
+                    if !finding.missing_function.is_empty() {
+                        detail_value(ui, "Missing function", |ui| {
+                            detail_text(ui, &finding.missing_function)
+                        });
+                    }
+                }),
+            ) {
+                disable = Some(finding.name.clone());
+            }
+        }
+        if let [only] = other_candidates.as_slice() {
+            // One candidate: the same title-line button as an incompatible mod.
+            if stacked_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Culprit,
+                RowTone::Warning,
+                "Possible culprit mod",
+                Some(only),
+                Some(DISABLE_MOD),
+                None::<fn(&mut egui::Ui)>,
+            ) {
+                disable = Some((*only).clone());
+            }
+        } else if !other_candidates.is_empty() {
+            // Several candidates: one line and one button per mod, so a click
+            // never disables the whole list.
+            let mut clicked = None;
+            stacked_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Culprit,
+                RowTone::Warning,
+                "Possible culprit mods",
+                None,
+                None,
+                Some(|ui: &mut egui::Ui| {
+                    for name in &other_candidates {
+                        if candidate_line(ui, name) {
+                            clicked = Some((*name).clone());
+                        }
+                    }
+                }),
+            );
+            if clicked.is_some() {
+                disable = clicked;
+            }
+        } else if direct.is_empty() {
+            let (text, tone) = match &crash.attribution {
+                ModAttribution::Pending => {
+                    ("Attribution runs after the game exits.", RowTone::Info)
+                }
+                ModAttribution::Unavailable => (
+                    "Mod attribution unavailable for this report.",
+                    RowTone::Info,
+                ),
+                ModAttribution::Candidates(_) | ModAttribution::NoMatch => {
+                    // Blue "context", not green: no culprit is not an all-clear.
+                    ("No matching mod reported so far.", RowTone::Info)
+                }
+            };
+            compact_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Culprit,
+                tone,
+                "Possible culprit mods",
+                text,
+            );
+        }
+        if let [only] = compatibility.as_slice() {
+            compact_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Compatibility,
+                RowTone::Warning,
+                "Compatibility issue",
+                only,
+            );
+        } else if !compatibility.is_empty() {
+            stacked_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Compatibility,
+                RowTone::Warning,
+                "Compatibility issues",
+                None,
+                None,
+                Some(|ui: &mut egui::Ui| {
+                    for finding in &compatibility {
+                        ui.add(egui::Label::new(*finding).wrap());
+                    }
+                }),
+            );
+        }
+        if evidence.analysis_seen {
+            let other: Vec<&String> = evidence
                 .owners
                 .iter()
                 .filter(|name| {
@@ -851,179 +1400,80 @@ fn show_static_evidence(ui: &mut egui::Ui, evidence: &StaticEvidence) {
                         && !evidence.imports.contains(name)
                 })
                 .collect();
-            if !other.is_empty() {
-                shown = true;
-                ui.label(
-                    egui::RichText::new("Other related package owners")
-                        .color(crash_static_subheading_color(ui.visuals())),
+            let groups: [(&str, Vec<&String>); 4] = [
+                (
+                    "Definitions",
+                    sorted_names(evidence.exports.iter().collect()),
+                ),
+                ("Writes", sorted_names(evidence.writes.iter().collect())),
+                ("Imports", sorted_names(evidence.imports.iter().collect())),
+                ("Other owners", sorted_names(other)),
+            ];
+            let any = groups.iter().any(|(_, names)| !names.is_empty());
+            if !evidence.analysis_verified {
+                compact_finding(
+                    ui,
+                    &mut stripe,
+                    CrashRowIcon::Static,
+                    RowTone::Neutral,
+                    "Static Blueprint evidence",
+                    "Ownership not verified for this installation.",
                 );
-                for name in other {
-                    ui.add(egui::Label::new(format!("• {name}")).wrap());
-                }
+            } else if !any {
+                compact_finding(
+                    ui,
+                    &mut stripe,
+                    CrashRowIcon::Static,
+                    RowTone::Neutral,
+                    "Static Blueprint evidence",
+                    "No verified static mod relationships reported.",
+                );
+            } else {
+                stacked_finding(
+                    ui,
+                    &mut stripe,
+                    CrashRowIcon::Static,
+                    RowTone::Info,
+                    "Static Blueprint evidence",
+                    None,
+                    None,
+                    Some(|ui: &mut egui::Ui| {
+                        for (label, names) in &groups {
+                            if !names.is_empty() {
+                                detail_value(ui, label, |ui| name_list(ui, names));
+                            }
+                        }
+                    }),
+                );
             }
-            if !shown {
-                ui.label("No verified static mod relationships reported.");
-            }
-            if evidence.report_omitted {
-                ui.label("The reporter omitted some evidence; see the full report.");
-            }
-            ui.label("Static relationships do not prove execution or causation.");
-        },
-    );
-}
-
-pub(in crate::gui) fn history_details(ui: &mut egui::Ui, crash: &RecentCrash) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(format!("Crash: {}", crash.timestamp));
-        if let Some(version) = &crash.info.version {
-            ui.label(format!("BP-Crash-Reporter: {version}"));
+        }
+        if matches!(bitfix, BitfixFinding::NoPatch) {
+            compact_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Bitfix,
+                RowTone::Healthy,
+                "Bitfix",
+                "No patch near this crash.",
+            );
+        } else if let BitfixFinding::Patch(lines) = bitfix {
+            stacked_finding(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Bitfix,
+                RowTone::Warning,
+                "Bitfix patch evidence",
+                None,
+                None,
+                Some(|ui: &mut egui::Ui| {
+                    for line in lines {
+                        ui.add(egui::Label::new(line.as_str()).wrap());
+                    }
+                }),
+            );
         }
     });
-    if let Some(detail) = &crash.info.detail {
-        let title = egui::RichText::new("Error");
-        crash_notice_section(ui, CrashSectionTone::Error, title, |ui| {
-            ui.add(egui::Label::new(detail.as_str()).wrap());
-        });
-    }
-    let direct: Vec<_> = crash
-        .info
-        .stale_copies
-        .iter()
-        .filter(|finding| finding.target_related)
-        .collect();
-    for finding in &direct {
-        let heading = if finding.probable {
-            "Potential incompatible mod"
-        } else {
-            "Detected incompatible mod"
-        };
-        crash_notice_section(
-            ui,
-            if finding.probable {
-                CrashSectionTone::Suspected
-            } else {
-                CrashSectionTone::Error
-            },
-            egui::RichText::new(heading),
-            |ui| {
-                ui.label(
-                    egui::RichText::new(&finding.name).color(
-                        (if finding.probable {
-                            CrashSectionTone::Suspected
-                        } else {
-                            CrashSectionTone::Error
-                        })
-                        .color(ui.visuals()),
-                    ),
-                );
-                ui.label(if finding.probable {
-                    "Potential outdated Blueprint replacement"
-                } else {
-                    "Outdated Blueprint replacement"
-                });
-                if !finding.package.is_empty() {
-                    ui.add(egui::Label::new(format!("Package: {}", finding.package)).wrap());
-                }
-                if !finding.missing_function.is_empty() {
-                    ui.add(
-                        egui::Label::new(format!("Missing function: {}", finding.missing_function))
-                            .wrap(),
-                    );
-                }
-                ui.colored_label(
-                    crash_verified_color(ui.visuals()),
-                    "Verified effective package ownership",
-                );
-                ui.label("Update or remove this mod and reinstall.");
-                ui.label("Strong compatibility evidence; not a confirmed runtime cause.");
-            },
-        );
-    }
-    let other_candidates: Vec<_> = match &crash.attribution {
-        ModAttribution::Candidates(names) => names
-            .iter()
-            .filter(|name| !direct.iter().any(|finding| &finding.name == *name))
-            .collect(),
-        _ => Vec::new(),
-    };
-    if direct.is_empty() || !other_candidates.is_empty() {
-        crash_notice_section(
-            ui,
-            CrashSectionTone::Suspected,
-            egui::RichText::new("Possible culprit mods"),
-            |ui| match &crash.attribution {
-                ModAttribution::Candidates(_) => {
-                    ui.label(format!("{} candidate(s)", other_candidates.len()));
-                    for name in &other_candidates {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("• {name}"))
-                                    .color(CrashSectionTone::Suspected.color(ui.visuals())),
-                            )
-                            .wrap(),
-                        );
-                    }
-                    ui.label("Based on crash evidence; not a confirmed cause.");
-                }
-                ModAttribution::Pending => {
-                    ui.label("Attribution not available yet (analysis runs after game exit).");
-                }
-                ModAttribution::Unavailable => {
-                    ui.label("Mod attribution unavailable for this report.");
-                }
-                ModAttribution::NoMatch => {
-                    ui.label("No matching mod reported so far.");
-                }
-            },
-        );
-    }
-    let compatibility: Vec<_> = crash
-        .info
-        .compatibility
-        .iter()
-        .filter(|finding| {
-            direct.is_empty()
-                || !matches!(
-                    finding.as_str(),
-                    "Outdated Blueprint replacement detected."
-                        | "Potential outdated Blueprint replacement."
-                )
-        })
-        .collect();
-    if !compatibility.is_empty() {
-        crash_notice_section(
-            ui,
-            CrashSectionTone::Suspected,
-            egui::RichText::new("Detected compatibility issues"),
-            |ui| {
-                for finding in &compatibility {
-                    ui.add(egui::Label::new(finding.as_str()).wrap());
-                }
-                ui.label("Reported by BP-Crash-Reporter; not a confirmed cause.");
-            },
-        );
-    }
-    show_static_evidence(ui, &crash.info.static_evidence);
-    if crash.bitfix.len() == 1
-        && crash.bitfix[0]
-            .trim()
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case("no bitfix patch is at or near this crash")
-    {
-        ui.label("Bitfix: no patch detected at or near this crash.");
-    } else if !crash.bitfix.is_empty() {
-        crash_notice_section(
-            ui,
-            CrashSectionTone::Bitfix,
-            egui::RichText::new("Bitfix patch evidence"),
-            |ui| {
-                for line in &crash.bitfix {
-                    ui.add(egui::Label::new(line.as_str()).wrap());
-                }
-                ui.label("Patch evidence is not a confirmed cause.");
-            },
-        );
-    }
+    disable
 }
 
 // Read only a report selected from the existing validated crash history.
@@ -1057,8 +1507,8 @@ impl HistorySummary {
 
     pub(in crate::gui) fn color(&self, visuals: &egui::Visuals) -> egui::Color32 {
         match self.tone {
-            HistorySummaryTone::Error => CrashSectionTone::Error.color(visuals),
-            HistorySummaryTone::Suspected => CrashSectionTone::Suspected.color(visuals),
+            HistorySummaryTone::Error => RowTone::Error.color(visuals),
+            HistorySummaryTone::Suspected => RowTone::Warning.color(visuals),
             HistorySummaryTone::Neutral => crate::gui::widget_style::body_text_color(visuals),
         }
     }
@@ -1226,6 +1676,340 @@ pub(in crate::gui) fn read_history_report(path: PathBuf, timestamp: String) -> R
     }
 }
 
+// One finding per line in the crash popup, coloured like the tab's rows. Details
+// stay in a one-line hover and in the Crash Reporter tab.
+fn notice_line(
+    ui: &mut egui::Ui,
+    stripe: &mut usize,
+    icon: CrashRowIcon,
+    tone: RowTone,
+    text: &str,
+    hover: Option<&str>,
+) {
+    // Same colouring as the Crash Reporter tab: softened tone on the bar, icon
+    // and a faint row tint; neutral rows stay plain.
+    let response = finding_frame(ui, *stripe, tone)
+        .inner_margin(egui::Margin::symmetric(8, 0))
+        .show(ui, |ui| {
+            // Fixed row height: a centred layout would claim the whole
+            // remaining height of the popup.
+            let height = widget_style::diagnostic_row_height(ui) + 2.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(egui::vec2(ui.available_width(), height));
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    icon.paint(
+                        ui.painter(),
+                        rect.center(),
+                        finding_accent(ui.visuals(), tone),
+                    );
+                    let response = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .color(widget_style::body_text_color(ui.visuals())),
+                        )
+                        .truncate(),
+                    );
+                    if let Some(hover) = hover {
+                        response.on_hover_text(hover);
+                    }
+                },
+            );
+        });
+    paint_tone_bar(ui, response.response.rect, tone);
+    *stripe += 1;
+}
+
+fn joined_names(names: &[&String], max: usize) -> String {
+    let mut text = names
+        .iter()
+        .take(max)
+        .map(|name| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > max {
+        text.push_str(&format!(" (+{})", names.len() - max));
+    }
+    text
+}
+
+fn notice_summary(ui: &mut egui::Ui, crash: &RecentCrash) {
+    // Severity reads from a thin accent bar; the headline itself stays in the
+    // calm heading colour used by the other pages.
+    let summary = history_summary_from_info(&crash.info, &crash.attribution, "");
+    let accent = widget_style::blend(
+        summary.color(ui.visuals()),
+        widget_style::section_heading_color(ui.visuals()),
+        25,
+    );
+    let context = [
+        Some(crash.timestamp.clone()),
+        crash
+            .info
+            .version
+            .as_ref()
+            .map(|version| format!("BP-Crash-Reporter {version}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let header = ui.horizontal(|ui| {
+        ui.add_space(9.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(
+                egui::RichText::new(summary.label())
+                    .size(15.0)
+                    .color(widget_style::heading_color(ui.visuals())),
+            );
+            ui.label(
+                egui::RichText::new(context)
+                    .color(widget_style::secondary_text_color(ui.visuals())),
+            );
+        });
+    });
+    let rect = header.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
+        1.5,
+        accent,
+    );
+    // Header, error and findings are separated by one uniform 3 pt gap.
+    ui.spacing_mut().item_spacing.y = 3.0;
+    if let Some(detail) = &crash.info.detail {
+        notice_error(ui, detail, crash.info.assertion, 2);
+    }
+    notice_findings(ui, crash);
+}
+
+/// Popup hover, always one line: what the line hides (names behind "(+N)",
+/// issue texts), otherwise the same explanation as the tab's title hover.
+fn notice_help(title: &str, details: Option<String>) -> String {
+    match details {
+        Some(details) if !details.is_empty() => details,
+        _ => finding_help(title).unwrap_or_default().to_owned(),
+    }
+}
+
+/// Names hidden behind "(+N)" in a shortened list.
+fn hidden_names(names: &[&String], shown: usize) -> Option<String> {
+    (names.len() > shown).then(|| {
+        let hidden = names[shown..]
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Also: {hidden}")
+    })
+}
+
+fn notice_findings(ui: &mut egui::Ui, crash: &RecentCrash) {
+    // Separate rows with the tab's 3 pt gap, so each colour bar stands alone.
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let mut stripe = 0;
+    let Findings {
+        direct,
+        candidates: others,
+        compatibility,
+        bitfix,
+    } = Findings::of(crash);
+    for finding in &direct {
+        let (prefix, tone) = if finding.probable {
+            ("Potential incompatible mod", RowTone::Warning)
+        } else {
+            ("Incompatible mod", RowTone::Error)
+        };
+        notice_line(
+            ui,
+            &mut stripe,
+            CrashRowIcon::Incompatible,
+            tone,
+            &format!("{prefix}: {}", finding.name),
+            finding_help(prefix),
+        );
+    }
+    if !others.is_empty() {
+        notice_line(
+            ui,
+            &mut stripe,
+            CrashRowIcon::Culprit,
+            RowTone::Warning,
+            &format!("Suspected: {}", joined_names(&others, 2)),
+            Some(&notice_help(
+                "Possible culprit mods",
+                hidden_names(&others, 2),
+            )),
+        );
+    } else if direct.is_empty() {
+        let (text, tone) = match &crash.attribution {
+            ModAttribution::Pending => ("Mod attribution runs after the game exits", RowTone::Info),
+            ModAttribution::Unavailable => ("Mod attribution unavailable", RowTone::Info),
+            ModAttribution::Candidates(_) | ModAttribution::NoMatch => {
+                ("No culprit mod identified", RowTone::Info)
+            }
+        };
+        notice_line(
+            ui,
+            &mut stripe,
+            CrashRowIcon::Culprit,
+            tone,
+            text,
+            finding_help("Possible culprit mods"),
+        );
+    }
+    if !compatibility.is_empty() {
+        notice_line(
+            ui,
+            &mut stripe,
+            CrashRowIcon::Compatibility,
+            RowTone::Warning,
+            &plural(
+                compatibility.len(),
+                "compatibility issue",
+                "compatibility issues",
+            ),
+            Some(&notice_help(
+                "Compatibility issues",
+                Some(compatibility.join(" ")),
+            )),
+        );
+    }
+    let evidence = &crash.info.static_evidence;
+    if evidence.analysis_seen && evidence.analysis_verified {
+        let packages: Vec<&String> = evidence
+            .exports
+            .iter()
+            .chain(&evidence.writes)
+            .chain(&evidence.imports)
+            .chain(&evidence.owners)
+            .collect();
+        let packages = sorted_names(packages);
+        if !packages.is_empty() {
+            notice_line(
+                ui,
+                &mut stripe,
+                CrashRowIcon::Static,
+                RowTone::Info,
+                &format!("Related: {}", joined_names(&packages, 2)),
+                Some(&notice_help(
+                    "Static Blueprint evidence",
+                    hidden_names(&packages, 2),
+                )),
+            );
+        }
+    }
+    if let BitfixFinding::Patch(lines) = bitfix {
+        notice_line(
+            ui,
+            &mut stripe,
+            CrashRowIcon::Bitfix,
+            RowTone::Warning,
+            "Bitfix patch near crash",
+            Some(&notice_help("Bitfix", Some(lines.join(" ")))),
+        );
+    }
+}
+
+/// Split an engine error into its readable sentence and a short technical
+/// line: `LowLevelFatalError [File:Unknown] [Line: 3159] Could not find …`
+/// becomes ("Could not find …", "LowLevelFatalError · line 3159").
+fn split_error(detail: &str, assertion: bool) -> (String, String) {
+    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = detail.as_str();
+    let mut meta = Vec::new();
+    let first = rest
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(':');
+    // An error type is `SomethingError`/`SomethingException` or an ALL_CAPS
+    // code such as ACCESS_VIOLATION, never an ordinary first word.
+    let identifier = (3..=48).contains(&first.len())
+        && first.chars().any(|ch| ch.is_ascii_alphabetic())
+        && first
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let typed = first.ends_with("Error")
+        || first.ends_with("Exception")
+        || !first.chars().any(|ch| ch.is_ascii_lowercase());
+    if identifier && typed && rest.len() > first.len() {
+        meta.push(first.to_owned());
+        rest = rest[first.len()..].trim_start_matches(':').trim_start();
+    }
+    // Leading [File:…] / [Line: …] tags; an unknown file is dropped.
+    while let Some(tag) = rest.strip_prefix('[')
+        && let Some((inside, after)) = tag.split_once(']')
+    {
+        if let Some(line) = inside.strip_prefix("Line:") {
+            meta.push(format!("line {}", line.trim()));
+        } else if let Some(file) = inside.strip_prefix("File:")
+            && !file.trim().eq_ignore_ascii_case("unknown")
+        {
+            meta.push(file.trim().to_owned());
+        }
+        rest = after.trim_start();
+    }
+    if meta.is_empty() && assertion {
+        meta.push("Assertion failed".to_owned());
+    }
+    let message = if rest.is_empty() {
+        detail.clone()
+    } else {
+        rest.to_owned()
+    };
+    (message, meta.join(" · "))
+}
+
+// The error, shaped like the finding rows: softened red bar and tint, the
+// readable sentence first and the technical bits in one grey line under it.
+// The popup cuts the sentence to `max_rows`; the Crash Reporter tab shows all.
+fn notice_error(ui: &mut egui::Ui, detail: &str, assertion: bool, max_rows: usize) {
+    let (message, meta) = split_error(detail, assertion);
+    let response = finding_frame(ui, 0, RowTone::Error)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let text_width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                egui::vec2(text_width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(text_width);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let mut job = egui::text::LayoutJob::single_section(
+                        message.clone(),
+                        egui::TextFormat {
+                            font_id: egui::TextStyle::Body.resolve(ui.style()),
+                            color: widget_style::heading_color(ui.visuals()),
+                            ..Default::default()
+                        },
+                    );
+                    job.wrap = egui::text::TextWrapping {
+                        max_width: text_width,
+                        max_rows,
+                        break_anywhere: false,
+                        overflow_character: Some('…'),
+                    };
+                    let response = ui.add(egui::Label::new(job));
+                    if max_rows != usize::MAX {
+                        response.on_hover_text(&message);
+                    }
+                    if !meta.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&meta)
+                                .color(widget_style::secondary_text_color(ui.visuals())),
+                        );
+                    }
+                },
+            );
+        });
+    paint_tone_bar(ui, response.response.rect, RowTone::Error);
+}
+
 pub(in crate::gui) fn show(
     ctx: &egui::Context,
     recent: &mut Option<RecentCrash>,
@@ -1260,65 +2044,62 @@ pub(in crate::gui) fn show(
                 spacing.item_spacing.y = 4.0;
                 spacing.interact_size.y = spacing.interact_size.y.max(20.0);
             }
-            let details = |ui: &mut egui::Ui| history_details(ui, crash);
+            // A short notice: verdict, error and one line per finding. The full
+            // analysis lives in the Crash Reporter tab.
+            let body = |ui: &mut egui::Ui| notice_summary(ui, crash);
             if compact {
-                // On an extremely short viewport, allow the entire window to scroll.
-                details(ui);
+                body(ui);
             } else {
-                // Only the evidence body scrolls. Keep the report actions below it.
                 egui::ScrollArea::vertical()
                     .id_salt("mintfixed-crash-notice-details")
                     .max_height(body_height)
                     .auto_shrink([false, true])
-                    .show(ui, details);
+                    .show(ui, body);
             }
-            ui.separator();
-            ui.label(egui::RichText::new("Crash report").size(14.0));
-            if ui
-                .link(crash.name.as_str())
-                .on_hover_text(crash.path.display().to_string())
-                .clicked()
-                && let Err(e) = opener::open(&crash.path)
-            {
-                crash.open_error = Some(format!("Could not open report: {e}"));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(crate::gui::mint_text_button("Open report"))
-                    .clicked()
-                    && let Err(e) = opener::open(&crash.path)
-                {
-                    crash.open_error = Some(format!("Could not open report: {e}"));
-                }
-                if ui
-                    .add(crate::gui::mint_text_button("Open folder"))
-                    .clicked()
-                    && let Some(dir) = crash.path.parent()
-                    && let Err(e) = opener::open(dir)
-                {
-                    crash.open_error = Some(format!("Could not open folder: {e}"));
-                }
-                if ui.add(crate::gui::mint_text_button("Copy path")).clicked() {
-                    ui.ctx().copy_text(crash.path.display().to_string());
-                    crate::gui::LastAction::queue_success(
-                        ui.ctx(),
-                        "Crash report path copied to clipboard".into(),
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        can_navigate,
-                        crate::gui::mint_text_button("Open in Crash Reporter"),
-                    )
-                    .clicked()
-                {
-                    open_history = Some(crash.path.clone());
-                    dismissed = true;
-                }
-                if ui.add(crate::gui::mint_text_button("Dismiss")).clicked() {
-                    dismissed = true;
-                }
-            });
+            ui.add_space(6.0);
+            // One footer row: report file actions left, decision right. Fixed
+            // height so the right-to-left part never claims the window height.
+            let row_height = ui.spacing().interact_size.y;
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), row_height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if crate::gui::icon_buttons::compact_open_folder_button(ui)
+                        .on_hover_text("Open report folder")
+                        .clicked()
+                        && let Some(dir) = crash.path.parent()
+                        && let Err(e) = opener::open(dir)
+                    {
+                        crash.open_error = Some(format!("Could not open folder: {e}"));
+                    }
+                    if crate::gui::icon_buttons::compact_copy_url_button(ui)
+                        .on_hover_text("Copy report path")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(crash.path.display().to_string());
+                        crate::gui::LastAction::queue_success(
+                            ui.ctx(),
+                            "Crash report path copied to clipboard".into(),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                can_navigate,
+                                crate::gui::mint_text_button("Open in Crash Reporter"),
+                            )
+                            .on_hover_text("Show the full analysis in the Crash Reporter tab")
+                            .clicked()
+                        {
+                            open_history = Some(crash.path.clone());
+                            dismissed = true;
+                        }
+                        if ui.add(crate::gui::mint_text_button("Dismiss")).clicked() {
+                            dismissed = true;
+                        }
+                    });
+                },
+            );
             if let Some(err) = &crash.open_error {
                 ui.colored_label(
                     ui.visuals().error_fg_color,

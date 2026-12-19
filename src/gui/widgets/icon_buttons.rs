@@ -115,6 +115,28 @@ pub(in crate::gui) fn compact_copy_url_button(ui: &mut Ui) -> egui::Response {
     })
 }
 
+/// Open a folder; same compact geometry and fill as the copy button.
+pub(in crate::gui) fn compact_open_folder_button(ui: &mut Ui) -> egui::Response {
+    let height = ui.spacing().interact_size.y;
+    with_stable_compact_geometry(ui, |ui| {
+        let dark = ui.visuals().dark_mode;
+        let fill = if dark {
+            Color32::from_rgb(46, 47, 50)
+        } else {
+            Color32::from_rgb(231, 233, 237)
+        };
+        let icon_size = height.min(14.0);
+        let image = egui::Image::new(egui::include_image!("../../../assets/icons/folder.svg"))
+            .fit_to_exact_size(egui::vec2(icon_size, icon_size))
+            .tint(ui.visuals().text_color());
+        ui.add(
+            egui::Button::image(image)
+                .fill(fill)
+                .min_size(egui::vec2(20.0, height)),
+        )
+    })
+}
+
 fn copy_url_button_sized(
     ui: &mut Ui,
     group_color: Option<Color32>,

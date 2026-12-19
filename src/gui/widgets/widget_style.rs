@@ -77,6 +77,59 @@ pub(in crate::gui) fn selection_button(
     }
 }
 
+/// Severity colours shared by the Diagnostics overview and the Crash Reporter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::gui) enum RowTone {
+    Neutral,
+    Healthy,
+    Info,
+    Warning,
+    Error,
+}
+
+impl RowTone {
+    pub(in crate::gui) fn color(self, visuals: &egui::Visuals) -> Color32 {
+        match self {
+            Self::Neutral => secondary_text_color(visuals),
+            Self::Healthy => {
+                if visuals.dark_mode {
+                    Color32::from_rgb(145, 183, 157)
+                } else {
+                    Color32::from_rgb(40, 105, 66)
+                }
+            }
+            Self::Info => {
+                if visuals.dark_mode {
+                    Color32::from_rgb(140, 172, 199)
+                } else {
+                    Color32::from_rgb(49, 91, 126)
+                }
+            }
+            Self::Warning => visuals.warn_fg_color,
+            Self::Error => visuals.error_fg_color,
+        }
+    }
+}
+
+/// Compact pane header shared by the History and Crash Reporter panes.
+pub(in crate::gui) fn pane_toolbar(ui: &Ui) -> egui::Frame {
+    egui::Frame::new()
+        .fill(blend(
+            ui.visuals().panel_fill,
+            ui.visuals().text_color(),
+            10,
+        ))
+        .corner_radius(4_u8)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+}
+
+/// Pane header row height: the text height, so both panes line up.
+pub(in crate::gui) fn pane_row_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Button)
+        .max(ui.text_style_height(&egui::TextStyle::Body))
+        + 2.0
+}
+
 // Shared History and Crash Reporter row styling.
 // Call from a row-local layout so selection colors do not leak to other widgets.
 pub(in crate::gui) fn history_list_row(
