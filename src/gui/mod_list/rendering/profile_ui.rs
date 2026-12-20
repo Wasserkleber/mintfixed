@@ -304,6 +304,487 @@ fn sorted_group_label(
     group_context_menu(&response, enabled)
 }
 
+#[path = "group_or_mod_row.rs"]
+mod group_or_mod_row;
+#[path = "mod_row.rs"]
+mod mod_row;
+
+/// What the rows of one frame report back to `ui_profile`, applied after the list is drawn.
+struct Ctx {
+    needs_save: bool,
+    open_badge_diagnostics: Option<crate::gui::diagnostics::BadgeDiagnostic>,
+    open_updates: bool,
+    toggle_sorted_group: bool,
+    show_target: Option<unavailable_mods::ResolvedTarget>,
+    scroll_to_match: bool,
+    btn_remove: Option<(Option<String>, usize, GroupRemovalMode)>,
+    add_deps: Option<Vec<ModSpecification>>,
+    drag: Option<(Drag, Target)>,
+    menu_move: Option<(Drag, Target)>,
+    file_group: Option<(String, group_controls::GroupFilePosition)>,
+}
+
+/// Everything a row reads while the list is drawn, borrowed apart from the mod data it edits.
+struct RowEnv<'a> {
+    profile_name: &'a str,
+    sorting_config: &'a Option<SortingConfig>,
+    recent_changes: &'a Option<std::sync::Arc<crate::state::installation_history::RecentChanges>>,
+    newest_first: bool,
+    store: &'a crate::providers::ModStore,
+    native_mods_enabled: bool,
+    bitfix_enabled: bool,
+    search: &'a str,
+    integrate_rid: &'a Option<MessageHandle<HashMap<ModSpecification, SpecFetchProgress>>>,
+    status: &'a crate::gui::app::state::StatusUiState,
+    diagnostics: &'a crate::gui::diagnostics::DiagnosticsState,
+    issues: &'a crate::mod_identity::ProfileIssues,
+    updates: &'a std::collections::BTreeMap<String, crate::gui::mod_updates::UpdateTooltip>,
+    group_tints: &'a std::collections::BTreeMap<String, Option<String>>,
+    group_profile_indices: &'a std::collections::BTreeMap<String, usize>,
+    move_destinations: &'a [String],
+    // One snapshot per source, shared by group headers, sorted rows and members.
+    row_metadata: &'a std::cell::RefCell<HashMap<ModSpecification, Option<ModInfo>>>,
+    row_errors: &'a std::cell::RefCell<HashMap<ModSpecification, ModRowIssues>>,
+    badge_ctx: &'a egui::Context,
+    row_tint: &'a std::cell::Cell<ModRowTint>,
+    modio_texture: &'a mut Option<egui::TextureHandle>,
+    groups_to_open: &'a mut HashSet<(String, String)>,
+}
+
+impl RowEnv<'_> {
+    fn row_info(&self, spec: &ModSpecification) -> Option<ModInfo> {
+        self.row_metadata
+            .borrow_mut()
+            .entry(spec.clone())
+            .or_insert_with(|| self.store.get_mod_info(spec))
+            .clone()
+    }
+
+    /// The exact error conditions shared by individual rows and group headers.
+    fn row_issues(&self, mc: &ModConfig, info: &Option<ModInfo>) -> ModRowIssues {
+        self.row_errors
+            .borrow_mut()
+            .entry(mc.spec.clone())
+            .or_insert_with(|| {
+                let mut result = ModRowIssues::default();
+                if !crate::gui::diagnostics::install_spec_eligible(
+                    &mc.spec,
+                    self.native_mods_enabled,
+                    self.bitfix_enabled,
+                ) {
+                    return result;
+                }
+                if self.store.is_modio_unavailable(&mc.spec) {
+                    // Only unavailable sources need a filesystem cache check. Reuse it for
+                    // duplicate rows and group headers during this frame; throttle repeated
+                    // checks between frames while still reacting to metadata changes.
+                    let spec = &mc.spec;
+                    let revision = self.store.metadata_revision();
+                    let id = egui::Id::new(("mintfixed-unavailable-cache-badge", spec));
+                    let now = Instant::now();
+                    let previous = self
+                        .badge_ctx
+                        .data(|data| data.get_temp::<((u64, u64), Instant, bool)>(id));
+                    let cached = match previous {
+                        Some((key, checked, cached))
+                            if key == revision
+                                && now.duration_since(checked) < Duration::from_secs(1) =>
+                        {
+                            cached
+                        }
+                        _ => {
+                            let cached = self.store.has_cached_modio_download(spec);
+                            self.badge_ctx
+                                .data_mut(|data| data.insert_temp(id, (revision, now, cached)));
+                            cached
+                        }
+                    };
+                    // A missing archive is always an error, even after acknowledgement.
+                    if !unavailable_mods::keep_cached_version_hides_warning(
+                        self.store.is_kept_modio_version(spec),
+                        cached,
+                    ) {
+                        result.set_unavailable(cached);
+                    }
+                    self.badge_ctx.request_repaint_after(Duration::from_secs(1));
+                }
+                if self.diagnostics.missing_mod_file(&mc.spec) {
+                    result.missing_local = true;
+                }
+                result.errors = self
+                    .status
+                    .matching_mod_error_summaries(&mc.spec, info.as_ref());
+                result
+            })
+            .clone()
+    }
+
+    /// The right-click menu of a mod name. Returns whether Enable/Disable was chosen.
+    #[allow(clippy::too_many_arguments)]
+    fn move_menu(
+        &self,
+        ctx: &mut Ctx,
+        response: &egui::Response,
+        group: Option<&str>,
+        row_index: usize,
+        mod_id: &str,
+        spec: &str,
+        enabled: bool,
+    ) -> bool {
+        let (profile_name, move_destinations, group_tint_snapshot) =
+            (self.profile_name, self.move_destinations, self.group_tints);
+
+        let mut toggle = false;
+        response.context_menu(|ui| {
+            style_entry_menu(ui);
+            match entry_menu_actions(
+                ui,
+                enabled,
+                if group.is_some() {
+                    "Remove mod from the shared group (all profiles)."
+                } else {
+                    "Remove mod from this profile."
+                },
+            ) {
+                Some(ContextEntryAction::Toggle) => {
+                    toggle = true;
+                    return;
+                }
+                Some(ContextEntryAction::Remove) => {
+                    ctx.btn_remove = Some((
+                        group.map(str::to_owned),
+                        row_index,
+                        GroupRemovalMode::Confirm,
+                    ));
+                    return;
+                }
+                None => {}
+            }
+            Drag::local_name_menu(ui, spec);
+
+            let mut targets = context_move_targets(group, move_destinations);
+            // The ungrouped target is a direct action, not a group destination.
+            let ungrouped = targets.iter().position(|target| target.group.is_none())
+                .map(|index| targets.remove(index));
+            if let Some(target) = ungrouped
+                && ui.button("Move out of group")
+                    .on_hover_text("Move to the profile list. Changes to shared groups affect all profiles using them.")
+                    .clicked()
+            {
+                ctx.menu_move = Some((
+                    Drag::for_sorted_move(profile_name, group, row_index, mod_id),
+                    target,
+                ));
+                ui.close_menu();
+                return;
+            }
+            if targets.is_empty() {
+                ui.add_enabled(false, egui::Button::new("Move to group"))
+                    .on_disabled_hover_text("No other groups available in this profile");
+                return;
+            }
+            ui.menu_button("Move to group", |ui| {
+                style_entry_menu(ui);
+                for target in targets {
+                    let Some(name) = target.group.as_deref() else {
+                        continue;
+                    };
+                            let tint =
+                                group_tint_snapshot.get(name).and_then(|t| t.as_deref());
+                            let color = mod_list_style::group_header_text_color(ui, tint)
+                                .unwrap_or_else(|| ui.visuals().text_color());
+                    let label = egui::RichText::new(name).color(color);
+                    if ui
+                        .button(label)
+                        .on_hover_text(
+                            "Changes to shared groups affect all profiles using them.",
+                        )
+                        .clicked()
+                    {
+                        ctx.menu_move = Some((
+                            Drag::for_sorted_move(profile_name, group, row_index, mod_id),
+                            target,
+                        ));
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+        toggle
+    }
+}
+
+/// The flat, sorted view: every listed mod and group member in one ordered list.
+fn sorted_rows(
+    env: &mut RowEnv,
+    groups: &mut BTreeMap<String, crate::state::ModGroup>,
+    ctx: &mut Ctx,
+    ui: &mut Ui,
+    profile: &mut ModProfile,
+) {
+    let RowEnv {
+        sorting_config,
+        recent_changes,
+        newest_first,
+        row_tint,
+        ..
+    } = *env;
+    let mut rows = flat_sort_rows(profile, groups);
+    if recent_changes.is_some() {
+        for (profile_index, member_index, key) in &mut rows {
+            if member_index.is_some()
+                && let ModOrGroup::Group { id, .. } = &profile.mods[*profile_index]
+            {
+                key.id = format!("group:{id}:{}", key.id);
+            }
+        }
+    }
+    let items = rows.iter().map(|(_, _, key)| Some(key));
+    let order = if let Some(recent) = &recent_changes {
+        sorted_recent_indices(items, newest_first, |mc| recent.rank(&mc.id, &mc.spec.url))
+    } else {
+        sorted_mod_indices(None, items, sorting_config.as_ref(), |spec| {
+            env.row_info(spec)
+        })
+    };
+    for (visual_index, flat_index) in order.into_iter().enumerate() {
+        let (profile_index, member_index, _) = &rows[flat_index];
+        let profile_index = *profile_index;
+        let frame = mod_list_style::row_frame(ui, visual_index, false, None, false, false);
+        match (&mut profile.mods[profile_index], *member_index) {
+            (ModOrGroup::Individual(mc), None) => {
+                let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
+                    show_issue_tinted_row(ui, frame, row_tint, true, |ui, removal_hover| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.scope(|ui| {
+                                ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
+                                ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
+                                let response = icon_buttons::delete_button(ui)
+                                    .on_hover_text_at_pointer("Delete mod");
+                                removal_hover.record(&response);
+                                if response.clicked() {
+                                    ctx.btn_remove =
+                                        Some((None, profile_index, GroupRemovalMode::Confirm));
+                                }
+                            });
+                            mod_row::mod_row(
+                                env,
+                                ctx,
+                                ui,
+                                None,
+                                None,
+                                true,
+                                profile_index,
+                                mc,
+                                None,
+                            );
+                        });
+                    });
+                });
+                if ctx
+                    .show_target
+                    .as_ref()
+                    .is_some_and(|t| t.group_entry_id.is_none() && t.mod_id == mc.id)
+                {
+                    row.response.scroll_to_me(Some(egui::Align::Center));
+                    ctx.show_target = None;
+                }
+            }
+            (
+                ModOrGroup::Group {
+                    id,
+                    group_name,
+                    enabled,
+                    member_overrides,
+                    ..
+                },
+                Some(index),
+            ) => {
+                let Some(group) = groups.get_mut(group_name) else {
+                    continue;
+                };
+                let Some(mc) = group.mods.get_mut(index) else {
+                    continue;
+                };
+                let row = ui.push_id(("sorted-member", id.clone(), mc.id.clone()), |ui| {
+                    show_issue_tinted_row(ui, frame, row_tint, true, |ui, removal_hover| {
+                        ui.set_min_width(ui.available_width());
+                        // Bound the cross-axis to a single row, just like ui.horizontal().
+                        // with_layout alone would inherit the remaining scroll viewport.
+                        ui.horizontal(|ui| {
+                            ui.scope(|ui| {
+                                ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
+                                ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
+                                let response = icon_buttons::delete_button(ui)
+                                    .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.");
+                                removal_hover.record(&response);
+                                if response.clicked() {
+                                    let mode = GroupRemovalMode::from_delete_button(ui.input(|input| input.modifiers));
+                                    ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
+                                }
+                            });
+                            mod_row::mod_row(env, ctx, ui, Some(group_name), Some(id.as_str()), *enabled, index, mc, Some(member_overrides));
+                            if std::mem::take(&mut ctx.toggle_sorted_group) {
+                                *enabled = !*enabled;
+                                ctx.needs_save = true;
+                                ui.ctx().request_repaint();
+                            }
+                        });
+                    });
+                });
+                if ctx
+                    .show_target
+                    .as_ref()
+                    .is_some_and(|t| t.group_entry_id.as_ref() == Some(&*id) && t.mod_id == mc.id)
+                {
+                    row.response.scroll_to_me(Some(egui::Align::Center));
+                    ctx.show_target = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The manual view: profile entries in their saved order, groups with their members.
+fn manual_rows(
+    env: &mut RowEnv,
+    groups: &mut BTreeMap<String, crate::state::ModGroup>,
+    ctx: &mut Ctx,
+    ui: &mut Ui,
+    profile: &mut ModProfile,
+) {
+    let RowEnv {
+        profile_name,
+        sorting_config,
+
+        group_tints: group_tint_snapshot,
+        row_tint,
+        ..
+    } = *env;
+    let mut previous_group_row_tint: Option<&str> = None;
+    let mut matching_color_run_offset: usize = 0;
+    for (index, item) in profile.mods.iter_mut().enumerate() {
+        // Compare only consecutive visible rows, not unrelated groups.
+        let current_group_row_tint = match &*item {
+            ModOrGroup::Group { group_name, .. } => group_tint_snapshot
+                .get(group_name)
+                .and_then(|tint| tint.as_deref()),
+            _ => None,
+        };
+        let same_color_as_previous =
+            mod_list_style::same_selected_color(previous_group_row_tint, current_group_row_tint);
+        matching_color_run_offset = if same_color_as_previous {
+            matching_color_run_offset + 1
+        } else {
+            0
+        };
+        let stripe_matching_color =
+            current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
+        previous_group_row_tint = current_group_row_tint;
+
+        if matches!(&*item, ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
+        {
+            continue;
+        }
+        let frame = match item {
+            ModOrGroup::Group { group_name, .. } => mod_list_style::row_frame(
+                ui,
+                index,
+                true,
+                group_tint_snapshot
+                    .get(group_name)
+                    .and_then(|tint| tint.as_deref()),
+                false,
+                stripe_matching_color,
+            ),
+            _ => mod_list_style::row_frame(ui, index, false, None, false, false),
+        };
+        let frame = if matches!(&*item, ModOrGroup::Individual(mc)
+            if Drag::is_selected(ui.ctx(), profile_name, &mc.id))
+        {
+            mod_list_style::selected_row_frame(ui, frame)
+        } else {
+            frame
+        };
+        let drag_preview_key = match &*item {
+            ModOrGroup::Individual(mc) => mc.id.clone(),
+            ModOrGroup::Group { id, .. } => id.clone(),
+        };
+        let row = Drag::paint_row(ui, profile_name, None, index, &drag_preview_key, |ui| {
+            show_issue_tinted_row(ui, frame, row_tint, true, |ui, removal_hover| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (key, is_group) = match item {
+                        ModOrGroup::Individual(mc) => (mc.id.as_str(), false),
+                        ModOrGroup::Group { id, .. } => (id.as_str(), true),
+                    };
+                    Drag::handle(ui, profile_name, None, index, key, is_group);
+                    group_or_mod_row::group_or_mod_row(
+                        env,
+                        groups,
+                        ctx,
+                        ui,
+                        item,
+                        index,
+                        removal_hover,
+                    );
+                });
+            })
+        });
+        // The group header already handles its three drop zones.
+        // Do not paint a second, competing profile-row marker on top
+        // of its highlight. Still handle gaps between rows and group drags.
+        let mut group_row_area = row.response.rect;
+        group_row_area.min.x = ui.max_rect().left();
+        group_row_area.max.x = ui.max_rect().right();
+        let group_handles_mod_drop = matches!(item, ModOrGroup::Group { .. })
+            && egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some_and(|drag| !drag.is_group)
+            && ui.rect_contains_pointer(group_row_area);
+        if !group_handles_mod_drop {
+            group_controls::row_target(ui, &row.response, &mut ctx.drag, None, index);
+        }
+    }
+    // Treat all visible empty space below the last row as a top-level
+    // insertion target. A single label only provided one row of hit area,
+    // making it difficult to drag a mod out of the last expanded group.
+    if ui.is_enabled()
+        && sorting_config.is_none()
+        && ctx.drag.is_none()
+        && let Some(source) = egui::DragAndDrop::payload::<Drag>(ui.ctx())
+    {
+        let viewport = ui.clip_rect();
+        let top = ui.cursor().top().max(viewport.top());
+        if top < viewport.bottom() {
+            let end_area =
+                egui::Rect::from_min_max(egui::pos2(viewport.left(), top), viewport.right_bottom());
+            if ui.rect_contains_pointer(end_area) {
+                // Keep the insertion indicator at the end of the list,
+                // regardless of how far into the blank area we hover.
+                let marker = egui::Rect::from_center_size(
+                    egui::pos2(end_area.center().x, top),
+                    egui::vec2((end_area.width() - 16.0).max(0.0), 3.0),
+                );
+                ui.painter().rect_filled(
+                    marker,
+                    egui::CornerRadius::same(2),
+                    ui.visuals().selection.stroke.color,
+                );
+                if ui.input(|input| input.pointer.any_released()) {
+                    ctx.drag = Some((
+                        (*source).clone(),
+                        Target {
+                            group: None,
+                            slot: profile.mods.len(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+}
+
 impl App {
     pub(in crate::gui) fn ui_profile(
         &mut self,
@@ -352,93 +833,7 @@ impl App {
         );
         Drag::retain_valid_selection(ui.ctx(), profile_name, &self.state.mod_data);
         if sorting_config.is_none() && Drag::selection_mode(ui.ctx(), profile_name) {
-            let mut bulk_enabled = None;
-            let count = Drag::selected_ids(ui.ctx(), profile_name).len();
-            egui::Frame::new()
-                .fill(widget_style::selection_toolbar_fill(ui.visuals()))
-                .corner_radius(4)
-                .inner_margin(egui::Margin::symmetric(6, 3))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{count} selected"))
-                                .color(widget_style::heading_color(ui.visuals())),
-                        )
-                        .on_hover_text(concat!(
-                            "Ctrl+click: toggle individual mods. ",
-                            "Shift+click: select a range. Ctrl+A: select every mod, including collapsed groups. Esc: exit selection.",
-                        ));
-                        if ui.button("Select all").on_hover_text("Select every mod in this profile, including collapsed groups (Ctrl+A)").clicked() {
-                            Drag::select_all(ui.ctx(), profile_name, &self.state.mod_data);
-                        }
-                        if ui.add_enabled(count > 0, egui::Button::new("Clear")).clicked() {
-                            Drag::clear_selected(ui.ctx(), profile_name);
-                        }
-                        if ui.add_enabled(count > 0, egui::Button::new("Enable")).on_hover_text("Enable selected mods in this profile; does not enable a disabled parent group").clicked() {
-                            bulk_enabled = Some(true);
-                        }
-                        if ui.add_enabled(count > 0, egui::Button::new("Disable")).on_hover_text("Disable selected mods in this profile").clicked() {
-                            bulk_enabled = Some(false);
-                        }
-
-                    });
-                });
-            if let Some(enabled) = bulk_enabled {
-                let ids = Drag::selected_ids(ui.ctx(), profile_name);
-                let before = self.state.mod_data.snapshot();
-                let mut changed = 0;
-                {
-                    let ModData {
-                        profiles, groups, ..
-                    } = self.state.mod_data.deref_mut().deref_mut();
-                    if let Some(profile) = profiles.get_mut(profile_name) {
-                        for item in &mut profile.mods {
-                            match item {
-                                ModOrGroup::Individual(mc)
-                                    if ids.contains(&mc.id) && mc.enabled != enabled =>
-                                {
-                                    mc.enabled = enabled;
-                                    changed += 1;
-                                }
-                                ModOrGroup::Group {
-                                    group_name,
-                                    member_overrides,
-                                    ..
-                                } => {
-                                    if let Some(group) = groups.get_mut(group_name) {
-                                        for mc in &mut group.mods {
-                                            if ids.contains(&mc.id)
-                                                && member_overrides.enabled(mc) != enabled
-                                            {
-                                                member_overrides.set(mc, enabled);
-                                                changed += 1;
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                if changed > 0 {
-                    match self.state.mod_data.save_or_restore(before) {
-                        Ok(()) => {
-                            self.status_state.last_action = Some(LastAction::success(format!(
-                                "{} {changed} mods",
-                                if enabled { "Enabled" } else { "Disabled" }
-                            )));
-                        }
-                        Err(error) => {
-                            self.status_state.last_action = Some(LastAction::failure(format!(
-                                "Could not save selection changes: {error}"
-                            )));
-                        }
-                    }
-                    ui.ctx().request_repaint();
-                }
-            }
+            self.selection_toolbar(ui, profile_name);
         }
         let revision = (
             self.state.mod_data.revision(),
@@ -468,19 +863,17 @@ impl App {
             profiles, groups, ..
         } = self.state.mod_data.deref_mut().deref_mut();
 
-        struct Ctx {
-            needs_save: bool,
-            open_badge_diagnostics: Option<crate::gui::diagnostics::BadgeDiagnostic>,
-            open_updates: bool,
-            toggle_sorted_group: bool,
-            show_target: Option<unavailable_mods::ResolvedTarget>,
-            scroll_to_match: bool,
-            btn_remove: Option<(Option<String>, usize, GroupRemovalMode)>,
-            add_deps: Option<Vec<ModSpecification>>,
-            drag: Option<(Drag, Target)>,
-            menu_move: Option<(Drag, Target)>,
-            file_group: Option<(String, group_controls::GroupFilePosition)>,
-        }
+        // Row rendering reads these while the profiles and groups above are edited.
+        let store = std::sync::Arc::clone(&self.state.store);
+        let native_mods_enabled = self.state.config.native_mods_enabled;
+        let bitfix_enabled = self.state.config.bitfix_enabled;
+        let search = self.search.search_string.clone();
+        let integrate_rid = &self.install_state.integrate_rid;
+        let status = &self.status_state;
+        let diagnostics = &self.diagnostics;
+        let modio_texture = &mut self.modio_texture_handle;
+        let groups_to_open = &mut self.groups_to_open;
+        let badge_ctx = ui.ctx().clone();
         let mut ctx = Ctx {
             needs_save: false,
             open_badge_diagnostics: None,
@@ -526,407 +919,38 @@ impl App {
                     _ => None,
                 })
                 .collect();
-
-            let move_menu = |ctx: &mut Ctx,
-                             response: &egui::Response,
-                             group: Option<&str>,
-                             row_index: usize,
-                             mod_id: &str,
-                             spec: &str,
-                             enabled: bool| {
-                let mut toggle = false;
-                response.context_menu(|ui| {
-                    style_entry_menu(ui);
-                    match entry_menu_actions(
-                        ui,
-                        enabled,
-                        if group.is_some() {
-                            "Remove mod from the shared group (all profiles)."
-                        } else {
-                            "Remove mod from this profile."
-                        },
-                    ) {
-                        Some(ContextEntryAction::Toggle) => {
-                            toggle = true;
-                            return;
-                        }
-                        Some(ContextEntryAction::Remove) => {
-                            ctx.btn_remove = Some((
-                                group.map(str::to_owned),
-                                row_index,
-                                GroupRemovalMode::Confirm,
-                            ));
-                            return;
-                        }
-                        None => {}
-                    }
-                    Drag::local_name_menu(ui, spec);
-
-                    let mut targets = context_move_targets(group, &move_destinations);
-                    // The ungrouped target is a direct action, not a group destination.
-                    let ungrouped = targets.iter().position(|target| target.group.is_none())
-                        .map(|index| targets.remove(index));
-                    if let Some(target) = ungrouped
-                        && ui.button("Move out of group")
-                            .on_hover_text("Move to the profile list. Changes to shared groups affect all profiles using them.")
-                            .clicked()
-                    {
-                        ctx.menu_move = Some((
-                            Drag::for_sorted_move(profile_name, group, row_index, mod_id),
-                            target,
-                        ));
-                        ui.close_menu();
-                        return;
-                    }
-                    if targets.is_empty() {
-                        ui.add_enabled(false, egui::Button::new("Move to group"))
-                            .on_disabled_hover_text("No other groups available in this profile");
-                        return;
-                    }
-                    ui.menu_button("Move to group", |ui| {
-                        style_entry_menu(ui);
-                        for target in targets {
-                            let Some(name) = target.group.as_deref() else {
-                                continue;
-                            };
-                                    let tint =
-                                        group_tint_snapshot.get(name).and_then(|t| t.as_deref());
-                                    let color = mod_list_style::group_header_text_color(ui, tint)
-                                        .unwrap_or_else(|| ui.visuals().text_color());
-                            let label = egui::RichText::new(name).color(color);
-                            if ui
-                                .button(label)
-                                .on_hover_text(
-                                    "Changes to shared groups affect all profiles using them.",
-                                )
-                                .clicked()
-                            {
-                                ctx.menu_move = Some((
-                                    Drag::for_sorted_move(profile_name, group, row_index, mod_id),
-                                    target,
-                                ));
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                });
-                toggle
-            };
             // Share one per-source snapshot between headers, sorted rows and members.
-            let row_metadata =
-                std::cell::RefCell::new(HashMap::<ModSpecification, Option<ModInfo>>::new());
-            let row_errors =
-                std::cell::RefCell::new(HashMap::<ModSpecification, ModRowIssues>::new());
-            macro_rules! cached_row_info {
-                ($app:ident, $spec:expr) => {{
-                    let spec: &ModSpecification = $spec;
-                    row_metadata
-                        .borrow_mut()
-                        .entry(spec.clone())
-                        .or_insert_with(|| $app.state.store.get_mod_info(spec))
-                        .clone()
-                }};
-            }
-            let badge_ctx = ui.ctx().clone();
-            // Share the exact error conditions between individual rows and group headers.
-            macro_rules! collect_mod_row_errors {
-                ($app:ident, $mc:ident, $info:ident) => {{
-                    row_errors.borrow_mut().entry($mc.spec.clone()).or_insert_with(|| {
-                    let mut result = ModRowIssues::default();
-                    if !crate::gui::diagnostics::install_spec_eligible(
-                        &$mc.spec,
-                        $app.state.config.native_mods_enabled,
-                        $app.state.config.bitfix_enabled,
-                    ) {
-                        return result;
-                    }
-                    if $app.state.store.is_modio_unavailable(&$mc.spec) {
-                        // Only unavailable sources need a filesystem cache check. Reuse it for
-                        // duplicate rows and group headers during this frame; throttle repeated
-                        // checks between frames while still reacting to metadata changes.
-                        let spec = &$mc.spec;
-                        let revision = $app.state.store.metadata_revision();
-                        let id = egui::Id::new(("mintfixed-unavailable-cache-badge", spec));
-                        let now = Instant::now();
-                        let previous = badge_ctx.data(|data| data.get_temp::<((u64, u64), Instant, bool)>(id));
-                        let cached = match previous {
-                            Some((key, checked, cached)) if key == revision && now.duration_since(checked) < Duration::from_secs(1) => cached,
-                            _ => {
-                                let cached = $app.state.store.has_cached_modio_download(spec);
-                                badge_ctx.data_mut(|data| data.insert_temp(id, (revision, now, cached)));
-                                cached
-                            }
-                        };
-                        // A missing archive is always an error, even after acknowledgement.
-                        if !unavailable_mods::keep_cached_version_hides_warning($app.state.store.is_kept_modio_version(spec), cached) {
-                            result.set_unavailable(cached);
-                        }
-                        badge_ctx.request_repaint_after(Duration::from_secs(1));
-                    }
-                    if $app.diagnostics.missing_mod_file(&$mc.spec) {
-                        result.missing_local = true;
-                    }
-                    result.errors = $app.status_state.matching_mod_error_summaries(&$mc.spec, $info.as_ref());
-                    result
-                    }).clone()
-                }};
-            }
+            let row_metadata = std::cell::RefCell::new(HashMap::new());
+            let row_errors = std::cell::RefCell::new(HashMap::new());
             let row_tint = std::cell::Cell::new(ModRowTint::None);
-            let mut ui_mod = include!("mod_row.rs");
+            let mut env = RowEnv {
+                profile_name,
+                sorting_config: &sorting_config,
+                recent_changes: &recent_changes,
+                newest_first,
+                store: &store,
+                native_mods_enabled,
+                bitfix_enabled,
+                search: &search,
+                integrate_rid,
+                status,
+                diagnostics,
+                issues,
+                updates: &updates,
+                group_tints: &group_tint_snapshot,
+                group_profile_indices: &group_profile_indices,
+                move_destinations: &move_destinations,
+                row_metadata: &row_metadata,
+                row_errors: &row_errors,
+                badge_ctx: &badge_ctx,
+                row_tint: &row_tint,
+                modio_texture: &mut *modio_texture,
+                groups_to_open: &mut *groups_to_open,
+            };
             if sorting_config.is_some() {
-                let mut rows = flat_sort_rows(profile, groups);
-                if recent_changes.is_some() {
-                    for (profile_index, member_index, key) in &mut rows {
-                        if member_index.is_some()
-                            && let ModOrGroup::Group { id, .. } = &profile.mods[*profile_index]
-                        {
-                            key.id = format!("group:{id}:{}", key.id);
-                        }
-                    }
-                }
-                let items = rows.iter().map(|(_, _, key)| Some(key));
-                let order = if let Some(recent) = &recent_changes {
-                    sorted_recent_indices(items, newest_first, |mc| {
-                        recent.rank(&mc.id, &mc.spec.url)
-                    })
-                } else {
-                    sorted_mod_indices(None, items, sorting_config.as_ref(), |spec| {
-                        cached_row_info!(self, spec)
-                    })
-                };
-                for (visual_index, flat_index) in order.into_iter().enumerate() {
-                    let (profile_index, member_index, _) = &rows[flat_index];
-                    let profile_index = *profile_index;
-                    let frame =
-                        mod_list_style::row_frame(ui, visual_index, false, None, false, false);
-                    match (&mut profile.mods[profile_index], *member_index) {
-                        (ModOrGroup::Individual(mc), None) => {
-                            let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
-                                show_issue_tinted_row(
-                                    ui,
-                                    frame,
-                                    &row_tint,
-                                    true,
-                                    |ui, removal_hover| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.scope(|ui| {
-                                                ui.visuals_mut().widgets.hovered.weak_bg_fill =
-                                                    colors::DARK_RED;
-                                                ui.visuals_mut().widgets.active.weak_bg_fill =
-                                                    colors::DARKER_RED;
-                                                let response = icon_buttons::delete_button(ui)
-                                                    .on_hover_text_at_pointer("Delete mod");
-                                                removal_hover.record(&response);
-                                                if response.clicked() {
-                                                    ctx.btn_remove = Some((
-                                                        None,
-                                                        profile_index,
-                                                        GroupRemovalMode::Confirm,
-                                                    ));
-                                                }
-                                            });
-                                            ui_mod(
-                                                &mut ctx,
-                                                ui,
-                                                None,
-                                                None,
-                                                true,
-                                                profile_index,
-                                                mc,
-                                                None,
-                                            );
-                                        });
-                                    },
-                                );
-                            });
-                            if ctx
-                                .show_target
-                                .as_ref()
-                                .is_some_and(|t| t.group_entry_id.is_none() && t.mod_id == mc.id)
-                            {
-                                row.response.scroll_to_me(Some(egui::Align::Center));
-                                ctx.show_target = None;
-                            }
-                        }
-                        (
-                            ModOrGroup::Group {
-                                id,
-                                group_name,
-                                enabled,
-                                member_overrides,
-                                ..
-                            },
-                            Some(index),
-                        ) => {
-                            let Some(group) = groups.get_mut(group_name) else {
-                                continue;
-                            };
-                            let Some(mc) = group.mods.get_mut(index) else {
-                                continue;
-                            };
-                            let row = ui.push_id(("sorted-member", id.clone(), mc.id.clone()), |ui| {
-                                show_issue_tinted_row(ui, frame, &row_tint, true, |ui, removal_hover| {
-                                    ui.set_min_width(ui.available_width());
-                                    // Bound the cross-axis to a single row, just like ui.horizontal().
-                                    // with_layout alone would inherit the remaining scroll viewport.
-                                    ui.horizontal(|ui| {
-                                        ui.scope(|ui| {
-                                            ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
-                                            ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-                                            let response = icon_buttons::delete_button(ui)
-                                                .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.");
-                                            removal_hover.record(&response);
-                                            if response.clicked() {
-                                                let mode = GroupRemovalMode::from_delete_button(ui.input(|input| input.modifiers));
-                                                ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
-                                            }
-                                        });
-                                        ui_mod(&mut ctx, ui, Some(group_name), Some(id.as_str()), *enabled, index, mc, Some(member_overrides));
-                                        if std::mem::take(&mut ctx.toggle_sorted_group) {
-                                            *enabled = !*enabled;
-                                            ctx.needs_save = true;
-                                            ui.ctx().request_repaint();
-                                        }
-                                    });
-                                });
-                            });
-                            if ctx.show_target.as_ref().is_some_and(|t| {
-                                t.group_entry_id.as_ref() == Some(&*id) && t.mod_id == mc.id
-                            }) {
-                                row.response.scroll_to_me(Some(egui::Align::Center));
-                                ctx.show_target = None;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                sorted_rows(&mut env, groups, &mut ctx, ui, profile);
             } else {
-                let mut ui_item = include!("group_or_mod_row.rs");
-                let mut previous_group_row_tint: Option<&str> = None;
-                let mut matching_color_run_offset: usize = 0;
-                for (index, item) in profile.mods.iter_mut().enumerate() {
-                    // Compare only consecutive visible rows, not unrelated groups.
-                    let current_group_row_tint = match &*item {
-                        ModOrGroup::Group { group_name, .. } => group_tint_snapshot
-                            .get(group_name)
-                            .and_then(|tint| tint.as_deref()),
-                        _ => None,
-                    };
-                    let same_color_as_previous = mod_list_style::same_selected_color(
-                        previous_group_row_tint,
-                        current_group_row_tint,
-                    );
-                    matching_color_run_offset = if same_color_as_previous {
-                        matching_color_run_offset + 1
-                    } else {
-                        0
-                    };
-                    let stripe_matching_color =
-                        current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
-                    previous_group_row_tint = current_group_row_tint;
-
-                    if matches!(&*item, ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
-                    {
-                        continue;
-                    }
-                    let frame = match item {
-                        ModOrGroup::Group { group_name, .. } => mod_list_style::row_frame(
-                            ui,
-                            index,
-                            true,
-                            group_tint_snapshot
-                                .get(group_name)
-                                .and_then(|tint| tint.as_deref()),
-                            false,
-                            stripe_matching_color,
-                        ),
-                        _ => mod_list_style::row_frame(ui, index, false, None, false, false),
-                    };
-                    let frame = if matches!(&*item, ModOrGroup::Individual(mc)
-                        if Drag::is_selected(ui.ctx(), profile_name, &mc.id))
-                    {
-                        mod_list_style::selected_row_frame(ui, frame)
-                    } else {
-                        frame
-                    };
-                    let drag_preview_key = match &*item {
-                        ModOrGroup::Individual(mc) => mc.id.clone(),
-                        ModOrGroup::Group { id, .. } => id.clone(),
-                    };
-                    let row =
-                        Drag::paint_row(ui, profile_name, None, index, &drag_preview_key, |ui| {
-                            show_issue_tinted_row(
-                                ui,
-                                frame,
-                                &row_tint,
-                                true,
-                                |ui, removal_hover| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        let (key, is_group) = match item {
-                                            ModOrGroup::Individual(mc) => (mc.id.as_str(), false),
-                                            ModOrGroup::Group { id, .. } => (id.as_str(), true),
-                                        };
-                                        Drag::handle(ui, profile_name, None, index, key, is_group);
-                                        ui_item(&mut ctx, ui, item, index, removal_hover);
-                                    });
-                                },
-                            )
-                        });
-                    // The group header already handles its three drop zones.
-                    // Do not paint a second, competing profile-row marker on top
-                    // of its highlight. Still handle gaps between rows and group drags.
-                    let mut group_row_area = row.response.rect;
-                    group_row_area.min.x = ui.max_rect().left();
-                    group_row_area.max.x = ui.max_rect().right();
-                    let group_handles_mod_drop = matches!(item, ModOrGroup::Group { .. })
-                        && egui::DragAndDrop::payload::<Drag>(ui.ctx())
-                            .is_some_and(|drag| !drag.is_group)
-                        && ui.rect_contains_pointer(group_row_area);
-                    if !group_handles_mod_drop {
-                        group_controls::row_target(ui, &row.response, &mut ctx.drag, None, index);
-                    }
-                }
-                // Treat all visible empty space below the last row as a top-level
-                // insertion target. A single label only provided one row of hit area,
-                // making it difficult to drag a mod out of the last expanded group.
-                if ui.is_enabled()
-                    && sorting_config.is_none()
-                    && ctx.drag.is_none()
-                    && let Some(source) = egui::DragAndDrop::payload::<Drag>(ui.ctx())
-                {
-                    let viewport = ui.clip_rect();
-                    let top = ui.cursor().top().max(viewport.top());
-                    if top < viewport.bottom() {
-                        let end_area = egui::Rect::from_min_max(
-                            egui::pos2(viewport.left(), top),
-                            viewport.right_bottom(),
-                        );
-                        if ui.rect_contains_pointer(end_area) {
-                            // Keep the insertion indicator at the end of the list,
-                            // regardless of how far into the blank area we hover.
-                            let marker = egui::Rect::from_center_size(
-                                egui::pos2(end_area.center().x, top),
-                                egui::vec2((end_area.width() - 16.0).max(0.0), 3.0),
-                            );
-                            ui.painter().rect_filled(
-                                marker,
-                                egui::CornerRadius::same(2),
-                                ui.visuals().selection.stroke.color,
-                            );
-                            if ui.input(|input| input.pointer.any_released()) {
-                                ctx.drag = Some((
-                                    (*source).clone(),
-                                    Target {
-                                        group: None,
-                                        slot: profile.mods.len(),
-                                    },
-                                ));
-                            }
-                        }
-                    }
-                }
+                manual_rows(&mut env, groups, &mut ctx, ui, profile);
             }
         };
 
@@ -947,11 +971,120 @@ impl App {
             }
         });
 
+        self.apply_row_actions(ui, profile, ctx)
+    }
+
+    /// The bar shown while selecting mods: count, Select all, Clear, Enable and Disable.
+    fn selection_toolbar(&mut self, ui: &mut Ui, profile_name: &str) {
+        let mut bulk_enabled = None;
+        let count = Drag::selected_ids(ui.ctx(), profile_name).len();
+        egui::Frame::new()
+            .fill(widget_style::selection_toolbar_fill(ui.visuals()))
+            .corner_radius(4)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{count} selected"))
+                            .color(widget_style::heading_color(ui.visuals())),
+                    )
+                    .on_hover_text(concat!(
+                        "Ctrl+click: toggle individual mods. ",
+                        "Shift+click: select a range. Ctrl+A: select every mod, including collapsed groups. Esc: exit selection.",
+                    ));
+                    if ui.button("Select all").on_hover_text("Select every mod in this profile, including collapsed groups (Ctrl+A)").clicked() {
+                        Drag::select_all(ui.ctx(), profile_name, &self.state.mod_data);
+                    }
+                    if ui.add_enabled(count > 0, egui::Button::new("Clear")).clicked() {
+                        Drag::clear_selected(ui.ctx(), profile_name);
+                    }
+                    if ui.add_enabled(count > 0, egui::Button::new("Enable")).on_hover_text("Enable selected mods in this profile; does not enable a disabled parent group").clicked() {
+                        bulk_enabled = Some(true);
+                    }
+                    if ui.add_enabled(count > 0, egui::Button::new("Disable")).on_hover_text("Disable selected mods in this profile").clicked() {
+                        bulk_enabled = Some(false);
+                    }
+
+                });
+            });
+        if let Some(enabled) = bulk_enabled {
+            let ids = Drag::selected_ids(ui.ctx(), profile_name);
+            let before = self.state.mod_data.snapshot();
+            let mut changed = 0;
+            {
+                let ModData {
+                    profiles, groups, ..
+                } = self.state.mod_data.deref_mut().deref_mut();
+                if let Some(profile) = profiles.get_mut(profile_name) {
+                    for item in &mut profile.mods {
+                        match item {
+                            ModOrGroup::Individual(mc)
+                                if ids.contains(&mc.id) && mc.enabled != enabled =>
+                            {
+                                mc.enabled = enabled;
+                                changed += 1;
+                            }
+                            ModOrGroup::Group {
+                                group_name,
+                                member_overrides,
+                                ..
+                            } => {
+                                if let Some(group) = groups.get_mut(group_name) {
+                                    for mc in &mut group.mods {
+                                        if ids.contains(&mc.id)
+                                            && member_overrides.enabled(mc) != enabled
+                                        {
+                                            member_overrides.set(mc, enabled);
+                                            changed += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if changed > 0 {
+                match self.state.mod_data.save_or_restore(before) {
+                    Ok(()) => {
+                        self.status_state.last_action = Some(LastAction::success(format!(
+                            "{} {changed} mods",
+                            if enabled { "Enabled" } else { "Disabled" }
+                        )));
+                    }
+                    Err(error) => {
+                        self.status_state.last_action = Some(LastAction::failure(format!(
+                            "Could not save selection changes: {error}"
+                        )));
+                    }
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// Apply what the rows asked for this frame (removals, moves, saves, focus requests) once
+    /// the list is drawn, so no edit invalidates an index the traversal still uses.
+    fn apply_row_actions(
+        &mut self,
+        ui: &mut Ui,
+        profile: &str,
+        mut ctx: Ctx,
+    ) -> Option<(String, group_controls::GroupFilePosition)> {
+        let profile_name = profile;
         let mut removal_feedback = None;
         let mut immediate_group_removal = None;
         if let Some((target, index, mode)) = ctx.btn_remove {
             if let Some(name) = target {
-                if let Some(mc) = groups.get(&name).and_then(|group| group.mods.get(index)) {
+                if let Some(mc) = self
+                    .state
+                    .mod_data
+                    .groups
+                    .get(&name)
+                    .and_then(|group| group.mods.get(index))
+                {
                     let pending = PendingGroupModRemoval {
                         group_name: name,
                         mod_id: mc.id.clone(),
@@ -968,7 +1101,14 @@ impl App {
                     }
                 }
             } else {
-                let removed = profiles.get_mut(profile).unwrap().mods.remove(index);
+                let removed = self
+                    .state
+                    .mod_data
+                    .profiles
+                    .get_mut(profile)
+                    .unwrap()
+                    .mods
+                    .remove(index);
                 let message = match &removed {
                     ModOrGroup::Individual(mc) => {
                         let name = self

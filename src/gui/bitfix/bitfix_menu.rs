@@ -410,6 +410,62 @@ impl App {
         }
     }
 
+    /// The Bitfix page heading with its enable switch.
+    fn bitfix_page_header(&mut self, ui: &mut Ui, header_fill: egui::Color32) {
+        egui::Frame::new()
+            .fill(header_fill)
+            .corner_radius(4_u8)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let height = ui
+                    .text_style_height(&egui::TextStyle::Heading)
+                    .max(ui.spacing().interact_size.y)
+                    .max(22.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Layout::right_to_left(Align::Center),
+                    |ui| {
+                        self.bitfix_enable_control(ui);
+                        ui.add_space(8.0);
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            let icon_color = ui.visuals().text_color();
+                            // Pixel-snapped vector glyph, not a resampled SVG texture.
+                            let (icon_rect, _) = ui
+                                .allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                            if ui.is_rect_visible(icon_rect) {
+                                paint_bitfix_chip(ui, icon_rect, icon_color);
+                            }
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), height),
+                                egui::Layout::left_to_right(Align::Max),
+                                |ui| {
+                                    // Tighten only the title-to-description gap, not the icon or toggle spacing.
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let title_color =
+                                        crate::gui::widget_style::heading_color(ui.visuals());
+                                    ui.heading(RichText::new("Bitfix").color(title_color));
+                                    let description =
+                                        "Global Lua patches shared across all profiles.";
+                                    let description_color =
+                                        crate::gui::widget_style::secondary_text_color(
+                                            ui.visuals(),
+                                        );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(description).color(description_color),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(description);
+                                },
+                            );
+                        });
+                    },
+                );
+            });
+    }
+
     pub(in crate::gui) fn frame_bitfix_page(&mut self, ctx: &egui::Context) {
         if !self.bitfix_menu.discovery_done
             && !self.bitfix_busy()
@@ -433,48 +489,7 @@ impl App {
                 ui.visuals().text_color(),
                 10,
             );
-            egui::Frame::new()
-                .fill(header_fill)
-                .corner_radius(4_u8)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    let height = ui.text_style_height(&egui::TextStyle::Heading)
-                        .max(ui.spacing().interact_size.y)
-                        .max(22.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), height),
-                        egui::Layout::right_to_left(Align::Center),
-                        |ui| {
-                            self.bitfix_enable_control(ui);
-                            ui.add_space(8.0);
-                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                let icon_color = ui.visuals().text_color();
-                                // Pixel-snapped vector glyph, not a resampled SVG texture.
-                                let (icon_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(16.0, 16.0), egui::Sense::hover(),
-                                );
-                                if ui.is_rect_visible(icon_rect) {
-                                    paint_bitfix_chip(ui, icon_rect, icon_color);
-                                }
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), height),
-                                    egui::Layout::left_to_right(Align::Max),
-                                    |ui| {
-                                        // Tighten only the title-to-description gap, not the icon or toggle spacing.
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let title_color = crate::gui::widget_style::heading_color(ui.visuals());
-                                        ui.heading(RichText::new("Bitfix").color(title_color));
-                                        let description = "Global Lua patches shared across all profiles.";
-                                        let description_color = crate::gui::widget_style::secondary_text_color(ui.visuals());
-                                        ui.add(egui::Label::new(RichText::new(description).color(description_color)).truncate())
-                                            .on_hover_text(description);
-                                    },
-                                );
-                            });
-                        },
-                    );
-                });
+            self.bitfix_page_header(ui, header_fill);
             // Hide the entire script-management area while Bitfix is disabled.
             // The heading, enable control and bottom toolbar remain available.
             if !self.state.config.bitfix_enabled {

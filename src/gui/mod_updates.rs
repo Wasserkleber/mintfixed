@@ -25,7 +25,7 @@ pub(super) struct AvailableUpdate {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum UpdateTooltip {
+pub(in crate::gui) enum UpdateTooltip {
     Summary(String),
     VersionChange { installed: String, latest: String },
 }

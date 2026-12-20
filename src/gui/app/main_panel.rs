@@ -22,78 +22,7 @@ impl App {
             ui.add_space(4.0);
 
             // profile selection
-
-            let mut group_changed = false;
-            let mut group_success = None;
-            let configured_group_mod_folder = self.state.config.local_mod_folder.clone();
-            let buttons = |ui: &mut Ui, mod_data: &mut ModData| {
-                (group_changed, group_success) = group_controls::controls(
-                    ui,
-                    mod_data,
-                    &mut self.new_group_name,
-                    self.pending_group_files > 0,
-                    configured_group_mod_folder.as_deref(),
-                );
-
-                // TODO find better icon, flesh out multiple-view usage, fix GUI locking
-                /*
-                if ui
-                    .button("pop out")
-                    .on_hover_text_at_pointer("pop out")
-                    .clicked()
-                {
-                    self.open_profiles.insert(mod_data.active_profile.clone());
-                }
-                */
-            };
-
-            let mut imported_profile = None;
-            let profile_mod_folder = self.state.config.local_mod_folder.clone();
-            let profile_import_button = |ui: &mut Ui, mod_data: &mut ModData, modified: &mut bool| {
-                imported_profile = profile_import::ui_inline(ui, mod_data, modified, profile_mod_folder.as_deref());
-            };
-            let mut copy_feedback: Option<Result<String, String>> = None;
-            let profile_copy_button = |ui: &mut Ui, mod_data: &mut ModData| {
-                copy_feedback = profile_management::copy_options(ui, mod_data);
-                copy_feedback.clone()
-            };
-            let profile_toolbar_changed = named_combobox::ui(
-                ui,
-                "profile",
-                self.state.mod_data.deref_mut().deref_mut(),
-                Some(buttons),
-                Some(profile_import_button),
-                Some(profile_copy_button),
-                self.resolve_state.resolve_mod_rid.is_none() && self.pending_group_files == 0,
-            );
-            // A failed save keeps the change in memory and reports it; the next
-            // successful save writes it. Never take the window down over it.
-            let mut save_error = None;
-            if profile_toolbar_changed || group_changed {
-                Drag::clear_history_selection(ctx);
-                if let Err(error) = self.state.mod_data.save() {
-                    tracing::warn!(%error, "Could not save profile or group change");
-                    save_error = Some(error);
-                }
-                self.edit_history.reset(&self.state.mod_data, self.state.mod_data.revision());
-            }
-            if let Some(message) = group_success {
-                self.status_state.last_action = Some(LastAction::success(message));
-            }
-            if let Some(message) = imported_profile {
-                self.status_state.last_action = Some(LastAction::success(message));
-            }
-            if let Some(result) = copy_feedback {
-                self.status_state.last_action = Some(match result {
-                    Ok(message) => LastAction::success(message),
-                    Err(message) => LastAction::failure(message),
-                });
-            }
-            if let Some(error) = save_error {
-                self.status_state.last_action = Some(LastAction::failure(format!(
-                    "Could not save the mod list: {error}"
-                )));
-            }
+            self.mods_profile_toolbar(ui);
 
             let mut open_local_folder_import = false;
             ui.allocate_ui_with_layout(
@@ -151,158 +80,7 @@ impl App {
                     folder_import::open_preview(self, ctx, folder);
                 }
             let profile = self.state.mod_data.active_profile.clone();
-
-            ui.horizontal(|ui| {
-                let (mut sort_category, mut is_ascending) = self
-                    .get_sorting_config()
-                    .map(|c| (Some(c.sort_category), c.is_ascending))
-                    .unwrap_or_default();
-
-                let sort_tooltip = |category: Option<SortBy>| match category {
-                    None => "Show the saved mod order and groups. Drag mods to reorder or move them between groups.",
-                    Some(SortBy::Enabled) => "Sort by effective enabled state, including disabled parent groups. Click again to reverse the order.",
-                    Some(SortBy::Name) => "Sort alphabetically by mod name. Click again to reverse the order.",
-                    Some(SortBy::Priority) => "Sort by load priority. Higher priority wins asset conflicts. Click again to reverse the order.",
-                    Some(SortBy::Provider) => "Sort by mod source, such as mod.io, local files or HTTP links. Click again to reverse the order.",
-                    Some(SortBy::RequiredStatus) => "Sort by mod.io required status, such as Required or Optional. Click again to reverse the order.",
-                    Some(SortBy::ApprovalCategory) => "Sort by mod.io approval category: Verified, Approved or Sandbox. Click again to reverse the order.",
-                    Some(SortBy::LastChanged) => "Sort by the latest recorded installation change, newest first. Mods without recorded changes stay last.",
-                };
-
-                let selected_text = match sort_category {
-                    None => "Manual".to_owned(),
-                    Some(SortBy::LastChanged) => SortBy::LastChanged.as_str().to_owned(),
-                    Some(category) => format!(
-                        "{} {}",
-                        category.as_str(),
-                        if is_ascending { "â¶" } else { "â·" },
-                    ),
-                };
-
-                let mut clicked = false;
-                egui::ComboBox::from_id_salt("mod_sort_by")
-                    .selected_text(format!("Sort: {selected_text}"))
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        crate::gui::widget_style::apply_menu_selection(ui);
-                        if ui.radio_value(&mut sort_category, None, "Manual")
-                            .on_hover_text(sort_tooltip(None))
-                            .clicked() {
-                            clicked = true;
-                        }
-                        for category in SortBy::iter() {
-                            let mut radio_label = category.as_str().to_owned();
-                            if sort_category == Some(category) && category != SortBy::LastChanged {
-                                radio_label.push_str(if is_ascending { " â¶" } else { " â·" });
-                            }
-                            let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
-                            let resp = resp.on_hover_text(sort_tooltip(Some(category)));
-                            if resp.clicked() {
-                                clicked = true;
-                                if category == SortBy::LastChanged || resp.changed() {
-                                    is_ascending = true;
-                                } else {
-                                    // Clicking the active category reverses its direction.
-                                    is_ascending = !is_ascending;
-                                }
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text(sort_tooltip(sort_category));
-
-                if clicked {
-                    self.update_sorting_config(sort_category, is_ascending);
-                }
-
-                // Keep history controls beside sorting while preserving their shortcuts.
-                let history_enabled = self.resolve_state.resolve_mod_rid.is_none()
-                    && !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
-                    && self.install_state.update_rid.is_none()
-                    && self.lint_state.lint_rid.is_none();
-                let undo_image = egui::Image::new(egui::include_image!("../../../assets/icons/undo.svg"))
-                    .fit_to_exact_size(egui::vec2(17.0, 17.0))
-                    .tint(ui.visuals().text_color());
-                if ui.add_enabled(
-                    history_enabled && self.edit_history.can_undo(),
-                    egui::Button::image(undo_image),
-                )
-                .on_hover_text("Undo mod-list change (Ctrl+Z)")
-                .clicked() {
-                    self.apply_mod_history(ui.ctx(), false);
-                }
-                let redo_image = egui::Image::new(egui::include_image!("../../../assets/icons/redo.svg"))
-                    .fit_to_exact_size(egui::vec2(17.0, 17.0))
-                    .tint(ui.visuals().text_color());
-                if ui.add_enabled(
-                    history_enabled && self.edit_history.can_redo(),
-                    egui::Button::image(redo_image),
-                )
-                .on_hover_text("Redo mod-list change (Ctrl+Y / Ctrl+Shift+Z)")
-                .clicked() {
-                    self.apply_mod_history(ui.ctx(), true);
-                }
-
-                let selecting = self.get_sorting_config().is_none()
-                    && Drag::selection_mode(ui.ctx(), &profile);
-                // Match the 17 px history icons plus native button padding.
-                let select_height = (17.0 + 2.0 * ui.spacing().button_padding.y)
-                    .max(ui.spacing().interact_size.y);
-                let select_button = widget_style::selection_button(
-                    ui,
-                    selecting,
-                    if selecting { "Exit selection" } else { "Select" },
-                )
-                .min_size(egui::vec2(44.0, select_height));
-                if ui
-                    .add_enabled(history_enabled, select_button)
-                    .on_hover_text(if selecting {
-                        "Exit selection mode (Esc)"
-                    } else {
-                        "Select multiple mods. Ctrl+click toggles; Shift+click selects a range. Switches to Manual sorting when needed."
-                    })
-                    .clicked()
-                {
-                    if !selecting && self.get_sorting_config().is_some() {
-                        self.update_sorting_config(None, false);
-                    }
-                    Drag::set_selection_mode(ui.ctx(), &profile, !selecting);
-                }
-
-                ui.add_space(16.);
-                // TODO: actually implement mod groups.
-                let search_string = &mut self.search.search_string;
-                let show_clear = !search_string.is_empty();
-                let lower = search_string.to_lowercase();
-                let any_matches = self.state.mod_data.any_mod(&profile, |mc, _| {
-                    self.state
-                        .store
-                        .get_mod_info(&mc.spec)
-                        .map(|i| i.name.to_lowercase().contains(&lower))
-                        .unwrap_or(false)
-                });
-
-                let (res, clear_clicked) =
-                    crate::gui::search_field::show(ui, search_string, any_matches, show_clear);
-                if clear_clicked {
-                    search_string.clear();
-                    self.search.scroll_to_match = false;
-                    res.request_focus();
-                } else if res.changed() {
-                    self.search.scroll_to_match = true;
-                }
-                if res.lost_focus()
-                    && ui.input(|i| {
-                        i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
-                    })
-                {
-                    search_string.clear();
-                    self.search.scroll_to_match = false;
-                } else if self.search.focus_search {
-                    res.request_focus();
-                    self.search.focus_search = false;
-                }
-            });
+            self.mods_list_toolbar(ui, &profile);
             let toolbar_rect = egui::Rect::from_min_max(
                 egui::pos2(toolbar_bounds.left() - 4.0, toolbar_bounds.top()),
                 egui::pos2(toolbar_bounds.right() + 4.0, ui.cursor().top()),
@@ -396,6 +174,238 @@ impl App {
                     }
                 }
             });
+        });
+    }
+
+    /// The profile row: profile and group pickers with their management buttons.
+    fn mods_profile_toolbar(&mut self, ui: &mut Ui) {
+        let mut group_changed = false;
+        let mut group_success = None;
+        let configured_group_mod_folder = self.state.config.local_mod_folder.clone();
+        let buttons = |ui: &mut Ui, mod_data: &mut ModData| {
+            (group_changed, group_success) = group_controls::controls(
+                ui,
+                mod_data,
+                &mut self.new_group_name,
+                self.pending_group_files > 0,
+                configured_group_mod_folder.as_deref(),
+            );
+
+            // TODO find better icon, flesh out multiple-view usage, fix GUI locking
+            /*
+            if ui
+                .button("pop out")
+                .on_hover_text_at_pointer("pop out")
+                .clicked()
+            {
+                self.open_profiles.insert(mod_data.active_profile.clone());
+            }
+            */
+        };
+
+        let mut imported_profile = None;
+        let profile_mod_folder = self.state.config.local_mod_folder.clone();
+        let profile_import_button = |ui: &mut Ui, mod_data: &mut ModData, modified: &mut bool| {
+            imported_profile =
+                profile_import::ui_inline(ui, mod_data, modified, profile_mod_folder.as_deref());
+        };
+        let mut copy_feedback: Option<Result<String, String>> = None;
+        let profile_copy_button = |ui: &mut Ui, mod_data: &mut ModData| {
+            copy_feedback = profile_management::copy_options(ui, mod_data);
+            copy_feedback.clone()
+        };
+        let profile_toolbar_changed = named_combobox::ui(
+            ui,
+            "profile",
+            self.state.mod_data.deref_mut().deref_mut(),
+            Some(buttons),
+            Some(profile_import_button),
+            Some(profile_copy_button),
+            self.resolve_state.resolve_mod_rid.is_none() && self.pending_group_files == 0,
+        );
+        // A failed save keeps the change in memory and reports it; the next
+        // successful save writes it. Never take the window down over it.
+        let mut save_error = None;
+        if profile_toolbar_changed || group_changed {
+            Drag::clear_history_selection(ui.ctx());
+            if let Err(error) = self.state.mod_data.save() {
+                tracing::warn!(%error, "Could not save profile or group change");
+                save_error = Some(error);
+            }
+            self.edit_history
+                .reset(&self.state.mod_data, self.state.mod_data.revision());
+        }
+        if let Some(message) = group_success {
+            self.status_state.last_action = Some(LastAction::success(message));
+        }
+        if let Some(message) = imported_profile {
+            self.status_state.last_action = Some(LastAction::success(message));
+        }
+        if let Some(result) = copy_feedback {
+            self.status_state.last_action = Some(match result {
+                Ok(message) => LastAction::success(message),
+                Err(message) => LastAction::failure(message),
+            });
+        }
+        if let Some(error) = save_error {
+            self.status_state.last_action = Some(LastAction::failure(format!(
+                "Could not save the mod list: {error}"
+            )));
+        }
+    }
+
+    /// The row above the mod list: sorting, selection, search and expand/collapse.
+    fn mods_list_toolbar(&mut self, ui: &mut Ui, profile: &str) {
+        ui.horizontal(|ui| {
+            let (mut sort_category, mut is_ascending) = self
+                .get_sorting_config()
+                .map(|c| (Some(c.sort_category), c.is_ascending))
+                .unwrap_or_default();
+
+            let sort_tooltip = |category: Option<SortBy>| match category {
+                None => "Show the saved mod order and groups. Drag mods to reorder or move them between groups.",
+                Some(SortBy::Enabled) => "Sort by effective enabled state, including disabled parent groups. Click again to reverse the order.",
+                Some(SortBy::Name) => "Sort alphabetically by mod name. Click again to reverse the order.",
+                Some(SortBy::Priority) => "Sort by load priority. Higher priority wins asset conflicts. Click again to reverse the order.",
+                Some(SortBy::Provider) => "Sort by mod source, such as mod.io, local files or HTTP links. Click again to reverse the order.",
+                Some(SortBy::RequiredStatus) => "Sort by mod.io required status, such as Required or Optional. Click again to reverse the order.",
+                Some(SortBy::ApprovalCategory) => "Sort by mod.io approval category: Verified, Approved or Sandbox. Click again to reverse the order.",
+                Some(SortBy::LastChanged) => "Sort by the latest recorded installation change, newest first. Mods without recorded changes stay last.",
+            };
+
+            let selected_text = match sort_category {
+                None => "Manual".to_owned(),
+                Some(SortBy::LastChanged) => SortBy::LastChanged.as_str().to_owned(),
+                Some(category) => format!(
+                    "{} {}",
+                    category.as_str(),
+                    if is_ascending { "â¶" } else { "â·" },
+                ),
+            };
+
+            let mut clicked = false;
+            egui::ComboBox::from_id_salt("mod_sort_by")
+                .selected_text(format!("Sort: {selected_text}"))
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    crate::gui::widget_style::apply_menu_selection(ui);
+                    if ui.radio_value(&mut sort_category, None, "Manual")
+                        .on_hover_text(sort_tooltip(None))
+                        .clicked() {
+                        clicked = true;
+                    }
+                    for category in SortBy::iter() {
+                        let mut radio_label = category.as_str().to_owned();
+                        if sort_category == Some(category) && category != SortBy::LastChanged {
+                            radio_label.push_str(if is_ascending { " â¶" } else { " â·" });
+                        }
+                        let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
+                        let resp = resp.on_hover_text(sort_tooltip(Some(category)));
+                        if resp.clicked() {
+                            clicked = true;
+                            if category == SortBy::LastChanged || resp.changed() {
+                                is_ascending = true;
+                            } else {
+                                // Clicking the active category reverses its direction.
+                                is_ascending = !is_ascending;
+                            }
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(sort_tooltip(sort_category));
+
+            if clicked {
+                self.update_sorting_config(sort_category, is_ascending);
+            }
+
+            // Keep history controls beside sorting while preserving their shortcuts.
+            let history_enabled = self.resolve_state.resolve_mod_rid.is_none()
+                && !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
+                && self.install_state.update_rid.is_none()
+                && self.lint_state.lint_rid.is_none();
+            let undo_image = egui::Image::new(egui::include_image!("../../../assets/icons/undo.svg"))
+                .fit_to_exact_size(egui::vec2(17.0, 17.0))
+                .tint(ui.visuals().text_color());
+            if ui.add_enabled(
+                history_enabled && self.edit_history.can_undo(),
+                egui::Button::image(undo_image),
+            )
+            .on_hover_text("Undo mod-list change (Ctrl+Z)")
+            .clicked() {
+                self.apply_mod_history(ui.ctx(), false);
+            }
+            let redo_image = egui::Image::new(egui::include_image!("../../../assets/icons/redo.svg"))
+                .fit_to_exact_size(egui::vec2(17.0, 17.0))
+                .tint(ui.visuals().text_color());
+            if ui.add_enabled(
+                history_enabled && self.edit_history.can_redo(),
+                egui::Button::image(redo_image),
+            )
+            .on_hover_text("Redo mod-list change (Ctrl+Y / Ctrl+Shift+Z)")
+            .clicked() {
+                self.apply_mod_history(ui.ctx(), true);
+            }
+
+            let selecting = self.get_sorting_config().is_none()
+                && Drag::selection_mode(ui.ctx(), profile);
+            // Match the 17 px history icons plus native button padding.
+            let select_height = (17.0 + 2.0 * ui.spacing().button_padding.y)
+                .max(ui.spacing().interact_size.y);
+            let select_button = widget_style::selection_button(
+                ui,
+                selecting,
+                if selecting { "Exit selection" } else { "Select" },
+            )
+            .min_size(egui::vec2(44.0, select_height));
+            if ui
+                .add_enabled(history_enabled, select_button)
+                .on_hover_text(if selecting {
+                    "Exit selection mode (Esc)"
+                } else {
+                    "Select multiple mods. Ctrl+click toggles; Shift+click selects a range. Switches to Manual sorting when needed."
+                })
+                .clicked()
+            {
+                if !selecting && self.get_sorting_config().is_some() {
+                    self.update_sorting_config(None, false);
+                }
+                Drag::set_selection_mode(ui.ctx(), profile, !selecting);
+            }
+
+            ui.add_space(16.);
+            // TODO: actually implement mod groups.
+            let search_string = &mut self.search.search_string;
+            let show_clear = !search_string.is_empty();
+            let lower = search_string.to_lowercase();
+            let any_matches = self.state.mod_data.any_mod(profile, |mc, _| {
+                self.state
+                    .store
+                    .get_mod_info(&mc.spec)
+                    .map(|i| i.name.to_lowercase().contains(&lower))
+                    .unwrap_or(false)
+            });
+
+            let (res, clear_clicked) =
+                crate::gui::search_field::show(ui, search_string, any_matches, show_clear);
+            if clear_clicked {
+                search_string.clear();
+                self.search.scroll_to_match = false;
+                res.request_focus();
+            } else if res.changed() {
+                self.search.scroll_to_match = true;
+            }
+            if res.lost_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
+                })
+            {
+                search_string.clear();
+                self.search.scroll_to_match = false;
+            } else if self.search.focus_search {
+                res.request_focus();
+                self.search.focus_search = false;
+            }
         });
     }
 }

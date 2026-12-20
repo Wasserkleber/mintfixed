@@ -640,533 +640,88 @@ impl App {
             .drag_to_scroll(false)
             .show_viewport(ui, |ui, viewport| {
                 painted_offset = viewport.min.y;
-            ui.spacing_mut().item_spacing.y = 3.0;
-            // The scope copies every enabled entry's identifiers; rebuild it only when the
-            // saved data or the component switches change, not on every frame.
-            let scope_key = (profile.clone(), revision, self.state.config.native_mods_enabled, self.state.config.bitfix_enabled);
-            let scope_id = egui::Id::new("mintfixed-diagnostics-active-scope");
-            let scope = match ui.ctx().data(|data| data.get_temp::<(Arc<(String, u64, bool, bool)>, Arc<ActiveDiagnosticScope>)>(scope_id)) {
-                Some((key, scope)) if *key == scope_key => scope,
-                _ => {
-                    let scope = Arc::new(ActiveDiagnosticScope::with_filter(&self.state.mod_data, &profile, false, |spec| self.eligible_install_spec(spec)));
-                    ui.ctx().data_mut(|data| data.insert_temp(scope_id, (Arc::new(scope_key.clone()), Arc::clone(&scope))));
-                    scope
-                }
-            };
-            let missing = self.diagnostics.missing.as_ref().filter(|scan| scan.current(&profile, revision));
-            let missing_paths = missing.filter(|scan| !matches!(scan.result.get(), Some(Err(_)))).map(|scan| scope.filter_missing_paths(scan.paths())).unwrap_or_default();
-            let missing_scan_error = missing.and_then(|scan| scan.result.get()).and_then(|result| result.as_ref().err()).cloned();
-            let checking_missing = missing.is_none_or(|scan| {
-                scan.result.get().is_none() && !scan.has_completed_snapshot()
-            });
-            // Resolve locations only when profile, metadata, or diagnostic keys change.
-            // A mouse move must not repeatedly probe every local mod on disk.
-            let lookup_keys: Vec<_> = self.status_state.problematic_errors()
-                .map(|(key, _)| key)
-                .chain(missing_paths.iter().map(|path| {
-                    crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(path.clone()))
-                }))
-                .collect();
-            let lookup_revision = (profile.clone(), revision, self.state.store.metadata_revision(), self.state.config.native_mods_enabled, self.state.config.bitfix_enabled);
-            let location_cache_id = egui::Id::new("mintfixed-diagnostics-error-locations-v1");
-            let cached = ui.ctx().data(|data| data.get_temp::<Arc<DiagnosticLocationCache>>(location_cache_id));
-            let location_cache = if let Some(cached) = cached.filter(|cached| {
-                cached.revision == lookup_revision && cached.keys == lookup_keys
-            }) {
-                cached
-            } else {
-                let rows = lookup_keys.iter().map(|key| {
-                    self.diagnostic_mod_error_locations_scoped(key, Some(&scope))
-                }).collect();
-                let cache = Arc::new(DiagnosticLocationCache {
-                    revision: lookup_revision,
-                    keys: lookup_keys,
-                    rows,
-                });
-                ui.ctx().data_mut(|data| data.insert_temp(location_cache_id, Arc::clone(&cache)));
-                cache
-            };
-            let find_locations = |key: &crate::gui::app::state::ProblematicModKey| {
-                location_cache.keys.iter().position(|candidate| candidate == key)
-                    .map(|index| location_cache.rows[index].clone()).unwrap_or_default()
-            };
-            let mut errors: Vec<_> = self.status_state.problematic_errors().filter_map(|(key, message)| {
-                let locations = find_locations(&key);
-                (!locations.is_empty()).then_some((key, message, locations))
-            }).collect();
-            // A live missing-file finding takes precedence over a recorded
-            // error for the same exact local source. Other records stay intact.
-            errors.retain(|(key, _, _)| !is_live_missing_source(key, &missing_paths));
-            for path in &missing_paths {
-                let key = crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(path.clone()));
-                let mut locations = find_locations(&key);
-                if locations.is_empty() {
-                    continue;
-                }
-                for location in &mut locations {
-                    location.name = std::path::Path::new(path).file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone());
-                }
-                errors.push((key, "Local mod file is missing or inaccessible.", locations));
-            }
-            let count = errors.len();
-            let (error_status, error_tone) = if count > 0 {
-                (format!("{count} {}", if count == 1 { "error" } else { "errors" }), RowTone::Error)
-            } else if missing_scan_error.is_some() {
-                ("File scan failed".to_owned(), RowTone::Warning)
-            } else if checking_missing {
-                ("Checking local files...".to_owned(), RowTone::Info)
-            } else {
-                ("No errors".to_owned(), RowTone::Healthy)
-            };
-            overview_row(ui, OverviewRow::ModErrors, &error_status, error_tone, |ui| {
-                show_missing_scan_status(ui, errors.len(), checking_missing, missing_scan_error.as_deref());
-                if errors.is_empty() {
-                    return;
-                }
-                let mut visual_index = 0;
-                for (key, message, locations) in &errors {
-                    let message = *message;
-                let (reported_name, detail) = diagnostic_mod_error_parts(message);
-                let fallback = key.label();
-                let name = locations.first().map(|location| location.name.as_str())
-                    .or(reported_name).unwrap_or(&fallback);
-                let (kind, explanation) = if is_live_missing_source(key, &missing_paths) {
-                    ("Missing local file", "File not found or inaccessible.")
-                } else {
-                    diagnostic_mod_error_description(self.status_state.problematic_error_kind(key), detail)
+                ui.spacing_mut().item_spacing.y = 3.0;
+                // The scope copies every enabled entry's identifiers; rebuild it only when the
+                // saved data or the component switches change, not on every frame.
+                let scope_key = (
+                    profile.clone(),
+                    revision,
+                    self.state.config.native_mods_enabled,
+                    self.state.config.bitfix_enabled,
+                );
+                let scope_id = egui::Id::new("mintfixed-diagnostics-active-scope");
+                let scope = match ui.ctx().data(|data| {
+                    data.get_temp::<(Arc<(String, u64, bool, bool)>, Arc<ActiveDiagnosticScope>)>(
+                        scope_id,
+                    )
+                }) {
+                    Some((key, scope)) if *key == scope_key => scope,
+                    _ => {
+                        let scope = Arc::new(ActiveDiagnosticScope::with_filter(
+                            &self.state.mod_data,
+                            &profile,
+                            false,
+                            |spec| self.eligible_install_spec(spec),
+                        ));
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                scope_id,
+                                (Arc::new(scope_key.clone()), Arc::clone(&scope)),
+                            )
+                        });
+                        scope
+                    }
                 };
-                // Match the normal Mods/Bitfix control height, not just the text.
-                widget_style::diagnostic_row_spacing(ui);
-                mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if locations.len() == 1 {
-                                let location = &locations[0];
-                                ui.add_enabled_ui(!busy && self.pending_group_mod_removal.is_none(), |ui| {
-                                    if icon_buttons::compact_delete_button(ui).on_hover_text(location.remove_tooltip()).clicked() {
-                                        remove_error_target = Some(location.clone());
-                                    }
-                                });
-                            }
-                            if icon_buttons::compact_copy_url_button(ui).on_hover_text("Copy error").clicked() {
-                                ui.ctx().copy_text(if is_live_missing_source(key, &missing_paths) {
-                                    format!("{message}\n{}", key.label())
-                                } else {
-                                    message.to_owned()
-                                });
-                                LastAction::queue_success(ui.ctx(), "Error copied to clipboard".into());
-                            }
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                let font_id = egui::TextStyle::Body.resolve(ui.style());
-                                let mut job = egui::text::LayoutJob::default();
-                                for (part, color) in [
-                                    (name, widget_style::subheading_color(ui.visuals())),
-                                    ("  ·  ", widget_style::secondary_text_color(ui.visuals())),
-                                    (kind, ui.visuals().error_fg_color),
-                                    ("  ·  ", widget_style::secondary_text_color(ui.visuals())),
-                                    (explanation, widget_style::secondary_text_color(ui.visuals())),
-                                ] {
-                                    job.append(part, 0.0, egui::TextFormat {
-                                        font_id: font_id.clone(),
-                                        color,
-                                        ..Default::default()
-                                    });
-                                }
-                                let response = ui.add(egui::Label::new(job).truncate());
-                                if focus.as_ref().is_some_and(|spec| {
-                                    let info = self.state.store.get_mod_info(spec);
-                                    key.matches(spec, info.as_ref())
-                                }) {
-                                    response.scroll_to_me(Some(egui::Align::Center));
-                                    focus = None;
-                                }
-                            });
-                        });
-                    });
-                });
-                visual_index += 1;
-                if locations.len() > 1 {
-                    for location in locations {
-                        mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
-                            ui.horizontal(|ui| {
-                                ui.label(location.label());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add_enabled_ui(!busy && self.pending_group_mod_removal.is_none(), |ui| {
-                                        if icon_buttons::compact_delete_button(ui).on_hover_text(location.remove_tooltip()).clicked() {
-                                            remove_error_target = Some(location.clone());
-                                        }
-                                    });
-                                });
-                            });
-                        });
-                        visual_index += 1;
-                    }
-                }
-                }
-            });
-            {
-                let mut unique = std::collections::BTreeMap::new();
-                for (spec, update) in &self.mod_updates.visible {
-                    unique.entry(update.mod_id).or_insert((spec, update));
-                }
-                let mut updates: Vec<_> = unique.into_values().collect();
-                updates.sort_by_key(|(_, update)| update.latest.name.to_lowercase());
-                let update_focus_id = egui::Id::new("mintfixed-mod-update-focus");
-                let update_focus = ui.ctx().data_mut(|data| data.get_temp::<String>(update_focus_id));
-                let focus_mod_id = update_focus.as_ref().and_then(|spec| self.mod_updates.visible.get(spec)).map(|update| update.mod_id);
-                let status = if updates.is_empty() {
-                    self.mod_updates.overview_status(self.active_profile_id().as_deref()).to_owned()
-                } else {
-                    format!("{} mod{}", updates.len(), if updates.len() == 1 { "" } else { "s" })
-                };
-                let tone = if updates.is_empty() && status != "No known updates" { RowTone::Neutral } else { RowTone::Healthy };
-                update_cache_requested = overview_row_with_actions(ui, OverviewRow::Updates, &status, tone,
-                    Some(!busy && self.state.config.drg_pak_path.is_some()), !updates.is_empty(), |ui| {
-                    if updates.is_empty() {
-                        ui.weak("No updates available");
-                        return;
-                    }
-                    for (index, (_, update)) in updates.into_iter().enumerate() {
-                        let row = mod_list_style::row_frame(ui, index, false, None, true, false).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.set_min_height(widget_style::diagnostic_row_height(ui));
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Label::new(&update.latest.name).truncate());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new(update.latest_label()).color(RowTone::Healthy.color(ui.visuals())));
-                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                                    let stroke = egui::Stroke::new(1.2_f32, widget_style::secondary_text_color(ui.visuals()));
-                                    widget_style::paint_version_arrow(ui.painter(), rect, stroke);
-                                    ui.label(RichText::new(update.installed_label()).color(widget_style::subheading_color(ui.visuals())));
-                                });
-                            });
-                        });
-                        if focus_mod_id == Some(update.mod_id) {
-                            row.response.scroll_to_me(Some(Align::Center));
-                            ui.ctx().data_mut(|data| data.remove::<String>(update_focus_id));
-                        }
-                    }
-                });
-            }
-            let store = &self.state.store;
-            let total = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).count();
-            // Recheck downloaded archives at most once per second while Diagnostics is visible.
-            // Metadata revisions invalidate the check after Update cache or an acknowledgement.
-            if total > 0 {
-                let check_id = egui::Id::new(("mintfixed-kept-cache-check", &profile));
-                let revision = (revision, store.metadata_revision());
-                let now = Instant::now();
-                let previous = ui.ctx().data(|data| data.get_temp::<((u64, (u64, u64)), Instant)>(check_id));
-                let refresh = previous.is_none_or(|(old, checked)| old != revision || now.duration_since(checked) >= Duration::from_secs(1));
-                unavailable_mods::check_downloads(self.status_state.unavailable_overview.entries.iter_mut().filter(|location| scope.includes_unavailable(location)), refresh,
-                    |spec| store.has_cached_modio_download(spec));
-                if refresh {
-                    ui.ctx().data_mut(|data| data.insert_temp(check_id, (revision, now)));
-                }
-                ui.ctx().request_repaint_after(Duration::from_secs(1));
-            }
-            let kept = self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)
-                && unavailable_mods::keep_cached_version_hides_warning(store.is_kept_modio_version(&location.spec), location.is_cached())).count();
-            let count = total - kept;
-            let missing_download = self.status_state.unavailable_overview.entries.iter().any(|location|
-                scope.includes_unavailable(location) && !location.is_cached());
-            let status = if kept == 0 {
-                format!("{count} affected {}", if count == 1 { "entry" } else { "entries" })
-            } else {
-                format!("{count} affected · {kept} kept")
-            };
-            if std::mem::take(&mut self.diagnostics.focus_unavailable) {
-                OverviewRow::Unavailable.set_open(ui.ctx(), true);
-            }
-            overview_row(ui, OverviewRow::Unavailable, &status,
-                unavailable_section_tone(count, missing_download), |ui| {
-                if total == 0 {
-                    ui.weak("No unavailable enabled mods.");
-                    return;
-                }
+                self.diagnostics_mod_errors_row(
+                    ui,
+                    &scope,
+                    &profile,
+                    revision,
+                    busy,
+                    &mut focus,
+                    &mut remove_error_target,
+                );
+                update_cache_requested = self.diagnostics_updates_row(ui, busy);
+                self.diagnostics_unavailable_row(
+                    ui,
+                    &scope,
+                    &profile,
+                    revision,
+                    installing,
+                    busy,
+                    &mut focus,
+                    &mut keep_cached_target,
+                    &mut show_target,
+                );
 
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    // Match the normal Mods/Bitfix control height, not just the text.
-                    widget_style::diagnostic_row_spacing(ui);
-                    for (index, location) in self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).enumerate() {
-                        let target = location.target.as_ref().and_then(|target| target.resolve(&self.state.mod_data));
-                        let installed = !installing && self.install_state.installation_tracker
-                            .is_verified_modio_file(store.cached_modio_file(&location.spec));
-                        let acknowledged = store.is_kept_modio_version(&location.spec);
-                        let kept = unavailable_mods::keep_cached_version_hides_warning(acknowledged, location.is_cached());
-                        let availability = location.diagnostic_availability(installed);
-                        let status = if kept {
-                            if installed { "Using cached version — installed" } else { "Using cached version" }
-                        } else { availability.label() };
-                        let status_tone = if availability.is_healthy() {
-                            RowTone::Healthy
-                        } else if availability.is_missing() {
-                            RowTone::Error
-                        } else {
-                            RowTone::Warning
-                        };
-                        let tooltip = format!("{}\n\n{status}", location.label);
-                        mod_list_style::row_frame(ui, index, false, None, true, false).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
-                            ui.horizontal(|ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if acknowledged {
-                                        if ui.add_enabled(!busy, mint_text_button("Restore warning"))
-                                            .on_hover_text("Show unavailable warnings for this exact version again. The version remains pinned.")
-                                            .clicked() {
-                                            keep_cached_target = Some((location.clone(), false));
-                                        }
-                                    } else if location.is_cached() && ui.add_enabled(!busy && target.is_some(), mint_text_button("Keep cached version"))
-                                        .on_hover_text("Pin this downloaded version and dismiss its warning. Shared group edits affect every profile using the group. The acknowledgement applies to this exact pinned version.")
-                                        .clicked() {
-                                        keep_cached_target = Some((location.clone(), true));
-                                    }
-                                    if ui.add_enabled(!busy && target.is_some(), mint_text_button("Show in Mods"))
-                                        .on_disabled_hover_text("Entry is not in a current profile, or an operation is active.")
-                                        .clicked()
-                                    {
-                                        show_target = target;
-                                    }
-                                    if icon_buttons::compact_copy_url_button(ui)
-                                        .on_hover_text(format!("Copy mod URL\n{}", location.spec.url))
-                                        .clicked()
-                                    {
-                                        ui.ctx().copy_text(location.spec.url.clone());
-                                        LastAction::queue_success(ui.ctx(), "Mod URL copied to clipboard".into());
-                                    }
-                                    let status_color = status_tone.color(ui.visuals());
-                                    ui.add(egui::Label::new(egui::RichText::new(status).color(status_color)).truncate())
-                                        .on_hover_text(status);
-                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        let name = egui::RichText::new(location.name.as_str())
-                                            .color(widget_style::subheading_color(ui.visuals()));
-                                        let response = ui.add(egui::Label::new(name).truncate())
-                                            .on_hover_text(&tooltip);
-                                        if focus.as_ref().is_some_and(|spec| spec == &location.spec) {
-                                            response.scroll_to_me(Some(egui::Align::Center));
-                                            focus = None;
-                                        }
-                                    });
-                                });
-                            });
-                        });
-                    }
-                });
-            });
-
-            self.show_diagnostics_dependencies(ui, &profile);
-            let saved = self.diagnostics.conflict_lookup.as_ref()
-                .and_then(|lookup| lookup.result.clone());
-            let report = saved.as_ref().and_then(|result| result.as_ref().ok())
-                .and_then(|result| result.as_deref());
-            let status = if self.state.config.drg_pak_path.is_none() {
-                "Game path not set".to_owned()
-            } else if installing {
-                "Installing…".to_owned()
-            } else {
-                match &saved {
-                    Some(Ok(Some(report))) => conflict_label(Some(report.count)),
-                    Some(Ok(None)) => "Not scanned".to_owned(),
-                    Some(Err(_)) => "Report unavailable".to_owned(),
-                    None => "Checking…".to_owned(),
+                self.show_diagnostics_dependencies(ui, &profile);
+                let (lint, rescan) = self.diagnostics_conflicts_row(ui, installing, busy);
+                show_lint |= lint;
+                rescan_conflicts |= rescan;
+                let (fix_status, has_fixes) = self.refresh_diagnostics_pak_fixes(ui, &profile);
+                let can_recheck_fixes = !self.diagnostics_busy();
+                let recheck_fixes = overview_row_with_actions(
+                    ui,
+                    OverviewRow::Fixes,
+                    &fix_status,
+                    if has_fixes {
+                        RowTone::Info
+                    } else if fix_status == "Check failed" {
+                        RowTone::Warning
+                    } else {
+                        RowTone::Neutral
+                    },
+                    Some(can_recheck_fixes),
+                    false,
+                    |ui| {
+                        self.show_pak_fix_recommendations(ui, &profile);
+                    },
+                );
+                if recheck_fixes {
+                    self.recheck_diagnostics_pak_fixes(ui, &profile);
                 }
-            };
-            let tone = match &saved {
-                Some(Ok(Some(report))) if report.count > 0 => RowTone::Warning,
-                Some(Ok(Some(_))) => RowTone::Healthy,
-                Some(Err(_)) => RowTone::Warning,
-                None if self.state.config.drg_pak_path.is_some() => RowTone::Info,
-                _ => RowTone::Neutral,
-            };
-            overview_row(ui, OverviewRow::Conflicts, &status, tone, |ui| {
-                if let Some(report) = report {
-                    show_conflict_groups(ui, &report.groups);
-                } else if let Some(Err(error)) = &saved {
-                    ui.colored_label(ui.visuals().warn_fg_color, error);
-                } else if matches!(&saved, Some(Ok(None))) {
-                    ui.weak("No matching conflict report. Install or rescan to recover it.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add(mint_text_button("Open mint.log")).clicked() {
-                        super::logs::open_path(ui.ctx(), &self.state.dirs.data_dir.join("mint.log"), "mint.log");
-                    }
-                    if ui.add(mint_text_button("Lint current profile")).clicked() { show_lint = true; }
-                    if ui.add_enabled(!busy && self.state.config.drg_pak_path.is_some(), mint_text_button("Rescan conflicts"))
-                        .on_hover_text("Runs installation checks and rescans the conflicts. Keeps the PAK if the integration fingerprint still matches; otherwise installs the changed profile.")
-                        .clicked() {
-                        rescan_conflicts = true;
-                    }
-                });
+                self.diagnostics_installation_row(ui);
             });
-            let (fix_status, has_fixes) = self.refresh_diagnostics_pak_fixes(ui, &profile);
-            let can_recheck_fixes = !self.diagnostics_busy();
-            let recheck_fixes = overview_row_with_actions(
-                ui, OverviewRow::Fixes, &fix_status,
-                if has_fixes { RowTone::Info } else if fix_status == "Check failed" { RowTone::Warning } else { RowTone::Neutral }, Some(can_recheck_fixes), false, |ui| {
-                    self.show_pak_fix_recommendations(ui, &profile);
-                });
-            if recheck_fixes {
-                self.recheck_diagnostics_pak_fixes(ui, &profile);
-            }
-            let (status, tone) = if self.state.config.drg_pak_path.is_none() {
-                ("Game path not set", RowTone::Neutral)
-            } else if self.install_state.integrate_rid.is_some() {
-                ("Installing…", RowTone::Info)
-            } else if self.diagnostics.pending_installation {
-                ("Installation required", RowTone::Warning)
-            } else {
-                ("No pending changes reported", RowTone::Healthy)
-            };
-            overview_row(ui, OverviewRow::Installation, status, tone, |ui| {
-                use crate::state::installation_state::{ChangeTone, PendingChange, PENDING_GROUPS};
-                if self.state.config.drg_pak_path.is_none() {
-                    ui.weak("Configure the DRG path in Settings.");
-                } else if self.install_state.integrate_rid.is_some() {
-                    ui.weak("Verification resumes after installation completes.");
-                } else if self.diagnostics.pending_installation {
-                    let tracker = &self.install_state.installation_tracker;
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        let mut visible_group_index = 0;
-                        for group in PENDING_GROUPS {
-                            // Merge by exact source identity, not display name. Unidentified
-                            // changes stay separate; repeated events keep their multiplicity.
-                            let mut rows: Vec<Vec<&PendingChange>> = Vec::new();
-                            let mut by_source = std::collections::HashMap::<&str, usize>::new();
-                            for change in tracker.diagnostic_changes().filter(|change| change.group == group) {
-                                if let Some(source) = change.specification.as_deref() {
-                                    if let Some(&index) = by_source.get(source) {
-                                        rows[index].push(change);
-                                        continue;
-                                    }
-                                    by_source.insert(source, rows.len());
-                                }
-                                rows.push(vec![change]);
-                            }
-                            if rows.is_empty() { continue; }
-                            let title = if group == "Installation files and verification" { "Installation" } else { group };
-                            let id = egui::Id::new(("mintfixed-installation-diagnostic-group", group));
-                            let height = widget_style::diagnostic_row_height(ui);
-                            let (response, open) = conflict_row_surface(ui, id, visible_group_index, height);
-                            visible_group_index += 1;
-                            let rect = response.rect;
-                            let visuals = ui.visuals();
-                            let painter = ui.painter().with_clip_rect(rect);
-                            let y = rect.center().y;
-                            let count = rows.len();
-                            let count_text = format!("{count} {}", if count == 1 { "item" } else { "items" });
-                            let count_galley = painter.layout_no_wrap(count_text, egui::TextStyle::Small.resolve(ui.style()), widget_style::secondary_text_color(visuals));
-                            let title_left = (rect.left() + 22.0).min(rect.right());
-                            let right = (rect.right() - 8.0).max(title_left);
-                            let count_width = count_galley.size().x.min((right - title_left) * 0.4);
-                            let count_left = right - count_width;
-                            let title_right = (count_left - 6.0).max(title_left);
-                            painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(title_left, rect.top()), egui::pos2(title_right, rect.bottom())))
-                                .text(egui::pos2(title_left, y), egui::Align2::LEFT_CENTER, title, egui::TextStyle::Body.resolve(ui.style()), widget_style::section_heading_color(visuals));
-                            painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(count_left, rect.top()), egui::pos2(right, rect.bottom())))
-                                .galley(egui::pos2(count_left, y - count_galley.size().y * 0.5), count_galley, widget_style::secondary_text_color(visuals));
-                            if !open { continue; }
-                            for (index, changes) in rows.into_iter().enumerate() {
-                                let first = changes[0];
-                                let description = first.description.as_str();
-                                let action_for = |description: &str| -> &'static str {
-                                    match description {
-                                        "Selected for installation" => "Selected",
-                                        "Removed from installation" => "Removed",
-                                        "Trust granted" => "Trust granted",
-                                        "Trust revoked" => "Trust revoked",
-                                        "Trusted file digest changed" => "Trust changed",
-                                        "Local file contents changed" => "File changed",
-                                        "Disabled -> Enabled" => "Enabled",
-                                        "Enabled -> Disabled" => "Disabled",
-                                        s if s.starts_with("Resolved version changed") || s.starts_with("Mintfixed version:") => "Version changed",
-                                        s if s.starts_with("Relative load order:") => "Order changed",
-                                        s if s.starts_with("Installed file missing or unreadable:") => "Missing",
-                                        s if s.starts_with("Unexpected installed file:") => "Unexpected",
-                                        s if s.starts_with("Installed file changed:") => "File changed",
-                                        "No verified installation record" | "Installation verification failed" | "Invalid profile references" | "Could not save installation verification state" | "A selected mod or installation file could not be verified" | "An installed component is missing or unreadable" => "Check required",
-                                        _ => "Changed",
-                                    }
-                                };
-                                let name = if let Some(source) = &first.specification {
-                                    let spec = crate::providers::ModSpecification::new(source.clone());
-                                    self.state.store.get_mod_info(&spec).map(|info| info.name).unwrap_or_else(|| {
-                                        if source.contains("://") { source.clone() }
-                                        else { source.rsplit(['/', '\\']).next().unwrap_or(source).to_owned() }
-                                    })
-                                } else {
-                                    match description {
-                                        "Disabled -> Enabled" | "Enabled -> Disabled" => title.to_owned(),
-                                        "Mintfixed build changed" => "Mintfixed build".to_owned(),
-                                        "DRG game PAK changed" => "DRG game PAK".to_owned(),
-                                        s if s.starts_with("Mintfixed version:") => "Mintfixed version".to_owned(),
-                                        s if s.starts_with("DRG installation:") => "DRG installation".to_owned(),
-                                        s => s.strip_prefix("Installed file missing or unreadable: ")
-                                            .or_else(|| s.strip_prefix("Unexpected installed file: "))
-                                            .or_else(|| s.strip_prefix("Installed file changed: "))
-                                            .unwrap_or(s).to_owned(),
-                                    }
-                                };
-                                let mut hover = changes.iter().map(|change| change.description.as_str()).collect::<Vec<_>>().join("\n");
-                                if let Some(source) = &first.specification {
-                                    hover.push('\n');
-                                    hover.push_str(source);
-                                }
-                                let mut actions: Vec<(&str, ChangeTone, usize)> = Vec::new();
-                                for change in &changes {
-                                    let action = action_for(&change.description);
-                                    if let Some((_, _, count)) = actions.iter_mut().find(|(label, tone, _)| *label == action && *tone == change.tone) {
-                                        *count += 1;
-                                    } else {
-                                        actions.push((action, change.tone, 1));
-                                    }
-                                }
-                                let neutral = widget_style::body_text_color(ui.visuals());
-                                let font_id = egui::TextStyle::Body.resolve(ui.style());
-                                let mut status_job = egui::text::LayoutJob::default();
-                                for (i, (action, tone, count)) in actions.iter().enumerate() {
-                                    let color = match tone {
-                                        ChangeTone::Added => RowTone::Healthy.color(ui.visuals()),
-                                        ChangeTone::Removed => widget_style::blend(RowTone::Error.color(ui.visuals()), neutral, 50),
-                                        ChangeTone::Modified => widget_style::blend(RowTone::Warning.color(ui.visuals()), neutral, 25),
-                                    };
-                                    if i > 0 {
-                                        status_job.append(" · ", 0.0, egui::TextFormat { font_id: font_id.clone(), color: neutral, ..Default::default() });
-                                    }
-                                    let label = if *count > 1 { format!("{action} ({count})") } else { (*action).to_owned() };
-                                    status_job.append(&label, 0.0, egui::TextFormat { font_id: font_id.clone(), color, ..Default::default() });
-                                }
-                                let width = ui.available_width().max(0.0);
-                                let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-                                let fill = mod_list_style::row_frame(ui, index, false, None, true, false).fill;
-                                let painter = ui.painter().with_clip_rect(rect);
-                                painter.rect_filled(rect, 0_u8, fill);
-                                let status_galley = painter.layout_job(status_job);
-                                let left = (rect.left() + 22.0).min(rect.right());
-                                let right = (rect.right() - 6.0).max(left);
-                                let status_width = status_galley.size().x.min((right - left) * 0.55);
-                                let status_left = right - status_width;
-                                let name_right = (status_left - 8.0).max(left);
-                                conflict_text(&painter, egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(name_right, rect.bottom())), &name, font_id, widget_style::subheading_color(ui.visuals()));
-                                painter.with_clip_rect(egui::Rect::from_min_max(egui::pos2(status_left, rect.top()), egui::pos2(right, rect.bottom())))
-                                    .galley(egui::pos2(status_left, rect.center().y - status_galley.size().y * 0.5), status_galley, neutral);
-                                response.on_hover_text(&hover);
-                            }
-                        }
-                    });
-                } else {
-                    ui.weak("No pending changes to display.");
-                }
-            });
-        });
         // Redo only a pass with an invalid painted offset; do not double normal frames.
         if diagnostics_scroll_needs_relayout(
             painted_offset,
@@ -1197,6 +752,867 @@ impl App {
         } else if update_cache_requested {
             self.start_update_cache(ui.ctx());
         }
+    }
+
+    /// The Mod errors row: recorded errors and missing local files of enabled mods.
+    #[allow(clippy::too_many_arguments)]
+    fn diagnostics_mod_errors_row(
+        &mut self,
+        ui: &mut Ui,
+        scope: &ActiveDiagnosticScope,
+        profile: &str,
+        revision: u64,
+        busy: bool,
+        focus: &mut Option<ModSpecification>,
+        remove_error_target: &mut Option<DiagnosticModErrorLocation>,
+    ) {
+        let missing = self
+            .diagnostics
+            .missing
+            .as_ref()
+            .filter(|scan| scan.current(profile, revision));
+        let missing_paths = missing
+            .filter(|scan| !matches!(scan.result.get(), Some(Err(_))))
+            .map(|scan| scope.filter_missing_paths(scan.paths()))
+            .unwrap_or_default();
+        let missing_scan_error = missing
+            .and_then(|scan| scan.result.get())
+            .and_then(|result| result.as_ref().err())
+            .cloned();
+        let checking_missing = missing
+            .is_none_or(|scan| scan.result.get().is_none() && !scan.has_completed_snapshot());
+        // Resolve locations only when profile, metadata, or diagnostic keys change.
+        // A mouse move must not repeatedly probe every local mod on disk.
+        let lookup_keys: Vec<_> = self
+            .status_state
+            .problematic_errors()
+            .map(|(key, _)| key)
+            .chain(missing_paths.iter().map(|path| {
+                crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(
+                    path.clone(),
+                ))
+            }))
+            .collect();
+        let lookup_revision = (
+            profile.to_owned(),
+            revision,
+            self.state.store.metadata_revision(),
+            self.state.config.native_mods_enabled,
+            self.state.config.bitfix_enabled,
+        );
+        let location_cache_id = egui::Id::new("mintfixed-diagnostics-error-locations-v1");
+        let cached = ui
+            .ctx()
+            .data(|data| data.get_temp::<Arc<DiagnosticLocationCache>>(location_cache_id));
+        let location_cache = if let Some(cached) =
+            cached.filter(|cached| cached.revision == lookup_revision && cached.keys == lookup_keys)
+        {
+            cached
+        } else {
+            let rows = lookup_keys
+                .iter()
+                .map(|key| self.diagnostic_mod_error_locations_scoped(key, Some(scope)))
+                .collect();
+            let cache = Arc::new(DiagnosticLocationCache {
+                revision: lookup_revision,
+                keys: lookup_keys,
+                rows,
+            });
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(location_cache_id, Arc::clone(&cache)));
+            cache
+        };
+        let find_locations = |key: &crate::gui::app::state::ProblematicModKey| {
+            location_cache
+                .keys
+                .iter()
+                .position(|candidate| candidate == key)
+                .map(|index| location_cache.rows[index].clone())
+                .unwrap_or_default()
+        };
+        let mut errors: Vec<_> = self
+            .status_state
+            .problematic_errors()
+            .filter_map(|(key, message)| {
+                let locations = find_locations(&key);
+                (!locations.is_empty()).then_some((key, message, locations))
+            })
+            .collect();
+        // A live missing-file finding takes precedence over a recorded
+        // error for the same exact local source. Other records stay intact.
+        errors.retain(|(key, _, _)| !is_live_missing_source(key, &missing_paths));
+        for path in &missing_paths {
+            let key = crate::gui::app::state::ProblematicModKey::Source(ModSpecification::new(
+                path.clone(),
+            ));
+            let mut locations = find_locations(&key);
+            if locations.is_empty() {
+                continue;
+            }
+            for location in &mut locations {
+                location.name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+            }
+            errors.push((key, "Local mod file is missing or inaccessible.", locations));
+        }
+        let count = errors.len();
+        let (error_status, error_tone) = if count > 0 {
+            (
+                format!("{count} {}", if count == 1 { "error" } else { "errors" }),
+                RowTone::Error,
+            )
+        } else if missing_scan_error.is_some() {
+            ("File scan failed".to_owned(), RowTone::Warning)
+        } else if checking_missing {
+            ("Checking local files...".to_owned(), RowTone::Info)
+        } else {
+            ("No errors".to_owned(), RowTone::Healthy)
+        };
+        overview_row(
+            ui,
+            OverviewRow::ModErrors,
+            &error_status,
+            error_tone,
+            |ui| {
+                show_missing_scan_status(
+                    ui,
+                    errors.len(),
+                    checking_missing,
+                    missing_scan_error.as_deref(),
+                );
+                if errors.is_empty() {
+                    return;
+                }
+                let mut visual_index = 0;
+                for (key, message, locations) in &errors {
+                    let message = *message;
+                    let (reported_name, detail) = diagnostic_mod_error_parts(message);
+                    let fallback = key.label();
+                    let name = locations
+                        .first()
+                        .map(|location| location.name.as_str())
+                        .or(reported_name)
+                        .unwrap_or(&fallback);
+                    let (kind, explanation) = if is_live_missing_source(key, &missing_paths) {
+                        ("Missing local file", "File not found or inaccessible.")
+                    } else {
+                        diagnostic_mod_error_description(
+                            self.status_state.problematic_error_kind(key),
+                            detail,
+                        )
+                    };
+                    // Match the normal Mods/Bitfix control height, not just the text.
+                    widget_style::diagnostic_row_spacing(ui);
+                    mod_list_style::row_frame(ui, visual_index, false, None, true, false).show(
+                        ui,
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                            ui.horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if locations.len() == 1 {
+                                        let location = &locations[0];
+                                        ui.add_enabled_ui(
+                                            !busy && self.pending_group_mod_removal.is_none(),
+                                            |ui| {
+                                                if icon_buttons::compact_delete_button(ui)
+                                                    .on_hover_text(location.remove_tooltip())
+                                                    .clicked()
+                                                {
+                                                    *remove_error_target = Some(location.clone());
+                                                }
+                                            },
+                                        );
+                                    }
+                                    if icon_buttons::compact_copy_url_button(ui)
+                                        .on_hover_text("Copy error")
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(
+                                            if is_live_missing_source(key, &missing_paths) {
+                                                format!("{message}\n{}", key.label())
+                                            } else {
+                                                message.to_owned()
+                                            },
+                                        );
+                                        LastAction::queue_success(
+                                            ui.ctx(),
+                                            "Error copied to clipboard".into(),
+                                        );
+                                    }
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        let font_id = egui::TextStyle::Body.resolve(ui.style());
+                                        let mut job = egui::text::LayoutJob::default();
+                                        for (part, color) in [
+                                            (name, widget_style::subheading_color(ui.visuals())),
+                                            (
+                                                "  ·  ",
+                                                widget_style::secondary_text_color(ui.visuals()),
+                                            ),
+                                            (kind, ui.visuals().error_fg_color),
+                                            (
+                                                "  ·  ",
+                                                widget_style::secondary_text_color(ui.visuals()),
+                                            ),
+                                            (
+                                                explanation,
+                                                widget_style::secondary_text_color(ui.visuals()),
+                                            ),
+                                        ] {
+                                            job.append(
+                                                part,
+                                                0.0,
+                                                egui::TextFormat {
+                                                    font_id: font_id.clone(),
+                                                    color,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                        }
+                                        let response = ui.add(egui::Label::new(job).truncate());
+                                        if focus.as_ref().is_some_and(|spec| {
+                                            let info = self.state.store.get_mod_info(spec);
+                                            key.matches(spec, info.as_ref())
+                                        }) {
+                                            response.scroll_to_me(Some(egui::Align::Center));
+                                            *focus = None;
+                                        }
+                                    });
+                                });
+                            });
+                        },
+                    );
+                    visual_index += 1;
+                    if locations.len() > 1 {
+                        for location in locations {
+                            mod_list_style::row_frame(ui, visual_index, false, None, true, false)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                                    ui.horizontal(|ui| {
+                                        ui.label(location.label());
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.add_enabled_ui(
+                                                    !busy
+                                                        && self.pending_group_mod_removal.is_none(),
+                                                    |ui| {
+                                                        if icon_buttons::compact_delete_button(ui)
+                                                            .on_hover_text(
+                                                                location.remove_tooltip(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            *remove_error_target =
+                                                                Some(location.clone());
+                                                        }
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                            visual_index += 1;
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    /// The Updates row: mods with a newer version than the cached one. Returns whether
+    /// Update cache was clicked.
+    fn diagnostics_updates_row(&mut self, ui: &mut Ui, busy: bool) -> bool {
+        let mut unique = std::collections::BTreeMap::new();
+        for (spec, update) in &self.mod_updates.visible {
+            unique.entry(update.mod_id).or_insert((spec, update));
+        }
+        let mut updates: Vec<_> = unique.into_values().collect();
+        updates.sort_by_key(|(_, update)| update.latest.name.to_lowercase());
+        let update_focus_id = egui::Id::new("mintfixed-mod-update-focus");
+        let update_focus = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<String>(update_focus_id));
+        let focus_mod_id = update_focus
+            .as_ref()
+            .and_then(|spec| self.mod_updates.visible.get(spec))
+            .map(|update| update.mod_id);
+        let status = if updates.is_empty() {
+            self.mod_updates
+                .overview_status(self.active_profile_id().as_deref())
+                .to_owned()
+        } else {
+            format!(
+                "{} mod{}",
+                updates.len(),
+                if updates.len() == 1 { "" } else { "s" }
+            )
+        };
+        let tone = if updates.is_empty() && status != "No known updates" {
+            RowTone::Neutral
+        } else {
+            RowTone::Healthy
+        };
+        overview_row_with_actions(
+            ui,
+            OverviewRow::Updates,
+            &status,
+            tone,
+            Some(!busy && self.state.config.drg_pak_path.is_some()),
+            !updates.is_empty(),
+            |ui| {
+                if updates.is_empty() {
+                    ui.weak("No updates available");
+                    return;
+                }
+                for (index, (_, update)) in updates.into_iter().enumerate() {
+                    let row = mod_list_style::row_frame(ui, index, false, None, true, false).show(
+                        ui,
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(&update.latest.name).truncate());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(update.latest_label())
+                                            .color(RowTone::Healthy.color(ui.visuals())),
+                                    );
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(12.0, 12.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let stroke = egui::Stroke::new(
+                                        1.2_f32,
+                                        widget_style::secondary_text_color(ui.visuals()),
+                                    );
+                                    widget_style::paint_version_arrow(ui.painter(), rect, stroke);
+                                    ui.label(
+                                        RichText::new(update.installed_label())
+                                            .color(widget_style::subheading_color(ui.visuals())),
+                                    );
+                                });
+                            });
+                        },
+                    );
+                    if focus_mod_id == Some(update.mod_id) {
+                        row.response.scroll_to_me(Some(Align::Center));
+                        ui.ctx()
+                            .data_mut(|data| data.remove::<String>(update_focus_id));
+                    }
+                }
+            },
+        )
+    }
+
+    /// The Unavailable row: enabled mods mod.io no longer serves, cached or not.
+    #[allow(clippy::too_many_arguments)]
+    fn diagnostics_unavailable_row(
+        &mut self,
+        ui: &mut Ui,
+        scope: &ActiveDiagnosticScope,
+        profile: &str,
+        revision: u64,
+        installing: bool,
+        busy: bool,
+        focus: &mut Option<ModSpecification>,
+        keep_cached_target: &mut Option<(unavailable_mods::Location, bool)>,
+        show_target: &mut Option<unavailable_mods::ResolvedTarget>,
+    ) {
+        let store = &self.state.store;
+        let total = self
+            .status_state
+            .unavailable_overview
+            .entries
+            .iter()
+            .filter(|location| scope.includes_unavailable(location))
+            .count();
+        // Recheck downloaded archives at most once per second while Diagnostics is visible.
+        // Metadata revisions invalidate the check after Update cache or an acknowledgement.
+        if total > 0 {
+            let check_id = egui::Id::new(("mintfixed-kept-cache-check", &profile));
+            let revision = (revision, store.metadata_revision());
+            let now = Instant::now();
+            let previous = ui
+                .ctx()
+                .data(|data| data.get_temp::<((u64, (u64, u64)), Instant)>(check_id));
+            let refresh = previous.is_none_or(|(old, checked)| {
+                old != revision || now.duration_since(checked) >= Duration::from_secs(1)
+            });
+            unavailable_mods::check_downloads(
+                self.status_state
+                    .unavailable_overview
+                    .entries
+                    .iter_mut()
+                    .filter(|location| scope.includes_unavailable(location)),
+                refresh,
+                |spec| store.has_cached_modio_download(spec),
+            );
+            if refresh {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(check_id, (revision, now)));
+            }
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        let kept = self
+            .status_state
+            .unavailable_overview
+            .entries
+            .iter()
+            .filter(|location| {
+                scope.includes_unavailable(location)
+                    && unavailable_mods::keep_cached_version_hides_warning(
+                        store.is_kept_modio_version(&location.spec),
+                        location.is_cached(),
+                    )
+            })
+            .count();
+        let count = total - kept;
+        let missing_download = self
+            .status_state
+            .unavailable_overview
+            .entries
+            .iter()
+            .any(|location| scope.includes_unavailable(location) && !location.is_cached());
+        let status = if kept == 0 {
+            format!(
+                "{count} affected {}",
+                if count == 1 { "entry" } else { "entries" }
+            )
+        } else {
+            format!("{count} affected · {kept} kept")
+        };
+        if std::mem::take(&mut self.diagnostics.focus_unavailable) {
+            OverviewRow::Unavailable.set_open(ui.ctx(), true);
+        }
+        overview_row(
+            ui,
+            OverviewRow::Unavailable,
+            &status,
+            unavailable_section_tone(count, missing_download),
+            |ui| {
+                if total == 0 {
+                    ui.weak("No unavailable enabled mods.");
+                    return;
+                }
+
+                ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // Match the normal Mods/Bitfix control height, not just the text.
+                widget_style::diagnostic_row_spacing(ui);
+                for (index, location) in self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).enumerate() {
+                    let target = location.target.as_ref().and_then(|target| target.resolve(&self.state.mod_data));
+                    let installed = !installing && self.install_state.installation_tracker
+                        .is_verified_modio_file(store.cached_modio_file(&location.spec));
+                    let acknowledged = store.is_kept_modio_version(&location.spec);
+                    let kept = unavailable_mods::keep_cached_version_hides_warning(acknowledged, location.is_cached());
+                    let availability = location.diagnostic_availability(installed);
+                    let status = if kept {
+                        if installed { "Using cached version — installed" } else { "Using cached version" }
+                    } else { availability.label() };
+                    let status_tone = if availability.is_healthy() {
+                        RowTone::Healthy
+                    } else if availability.is_missing() {
+                        RowTone::Error
+                    } else {
+                        RowTone::Warning
+                    };
+                    let tooltip = format!("{}\n\n{status}", location.label);
+                    mod_list_style::row_frame(ui, index, false, None, true, false).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                ui.set_min_height(widget_style::diagnostic_row_height(ui));
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if acknowledged {
+                                    if ui.add_enabled(!busy, mint_text_button("Restore warning"))
+                                        .on_hover_text("Show unavailable warnings for this exact version again. The version remains pinned.")
+                                        .clicked() {
+                                        *keep_cached_target = Some((location.clone(), false));
+                                    }
+                                } else if location.is_cached() && ui.add_enabled(!busy && target.is_some(), mint_text_button("Keep cached version"))
+                                    .on_hover_text("Pin this downloaded version and dismiss its warning. Shared group edits affect every profile using the group. The acknowledgement applies to this exact pinned version.")
+                                    .clicked() {
+                                    *keep_cached_target = Some((location.clone(), true));
+                                }
+                                if ui.add_enabled(!busy && target.is_some(), mint_text_button("Show in Mods"))
+                                    .on_disabled_hover_text("Entry is not in a current profile, or an operation is active.")
+                                    .clicked()
+                                {
+                                    *show_target = target;
+                                }
+                                if icon_buttons::compact_copy_url_button(ui)
+                                    .on_hover_text(format!("Copy mod URL\n{}", location.spec.url))
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(location.spec.url.clone());
+                                    LastAction::queue_success(ui.ctx(), "Mod URL copied to clipboard".into());
+                                }
+                                let status_color = status_tone.color(ui.visuals());
+                                ui.add(egui::Label::new(egui::RichText::new(status).color(status_color)).truncate())
+                                    .on_hover_text(status);
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    let name = egui::RichText::new(location.name.as_str())
+                                        .color(widget_style::subheading_color(ui.visuals()));
+                                    let response = ui.add(egui::Label::new(name).truncate())
+                                        .on_hover_text(&tooltip);
+                                    if focus.as_ref().is_some_and(|spec| spec == &location.spec) {
+                                        response.scroll_to_me(Some(egui::Align::Center));
+                                        *focus = None;
+                                    }
+                                });
+                            });
+                        });
+                    });
+                }
+            });
+            },
+        );
+    }
+
+    /// The asset conflicts row. Returns whether Lint or Rescan conflicts was clicked.
+    fn diagnostics_conflicts_row(
+        &mut self,
+        ui: &mut Ui,
+        installing: bool,
+        busy: bool,
+    ) -> (bool, bool) {
+        let mut show_lint = false;
+        let mut rescan_conflicts = false;
+        let saved = self
+            .diagnostics
+            .conflict_lookup
+            .as_ref()
+            .and_then(|lookup| lookup.result.clone());
+        let report = saved
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|result| result.as_deref());
+        let status = if self.state.config.drg_pak_path.is_none() {
+            "Game path not set".to_owned()
+        } else if installing {
+            "Installing…".to_owned()
+        } else {
+            match &saved {
+                Some(Ok(Some(report))) => conflict_label(Some(report.count)),
+                Some(Ok(None)) => "Not scanned".to_owned(),
+                Some(Err(_)) => "Report unavailable".to_owned(),
+                None => "Checking…".to_owned(),
+            }
+        };
+        let tone = match &saved {
+            Some(Ok(Some(report))) if report.count > 0 => RowTone::Warning,
+            Some(Ok(Some(_))) => RowTone::Healthy,
+            Some(Err(_)) => RowTone::Warning,
+            None if self.state.config.drg_pak_path.is_some() => RowTone::Info,
+            _ => RowTone::Neutral,
+        };
+        overview_row(ui, OverviewRow::Conflicts, &status, tone, |ui| {
+            if let Some(report) = report {
+                show_conflict_groups(ui, &report.groups);
+            } else if let Some(Err(error)) = &saved {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            } else if matches!(&saved, Some(Ok(None))) {
+                ui.weak("No matching conflict report. Install or rescan to recover it.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(mint_text_button("Open mint.log")).clicked() {
+                    super::logs::open_path(ui.ctx(), &self.state.dirs.data_dir.join("mint.log"), "mint.log");
+                }
+                if ui.add(mint_text_button("Lint current profile")).clicked() { show_lint = true; }
+                if ui.add_enabled(!busy && self.state.config.drg_pak_path.is_some(), mint_text_button("Rescan conflicts"))
+                    .on_hover_text("Runs installation checks and rescans the conflicts. Keeps the PAK if the integration fingerprint still matches; otherwise installs the changed profile.")
+                    .clicked() {
+                    rescan_conflicts = true;
+                }
+            });
+        });
+        (show_lint, rescan_conflicts)
+    }
+
+    /// The Installation row: what the next Install would change.
+    fn diagnostics_installation_row(&mut self, ui: &mut Ui) {
+        let (status, tone) = if self.state.config.drg_pak_path.is_none() {
+            ("Game path not set", RowTone::Neutral)
+        } else if self.install_state.integrate_rid.is_some() {
+            ("Installing…", RowTone::Info)
+        } else if self.diagnostics.pending_installation {
+            ("Installation required", RowTone::Warning)
+        } else {
+            ("No pending changes reported", RowTone::Healthy)
+        };
+        overview_row(ui, OverviewRow::Installation, status, tone, |ui| {
+            use crate::state::installation_state::{ChangeTone, PENDING_GROUPS, PendingChange};
+            if self.state.config.drg_pak_path.is_none() {
+                ui.weak("Configure the DRG path in Settings.");
+            } else if self.install_state.integrate_rid.is_some() {
+                ui.weak("Verification resumes after installation completes.");
+            } else if self.diagnostics.pending_installation {
+                let tracker = &self.install_state.installation_tracker;
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let mut visible_group_index = 0;
+                    for group in PENDING_GROUPS {
+                        // Merge by exact source identity, not display name. Unidentified
+                        // changes stay separate; repeated events keep their multiplicity.
+                        let mut rows: Vec<Vec<&PendingChange>> = Vec::new();
+                        let mut by_source = std::collections::HashMap::<&str, usize>::new();
+                        for change in tracker
+                            .diagnostic_changes()
+                            .filter(|change| change.group == group)
+                        {
+                            if let Some(source) = change.specification.as_deref() {
+                                if let Some(&index) = by_source.get(source) {
+                                    rows[index].push(change);
+                                    continue;
+                                }
+                                by_source.insert(source, rows.len());
+                            }
+                            rows.push(vec![change]);
+                        }
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        let title = if group == "Installation files and verification" {
+                            "Installation"
+                        } else {
+                            group
+                        };
+                        let id = egui::Id::new(("mintfixed-installation-diagnostic-group", group));
+                        let height = widget_style::diagnostic_row_height(ui);
+                        let (response, open) =
+                            conflict_row_surface(ui, id, visible_group_index, height);
+                        visible_group_index += 1;
+                        let rect = response.rect;
+                        let visuals = ui.visuals();
+                        let painter = ui.painter().with_clip_rect(rect);
+                        let y = rect.center().y;
+                        let count = rows.len();
+                        let count_text =
+                            format!("{count} {}", if count == 1 { "item" } else { "items" });
+                        let count_galley = painter.layout_no_wrap(
+                            count_text,
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            widget_style::secondary_text_color(visuals),
+                        );
+                        let title_left = (rect.left() + 22.0).min(rect.right());
+                        let right = (rect.right() - 8.0).max(title_left);
+                        let count_width = count_galley.size().x.min((right - title_left) * 0.4);
+                        let count_left = right - count_width;
+                        let title_right = (count_left - 6.0).max(title_left);
+                        painter
+                            .with_clip_rect(egui::Rect::from_min_max(
+                                egui::pos2(title_left, rect.top()),
+                                egui::pos2(title_right, rect.bottom()),
+                            ))
+                            .text(
+                                egui::pos2(title_left, y),
+                                egui::Align2::LEFT_CENTER,
+                                title,
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                widget_style::section_heading_color(visuals),
+                            );
+                        painter
+                            .with_clip_rect(egui::Rect::from_min_max(
+                                egui::pos2(count_left, rect.top()),
+                                egui::pos2(right, rect.bottom()),
+                            ))
+                            .galley(
+                                egui::pos2(count_left, y - count_galley.size().y * 0.5),
+                                count_galley,
+                                widget_style::secondary_text_color(visuals),
+                            );
+                        if !open {
+                            continue;
+                        }
+                        for (index, changes) in rows.into_iter().enumerate() {
+                            let first = changes[0];
+                            let description = first.description.as_str();
+                            let action_for = |description: &str| -> &'static str {
+                                match description {
+                                    "Selected for installation" => "Selected",
+                                    "Removed from installation" => "Removed",
+                                    "Trust granted" => "Trust granted",
+                                    "Trust revoked" => "Trust revoked",
+                                    "Trusted file digest changed" => "Trust changed",
+                                    "Local file contents changed" => "File changed",
+                                    "Disabled -> Enabled" => "Enabled",
+                                    "Enabled -> Disabled" => "Disabled",
+                                    s if s.starts_with("Resolved version changed")
+                                        || s.starts_with("Mintfixed version:") =>
+                                    {
+                                        "Version changed"
+                                    }
+                                    s if s.starts_with("Relative load order:") => "Order changed",
+                                    s if s.starts_with("Installed file missing or unreadable:") => {
+                                        "Missing"
+                                    }
+                                    s if s.starts_with("Unexpected installed file:") => {
+                                        "Unexpected"
+                                    }
+                                    s if s.starts_with("Installed file changed:") => "File changed",
+                                    "No verified installation record"
+                                    | "Installation verification failed"
+                                    | "Invalid profile references"
+                                    | "Could not save installation verification state"
+                                    | "A selected mod or installation file could not be verified"
+                                    | "An installed component is missing or unreadable" => {
+                                        "Check required"
+                                    }
+                                    _ => "Changed",
+                                }
+                            };
+                            let name = if let Some(source) = &first.specification {
+                                let spec = crate::providers::ModSpecification::new(source.clone());
+                                self.state
+                                    .store
+                                    .get_mod_info(&spec)
+                                    .map(|info| info.name)
+                                    .unwrap_or_else(|| {
+                                        if source.contains("://") {
+                                            source.clone()
+                                        } else {
+                                            source
+                                                .rsplit(['/', '\\'])
+                                                .next()
+                                                .unwrap_or(source)
+                                                .to_owned()
+                                        }
+                                    })
+                            } else {
+                                match description {
+                                    "Disabled -> Enabled" | "Enabled -> Disabled" => {
+                                        title.to_owned()
+                                    }
+                                    "Mintfixed build changed" => "Mintfixed build".to_owned(),
+                                    "DRG game PAK changed" => "DRG game PAK".to_owned(),
+                                    s if s.starts_with("Mintfixed version:") => {
+                                        "Mintfixed version".to_owned()
+                                    }
+                                    s if s.starts_with("DRG installation:") => {
+                                        "DRG installation".to_owned()
+                                    }
+                                    s => s
+                                        .strip_prefix("Installed file missing or unreadable: ")
+                                        .or_else(|| s.strip_prefix("Unexpected installed file: "))
+                                        .or_else(|| s.strip_prefix("Installed file changed: "))
+                                        .unwrap_or(s)
+                                        .to_owned(),
+                                }
+                            };
+                            let mut hover = changes
+                                .iter()
+                                .map(|change| change.description.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if let Some(source) = &first.specification {
+                                hover.push('\n');
+                                hover.push_str(source);
+                            }
+                            let mut actions: Vec<(&str, ChangeTone, usize)> = Vec::new();
+                            for change in &changes {
+                                let action = action_for(&change.description);
+                                if let Some((_, _, count)) =
+                                    actions.iter_mut().find(|(label, tone, _)| {
+                                        *label == action && *tone == change.tone
+                                    })
+                                {
+                                    *count += 1;
+                                } else {
+                                    actions.push((action, change.tone, 1));
+                                }
+                            }
+                            let neutral = widget_style::body_text_color(ui.visuals());
+                            let font_id = egui::TextStyle::Body.resolve(ui.style());
+                            let mut status_job = egui::text::LayoutJob::default();
+                            for (i, (action, tone, count)) in actions.iter().enumerate() {
+                                let color = match tone {
+                                    ChangeTone::Added => RowTone::Healthy.color(ui.visuals()),
+                                    ChangeTone::Removed => widget_style::blend(
+                                        RowTone::Error.color(ui.visuals()),
+                                        neutral,
+                                        50,
+                                    ),
+                                    ChangeTone::Modified => widget_style::blend(
+                                        RowTone::Warning.color(ui.visuals()),
+                                        neutral,
+                                        25,
+                                    ),
+                                };
+                                if i > 0 {
+                                    status_job.append(
+                                        " · ",
+                                        0.0,
+                                        egui::TextFormat {
+                                            font_id: font_id.clone(),
+                                            color: neutral,
+                                            ..Default::default()
+                                        },
+                                    );
+                                }
+                                let label = if *count > 1 {
+                                    format!("{action} ({count})")
+                                } else {
+                                    (*action).to_owned()
+                                };
+                                status_job.append(
+                                    &label,
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: font_id.clone(),
+                                        color,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            let width = ui.available_width().max(0.0);
+                            let (rect, response) = ui.allocate_exact_size(
+                                egui::vec2(width, height),
+                                egui::Sense::hover(),
+                            );
+                            let fill =
+                                mod_list_style::row_frame(ui, index, false, None, true, false).fill;
+                            let painter = ui.painter().with_clip_rect(rect);
+                            painter.rect_filled(rect, 0_u8, fill);
+                            let status_galley = painter.layout_job(status_job);
+                            let left = (rect.left() + 22.0).min(rect.right());
+                            let right = (rect.right() - 6.0).max(left);
+                            let status_width = status_galley.size().x.min((right - left) * 0.55);
+                            let status_left = right - status_width;
+                            let name_right = (status_left - 8.0).max(left);
+                            conflict_text(
+                                &painter,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(left, rect.top()),
+                                    egui::pos2(name_right, rect.bottom()),
+                                ),
+                                &name,
+                                font_id,
+                                widget_style::subheading_color(ui.visuals()),
+                            );
+                            painter
+                                .with_clip_rect(egui::Rect::from_min_max(
+                                    egui::pos2(status_left, rect.top()),
+                                    egui::pos2(right, rect.bottom()),
+                                ))
+                                .galley(
+                                    egui::pos2(
+                                        status_left,
+                                        rect.center().y - status_galley.size().y * 0.5,
+                                    ),
+                                    status_galley,
+                                    neutral,
+                                );
+                            response.on_hover_text(&hover);
+                        }
+                    }
+                });
+            } else {
+                ui.weak("No pending changes to display.");
+            }
+        });
     }
 }
 

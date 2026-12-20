@@ -974,6 +974,173 @@ impl App {
         }));
     }
 
+    /// The DLLs page heading with its enable switch.
+    fn native_mods_page_header(&mut self, ui: &mut Ui, fill: egui::Color32) {
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(4_u8)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let height = ui
+                    .text_style_height(&egui::TextStyle::Heading)
+                    .max(ui.spacing().interact_size.y)
+                    .max(22.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Layout::right_to_left(Align::Center),
+                    |ui| {
+                        self.native_mods_enable_control(ui);
+                        ui.add_space(8.0);
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            let color = widget_style::heading_color(ui.visuals());
+                            ui.add(
+                                egui::Image::new(egui::include_image!(
+                                    "../../assets/icons/native_mods.svg"
+                                ))
+                                .fit_to_exact_size(egui::vec2(18.0, 18.0))
+                                .tint(color),
+                            );
+                            // Align title and description at their lower edge, as on Bitfix.
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), height),
+                                egui::Layout::left_to_right(Align::Max),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.heading(RichText::new("DLL Mods").color(color));
+                                    let description = format!(
+                                        "Native code extensions for {}.",
+                                        self.state.mod_data.active_profile
+                                    );
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&description).color(
+                                            widget_style::secondary_text_color(ui.visuals()),
+                                        ))
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(description);
+                                },
+                            );
+                        });
+                    },
+                );
+            });
+    }
+
+    /// The risk notice above the DLL list, dismissible for the session.
+    fn native_mods_risk_warning(&mut self, ui: &mut Ui) {
+        // Session-only dismissal; trust and installation dialogs still show the full risk.
+        if !self.native_mods.warning_dismissed {
+            let warn_color = ui.visuals().warn_fg_color;
+            egui::Frame::new()
+                .fill(widget_style::blend(ui.visuals().panel_fill, warn_color, 7))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    widget_style::blend(ui.visuals().panel_fill, warn_color, 65),
+                ))
+                .corner_radius(4_u8)
+                .inner_margin(egui::Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui.scope(|ui| {
+                                // Dismiss uses the warning palette instead of the default grey button.
+                                let panel = ui.visuals().panel_fill;
+                                let widgets = &mut ui.visuals_mut().widgets;
+                                widgets.inactive.weak_bg_fill = widget_style::blend(panel, warn_color, 7);
+                                widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, widget_style::blend(panel, warn_color, 45));
+                                widgets.hovered.weak_bg_fill = widget_style::blend(panel, warn_color, 18);
+                                widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, warn_color);
+                                widgets.active.weak_bg_fill = widget_style::blend(panel, warn_color, 28);
+                                widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, warn_color);
+                                ui.add(egui::Button::new(RichText::new("Dismiss").color(warn_color)))
+                            }).inner
+                                .on_hover_text("Hide this warning until Mintfixed restarts")
+                                .clicked()
+                            {
+                                self.native_mods.warning_dismissed = true;
+                                ui.ctx().request_repaint();
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                native_warning_icon(ui, warn_color);
+                                ui.add(egui::Label::new(RichText::new("DLL mods run with your full user rights")
+                                    .strong().color(warn_color)).truncate());
+                            });
+                        });
+                    });
+                    ui.label("DLLs can steal credentials, delete files or install malware. Only load DLLs you trust.");
+                });
+        }
+    }
+
+    /// The path input with Browse, Add, search and Revoke all. Returns which of Browse, Add
+    /// and Revoke all were clicked.
+    fn native_mods_import_panel(
+        &mut self,
+        ui: &mut Ui,
+        fill: egui::Color32,
+        rows: &[Row],
+        busy: bool,
+        trust_busy: bool,
+    ) -> (bool, bool, bool) {
+        let (mut browse, mut submit, mut revoke_all) = (false, false, false);
+        // Match the Mods/Bitfix import panel: flexible text input, browse and search.
+        egui::Frame::new()
+            .fill(fill)
+            .corner_radius(4_u8)
+            .inner_margin(egui::Margin::same(4))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        browse = ui.add(mint_text_button("Browse .dll files"))
+                            .on_hover_text("Select local DLLs. Each must still be reviewed and trusted individually.")
+                            .clicked();
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            let input_id = ui.make_persistent_id("native_dll_import_input");
+                            let enter = ui.is_enabled()
+                                && ui.memory(|memory| memory.has_focus(input_id))
+                                && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                            ui.add(egui::TextEdit::multiline(&mut self.native_mods.input)
+                                .id(input_id)
+                                .hint_text("Add local .dll paths...")
+                                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                                .desired_rows(1)
+                                .desired_width(ui.available_width()))
+                                .on_hover_text("Enter to add; Shift+Enter for another line. One local DLL path per line. URLs are not supported.");
+                            if enter && !self.native_mods.input.trim().is_empty() {
+                                ui.memory_mut(|memory| memory.surrender_focus(input_id));
+                                submit = true;
+                            }
+                        });
+                    });
+                    });
+                }).response.on_disabled_hover_text(BUSY_HINT);
+                ui.horizontal(|ui| {
+                    revoke_all = ui.add_enabled(
+                        !trust_busy && !self.state.config.native_mods_trusted.is_empty(),
+                        mint_text_button("Revoke all trust"),
+                    )
+                    .on_hover_text("Revoke trust for every DLL in every profile, and for the UE4SS library, and withdraw their installation authorization.")
+                    .on_disabled_hover_text(if trust_busy { BUSY_HINT } else { "No trusted DLLs" })
+                    .clicked();
+                    ui.add_space(12.0);
+                    let search = &mut self.native_mods.search;
+                    let filter = search.to_lowercase();
+                    let show_clear = !search.is_empty();
+                    let any_matches = filter.is_empty() || rows.iter().any(|row| native_row_matches(row, &filter));
+                    let (response, clear_clicked) = crate::gui::search_field::show(ui, search, any_matches, show_clear);
+                    if clear_clicked {
+                        search.clear();
+                        response.request_focus();
+                    }
+                });
+            });
+        (browse, submit, revoke_all)
+    }
+
     pub(in crate::gui) fn frame_native_mods_page(&mut self, ctx: &egui::Context) {
         let busy = self.diagnostics_busy();
         let trust_busy = self.install_operation_busy();
@@ -1031,142 +1198,14 @@ impl App {
             }
             // Same header proportions and tint as Bitfix and Crash Reporter.
             let fill = widget_style::blend(ui.visuals().panel_fill, ui.visuals().text_color(), 10);
-            egui::Frame::new()
-                .fill(fill)
-                .corner_radius(4_u8)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    let height = ui.text_style_height(&egui::TextStyle::Heading)
-                        .max(ui.spacing().interact_size.y)
-                        .max(22.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), height),
-                        egui::Layout::right_to_left(Align::Center),
-                        |ui| {
-                            self.native_mods_enable_control(ui);
-                            ui.add_space(8.0);
-                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                let color = widget_style::heading_color(ui.visuals());
-                                ui.add(egui::Image::new(egui::include_image!("../../assets/icons/native_mods.svg"))
-                                    .fit_to_exact_size(egui::vec2(18.0, 18.0)).tint(color));
-                                // Align title and description at their lower edge, as on Bitfix.
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), height),
-                                    egui::Layout::left_to_right(Align::Max),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        ui.heading(RichText::new("DLL Mods").color(color));
-                                        let description = format!("Native code extensions for {}.", self.state.mod_data.active_profile);
-                                        ui.add(egui::Label::new(RichText::new(&description)
-                                            .color(widget_style::secondary_text_color(ui.visuals()))).truncate())
-                                            .on_hover_text(description);
-                                    },
-                                );
-                            });
-                        },
-                    );
-                });
+            self.native_mods_page_header(ui, fill);
             ui.add_space(Self::PAGE_HEADER_GAP - ui.spacing().item_spacing.y);
-            // Session-only dismissal; trust and installation dialogs still show the full risk.
-            if !self.native_mods.warning_dismissed {
-                let warn_color = ui.visuals().warn_fg_color;
-                egui::Frame::new()
-                    .fill(widget_style::blend(ui.visuals().panel_fill, warn_color, 7))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        widget_style::blend(ui.visuals().panel_fill, warn_color, 65),
-                    ))
-                    .corner_radius(4_u8)
-                    .inner_margin(egui::Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if ui.scope(|ui| {
-                                    // Dismiss uses the warning palette instead of the default grey button.
-                                    let panel = ui.visuals().panel_fill;
-                                    let widgets = &mut ui.visuals_mut().widgets;
-                                    widgets.inactive.weak_bg_fill = widget_style::blend(panel, warn_color, 7);
-                                    widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, widget_style::blend(panel, warn_color, 45));
-                                    widgets.hovered.weak_bg_fill = widget_style::blend(panel, warn_color, 18);
-                                    widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, warn_color);
-                                    widgets.active.weak_bg_fill = widget_style::blend(panel, warn_color, 28);
-                                    widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, warn_color);
-                                    ui.add(egui::Button::new(RichText::new("Dismiss").color(warn_color)))
-                                }).inner
-                                    .on_hover_text("Hide this warning until Mintfixed restarts")
-                                    .clicked()
-                                {
-                                    self.native_mods.warning_dismissed = true;
-                                    ui.ctx().request_repaint();
-                                }
-                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                    native_warning_icon(ui, warn_color);
-                                    ui.add(egui::Label::new(RichText::new("DLL mods run with your full user rights")
-                                        .strong().color(warn_color)).truncate());
-                                });
-                            });
-                        });
-                        ui.label("DLLs can steal credentials, delete files or install malware. Only load DLLs you trust.");
-                    });
-            }
+            self.native_mods_risk_warning(ui);
             if !self.state.config.native_mods_enabled {
                 return;
             }
-            // Match the Mods/Bitfix import panel: flexible text input, browse and search.
-            egui::Frame::new()
-                .fill(fill)
-                .corner_radius(4_u8)
-                .inner_margin(egui::Margin::same(4))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            browse = ui.add(mint_text_button("Browse .dll files"))
-                                .on_hover_text("Select local DLLs. Each must still be reviewed and trusted individually.")
-                                .clicked();
-                            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                let input_id = ui.make_persistent_id("native_dll_import_input");
-                                let enter = ui.is_enabled()
-                                    && ui.memory(|memory| memory.has_focus(input_id))
-                                    && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-                                ui.add(egui::TextEdit::multiline(&mut self.native_mods.input)
-                                    .id(input_id)
-                                    .hint_text("Add local .dll paths...")
-                                    .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
-                                    .desired_rows(1)
-                                    .desired_width(ui.available_width()))
-                                    .on_hover_text("Enter to add; Shift+Enter for another line. One local DLL path per line. URLs are not supported.");
-                                if enter && !self.native_mods.input.trim().is_empty() {
-                                    ui.memory_mut(|memory| memory.surrender_focus(input_id));
-                                    submit = true;
-                                }
-                            });
-                        });
-                        });
-                    }).response.on_disabled_hover_text(BUSY_HINT);
-                    ui.horizontal(|ui| {
-                        revoke_all = ui.add_enabled(
-                            !trust_busy && !self.state.config.native_mods_trusted.is_empty(),
-                            mint_text_button("Revoke all trust"),
-                        )
-                        .on_hover_text("Revoke trust for every DLL in every profile, and for the UE4SS library, and withdraw their installation authorization.")
-                        .on_disabled_hover_text(if trust_busy { BUSY_HINT } else { "No trusted DLLs" })
-                        .clicked();
-                        ui.add_space(12.0);
-                        let search = &mut self.native_mods.search;
-                        let filter = search.to_lowercase();
-                        let show_clear = !search.is_empty();
-                        let any_matches = filter.is_empty() || rows.iter().any(|row| native_row_matches(row, &filter));
-                        let (response, clear_clicked) = crate::gui::search_field::show(ui, search, any_matches, show_clear);
-                        if clear_clicked {
-                            search.clear();
-                            response.request_focus();
-                        }
-                    });
-                });
+            (browse, submit, revoke_all) =
+                self.native_mods_import_panel(ui, fill, &rows, busy, trust_busy);
             library_action = self.ue4ss_library_section(ui, &library, ue4ss_mods, fill);
             if elsewhere {
                 ui.colored_label(

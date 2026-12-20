@@ -202,6 +202,187 @@ pub(super) fn set_rows(
     Ok(())
 }
 
+/// Restore or remove one member of a shared group.
+fn apply_group_member_edit(
+    data: &mut ModData_v0_1_0,
+    group: &str,
+    member: &str,
+    spec_key: &str,
+    restore: &Option<(Value, Position)>,
+) -> Result<(), String> {
+    let mut matching = data.groups.values_mut().filter(|g| g.id == group);
+    let current = matching
+        .next()
+        .ok_or("Original shared group no longer exists")?;
+    if matching.next().is_some() {
+        return Err("Duplicate shared group identity".into());
+    }
+    let Value::Array(mut rows) =
+        serde_json::to_value(&current.mods).map_err(|error| error.to_string())?
+    else {
+        return Err("Invalid group member list".into());
+    };
+    let index = unique_index(&rows, member)?;
+    match restore {
+        None => {
+            let index = index.ok_or("Group member is no longer in the group")?;
+            if row_spec(&rows[index]).map(config_key).as_deref() != Some(spec_key) {
+                return Err("Group member changed again".into());
+            }
+            rows.remove(index);
+        }
+        Some((value, position)) => {
+            if index.is_some() {
+                return Err("Group member is already back in the group".into());
+            }
+            if !row_spec(value).is_some_and(safe_spec) {
+                return Err("Historical group member has an unsafe source".into());
+            }
+            // Next to its old neighbours; at the end if both are gone.
+            let at = insertion_index(&rows, position).unwrap_or(rows.len());
+            rows.insert(at, value.clone());
+        }
+    }
+    current.mods = serde_json::from_value(Value::Array(rows)).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Put back the whole member list of a shared group.
+fn apply_group_members_edit(
+    data: &mut ModData_v0_1_0,
+    group: &str,
+    before: &Value,
+    after: &[u8; 32],
+) -> Result<(), String> {
+    let mut matching = data.groups.values_mut().filter(|g| g.id == group);
+    let current = matching
+        .next()
+        .ok_or("Original shared group no longer exists")?;
+    if matching.next().is_some() {
+        return Err("Duplicate shared group identity".into());
+    }
+    if &group_mods_digest(current)? != after {
+        return Err("Group changed again; select a newer history entry".into());
+    }
+    let mods: Vec<crate::state::ModConfig> =
+        serde_json::from_value(before.clone()).map_err(|error| error.to_string())?;
+    if mods.iter().any(|mc| !safe_spec(&mc.spec.url)) {
+        return Err("Historical group contains an unsafe source".into());
+    }
+    current.mods = mods;
+    Ok(())
+}
+
+/// Restore one member override of a group attachment in a profile.
+fn apply_member_edit(
+    data: &mut ModData_v0_1_0,
+    profile: &str,
+    before: &Member,
+    after: &Member,
+) -> Result<(), String> {
+    let name = profile_name(data, profile)?;
+    if data.active_profile != name {
+        return Err("Switch to the original profile first".into());
+    }
+    let profile = data
+        .profiles
+        .get_mut(&name)
+        .ok_or("Original profile no longer exists")?;
+    let mut attachments = profile
+        .mods
+        .iter_mut()
+        .filter(|item| matches!(&**item, ModOrGroup::Group { id, .. } if id == &after.attachment));
+    let item = attachments
+        .next()
+        .ok_or("Group attachment no longer exists")?;
+    if attachments.next().is_some() {
+        return Err("Duplicate group attachment identity".into());
+    }
+    let ModOrGroup::Group {
+        group_name,
+        enabled,
+        member_overrides,
+        ..
+    } = item
+    else {
+        return Err("Group attachment changed".into());
+    };
+    if !*enabled {
+        return Err("Group is now disabled; enable it first".into());
+    }
+    let group = data
+        .groups
+        .get_mut(group_name)
+        .ok_or("Original group no longer exists")?;
+    if group.id != after.group {
+        return Err("Group was replaced".into());
+    }
+    let mut members = group.mods.iter_mut().filter(|mc| mc.id == after.id);
+    let member = members.next().ok_or("Group member no longer exists")?;
+    if members.next().is_some()
+        || config_key(&member.spec.url) != after.spec_key
+        || member_overrides.enabled(member) != after.enabled
+    {
+        return Err("Group member changed again".into());
+    }
+    // This sets the profile's member override; it never changes the
+    // shared member's enabled flag in other profiles.
+    member_overrides.set(member, before.enabled);
+    Ok(())
+}
+
+/// Put back the pinned version of one group member.
+fn apply_group_version_edit(
+    data: &mut ModData_v0_1_0,
+    profile: &str,
+    attachment: &str,
+    group: &str,
+    member: &str,
+    before: &str,
+    after: &str,
+) -> Result<(), String> {
+    let name = profile_name(data, profile)?;
+    if data.active_profile != name {
+        return Err("Switch to the original profile first".into());
+    }
+    let rows = &data.profiles[&name].mods;
+    let mut matching = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row, ModOrGroup::Group { id, .. } if id == attachment));
+    let (_, row) = matching
+        .next()
+        .ok_or("Original group attachment is missing")?;
+    if matching.next().is_some() {
+        return Err("Duplicate group attachment identity".into());
+    }
+    let ModOrGroup::Group { group_name, .. } = row else {
+        return Err("Group attachment changed".into());
+    };
+    let mut copy = data
+        .groups
+        .get(group_name)
+        .ok_or("Original group is missing")?
+        .clone();
+    if copy.id != group {
+        return Err("Original group was replaced".into());
+    }
+    let mut members = copy.mods.iter_mut().filter(|mc| mc.id == member);
+    let mc = members.next().ok_or("Original member is missing")?;
+    if members.next().is_some()
+        || mc.spec.url != after
+        || !modio_pin(before)
+        || !crate::providers::modio::is_valid_modio_url(after)
+        || config_key(before) != config_key(after)
+        || modio_identity(after).is_some_and(|id| Some(id) != modio_identity(before))
+    {
+        return Err("Group member changed again".into());
+    }
+    mc.spec = crate::providers::ModSpecification::new(before.to_owned());
+    data.groups.insert(group_name.clone(), copy);
+    Ok(())
+}
+
 pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), String> {
     let target = match edit {
         Edit::GroupMember {
@@ -209,122 +390,17 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             member,
             spec_key,
             restore,
-        } => {
-            let mut matching = data.groups.values_mut().filter(|g| &g.id == group);
-            let current = matching
-                .next()
-                .ok_or("Original shared group no longer exists")?;
-            if matching.next().is_some() {
-                return Err("Duplicate shared group identity".into());
-            }
-            let Value::Array(mut rows) =
-                serde_json::to_value(&current.mods).map_err(|error| error.to_string())?
-            else {
-                return Err("Invalid group member list".into());
-            };
-            let index = unique_index(&rows, member)?;
-            match restore {
-                None => {
-                    let index = index.ok_or("Group member is no longer in the group")?;
-                    if row_spec(&rows[index]).map(config_key).as_deref() != Some(spec_key.as_str())
-                    {
-                        return Err("Group member changed again".into());
-                    }
-                    rows.remove(index);
-                }
-                Some((value, position)) => {
-                    if index.is_some() {
-                        return Err("Group member is already back in the group".into());
-                    }
-                    if !row_spec(value).is_some_and(safe_spec) {
-                        return Err("Historical group member has an unsafe source".into());
-                    }
-                    // Next to its old neighbours; at the end if both are gone.
-                    let at = insertion_index(&rows, position).unwrap_or(rows.len());
-                    rows.insert(at, value.clone());
-                }
-            }
-            current.mods =
-                serde_json::from_value(Value::Array(rows)).map_err(|error| error.to_string())?;
-            return Ok(());
-        }
+        } => return apply_group_member_edit(data, group, member, spec_key, restore),
         Edit::GroupMembers {
             group,
             before,
             after,
-        } => {
-            let mut matching = data.groups.values_mut().filter(|g| &g.id == group);
-            let current = matching
-                .next()
-                .ok_or("Original shared group no longer exists")?;
-            if matching.next().is_some() {
-                return Err("Duplicate shared group identity".into());
-            }
-            if &group_mods_digest(current)? != after {
-                return Err("Group changed again; select a newer history entry".into());
-            }
-            let mods: Vec<crate::state::ModConfig> =
-                serde_json::from_value(before.clone()).map_err(|error| error.to_string())?;
-            if mods.iter().any(|mc| !safe_spec(&mc.spec.url)) {
-                return Err("Historical group contains an unsafe source".into());
-            }
-            current.mods = mods;
-            return Ok(());
-        }
+        } => return apply_group_members_edit(data, group, before, after),
         Edit::Member {
             profile,
             before,
             after,
-        } => {
-            let name = profile_name(data, profile)?;
-            if data.active_profile != name {
-                return Err("Switch to the original profile first".into());
-            }
-            let profile = data
-                .profiles
-                .get_mut(&name)
-                .ok_or("Original profile no longer exists")?;
-            let mut attachments = profile.mods.iter_mut().filter(
-                |item| matches!(&**item, ModOrGroup::Group { id, .. } if id == &after.attachment),
-            );
-            let item = attachments
-                .next()
-                .ok_or("Group attachment no longer exists")?;
-            if attachments.next().is_some() {
-                return Err("Duplicate group attachment identity".into());
-            }
-            let ModOrGroup::Group {
-                group_name,
-                enabled,
-                member_overrides,
-                ..
-            } = item
-            else {
-                return Err("Group attachment changed".into());
-            };
-            if !*enabled {
-                return Err("Group is now disabled; enable it first".into());
-            }
-            let group = data
-                .groups
-                .get_mut(group_name)
-                .ok_or("Original group no longer exists")?;
-            if group.id != after.group {
-                return Err("Group was replaced".into());
-            }
-            let mut members = group.mods.iter_mut().filter(|mc| mc.id == after.id);
-            let member = members.next().ok_or("Group member no longer exists")?;
-            if members.next().is_some()
-                || config_key(&member.spec.url) != after.spec_key
-                || member_overrides.enabled(member) != after.enabled
-            {
-                return Err("Group member changed again".into());
-            }
-            // This sets the profile's member override; it never changes the
-            // shared member's enabled flag in other profiles.
-            member_overrides.set(member, before.enabled);
-            return Ok(());
-        }
+        } => return apply_member_edit(data, profile, before, after),
         Edit::GroupVersion {
             profile,
             attachment,
@@ -333,46 +409,9 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             before,
             after,
         } => {
-            let name = profile_name(data, profile)?;
-            if data.active_profile != name {
-                return Err("Switch to the original profile first".into());
-            }
-            let rows = &data.profiles[&name].mods;
-            let mut matching = rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| matches!(row, ModOrGroup::Group { id, .. } if id == attachment));
-            let (_, row) = matching
-                .next()
-                .ok_or("Original group attachment is missing")?;
-            if matching.next().is_some() {
-                return Err("Duplicate group attachment identity".into());
-            }
-            let ModOrGroup::Group { group_name, .. } = row else {
-                return Err("Group attachment changed".into());
-            };
-            let mut copy = data
-                .groups
-                .get(group_name)
-                .ok_or("Original group is missing")?
-                .clone();
-            if &copy.id != group {
-                return Err("Original group was replaced".into());
-            }
-            let mut members = copy.mods.iter_mut().filter(|mc| &mc.id == member);
-            let mc = members.next().ok_or("Original member is missing")?;
-            if members.next().is_some()
-                || &mc.spec.url != after
-                || !modio_pin(before)
-                || !crate::providers::modio::is_valid_modio_url(after)
-                || config_key(before) != config_key(after)
-                || modio_identity(after).is_some_and(|id| Some(id) != modio_identity(before))
-            {
-                return Err("Group member changed again".into());
-            }
-            mc.spec = crate::providers::ModSpecification::new(before.clone());
-            data.groups.insert(group_name.clone(), copy);
-            return Ok(());
+            return apply_group_version_edit(
+                data, profile, attachment, group, member, before, after,
+            );
         }
         Edit::Field { target, .. }
         | Edit::Restore { target, .. }
