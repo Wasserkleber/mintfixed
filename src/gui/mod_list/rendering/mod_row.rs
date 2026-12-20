@@ -35,12 +35,11 @@ pub(super) fn mod_row(
         .and_then(|name| group_tint_snapshot.get(name))
         .and_then(|color| color.as_deref())
         .map(|color| mod_list_style::swatch_color(Some(color), ui.visuals().dark_mode));
-    // Enabled mods inside a disabled group will not load: dim them and give them
-    // the same name styling as disabled mods. The toggle stays green, which keeps
-    // them distinguishable from mods that are disabled themselves. Lowering the
-    // opacity of the rest of the row covers the toggle, version selector,
+    // No member of a disabled group loads: dim every one of them alike, so the whole
+    // group reads as off and only the toggle tells enabled members from disabled
+    // ones. Lowering the opacity of the row covers the toggle, version selector,
     // priority, name, tags and icons at once.
-    let dimmed = enabled && !parent_enabled;
+    let dimmed = !parent_enabled;
     if !enabled || dimmed {
         let vis = ui.visuals_mut();
         vis.override_text_color = Some(vis.text_color());

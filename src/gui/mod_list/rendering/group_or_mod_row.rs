@@ -52,7 +52,12 @@ pub(super) fn group_or_mod_row(
         } => {
             if ui
                 .add(toggle_switch(enabled))
-                .on_hover_text_at_pointer("Enabled?")
+                .on_hover_text_at_pointer(if *enabled {
+                    "Enabled?"
+                } else {
+                    "Enabled? While the group is off, its mods are not installed, so their \
+                     warnings and update badges are hidden."
+                })
                 .changed()
             {
                 ctx.needs_save = true;
