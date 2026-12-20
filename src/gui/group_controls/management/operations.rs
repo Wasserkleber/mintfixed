@@ -1,5 +1,18 @@
 use super::*;
 
+/// Names of the profiles a shared group is attached to, in name order.
+pub(in crate::gui) fn profiles_using_group(data: &Data, group_name: &str) -> Vec<String> {
+    data.profiles
+        .iter()
+        .filter(|(_, profile)| {
+            profile.mods.iter().any(|item| {
+                matches!(item, ModOrGroup::Group { group_name: name, .. } if name == group_name)
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// Remove a member by its stable entry ID, cleaning up overrides in every
 /// profile that references this shared group. Never delete by a stale row index.
 pub(in crate::gui) fn remove_group_member(

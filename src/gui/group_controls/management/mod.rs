@@ -22,8 +22,8 @@ mod picker;
 mod rename;
 
 pub(in crate::gui) use controls::controls;
-pub(in crate::gui) use operations::remove_group_member;
 pub(super) use operations::rename_group;
+pub(in crate::gui) use operations::{profiles_using_group, remove_group_member};
 
 use creation::show_creation_and_attachment;
 use delete::show_delete;

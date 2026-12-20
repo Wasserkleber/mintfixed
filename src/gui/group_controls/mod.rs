@@ -11,4 +11,4 @@ pub(super) use drag_drop::{
     Drag, GroupDestination, GroupFilePosition, Target, add_files, auto_scroll, drop_files,
     external_file_drag, hover_open, row_target, update_external_file_drag,
 };
-pub(super) use management::{controls, remove_group_member};
+pub(super) use management::{controls, profiles_using_group, remove_group_member};

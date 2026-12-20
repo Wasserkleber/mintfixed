@@ -35,7 +35,31 @@ fn with_stable_compact_geometry(
     response
 }
 
+/// Detach a group from the profile: the group and its mods are kept, unlike a delete.
+pub(in crate::gui) fn detach_button(ui: &mut Ui) -> egui::Response {
+    removal_button(
+        ui,
+        egui::include_image!("../../../assets/icons/detach.svg"),
+        18.0,
+        14.0,
+    )
+}
+
 fn delete_button_sized(ui: &mut Ui, height: f32, icon_size: f32) -> egui::Response {
+    removal_button(
+        ui,
+        egui::include_image!("../../../assets/icons/delete.svg"),
+        height,
+        icon_size,
+    )
+}
+
+fn removal_button(
+    ui: &mut Ui,
+    source: egui::ImageSource<'static>,
+    height: f32,
+    icon_size: f32,
+) -> egui::Response {
     let (icon_color, hovered_icon, hovered_background, active_background) =
         if ui.visuals().dark_mode {
             (
@@ -64,10 +88,8 @@ fn delete_button_sized(ui: &mut Ui, height: f32, icon_size: f32) -> egui::Respon
         widgets.active.weak_bg_fill = active_background;
         widgets.active.bg_stroke = egui::Stroke::NONE;
 
-        let image = || {
-            egui::Image::new(egui::include_image!("../../../assets/icons/delete.svg"))
-                .fit_to_exact_size(egui::vec2(icon_size, icon_size))
-        };
+        let image =
+            || egui::Image::new(source.clone()).fit_to_exact_size(egui::vec2(icon_size, icon_size));
         let response = ui.add(
             egui::Button::image(image().tint(Color32::TRANSPARENT))
                 .min_size(egui::vec2(20.0, height)),

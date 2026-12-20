@@ -25,6 +25,7 @@ impl App {
         let Some(pending) = &self.pending_group_mod_removal else {
             return;
         };
+        let users = group_controls::profiles_using_group(&self.state.mod_data, &pending.group_name);
 
         let mut open = true;
         let mut confirmed = false;
@@ -45,8 +46,16 @@ impl App {
                     ui.visuals().warn_fg_color,
                     "⚠ Warning: this is a shared group.",
                 );
-                ui.label("This removes the mod from EVERY profile using this group.");
+                match users.len() {
+                    0 | 1 => ui.label("This removes the mod from the group itself."),
+                    n => ui.label(format!(
+                        "This removes the mod from all {n} profiles using this group: {}.",
+                        users.join(", ")
+                    )),
+                };
                 ui.label("Other mods in the group will not be affected.");
+                ui.add_space(4.0);
+                ui.weak("To drop it from this profile only, turn its toggle off instead.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {

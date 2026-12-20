@@ -59,6 +59,20 @@ impl ModRowIssues {
 // Badges describe the next installation, not every saved diagnostic finding.
 // Keep the cached issues independent of enablement: shared members can have
 // different overrides in different profile occurrences.
+/// Hover text of a group member's delete button: removing a member reaches every
+/// profile the shared group is attached to, unlike removing a loose mod.
+fn member_delete_tooltip(group_name: &str, users: usize) -> String {
+    let reach = match users {
+        0 | 1 => "this profile".to_owned(),
+        n => format!("all {n} profiles using it"),
+    };
+    format!(
+        "Remove from shared group \"{group_name}\" (affects {reach}).\n\
+         To drop it from this profile only, turn its toggle off instead.\n\
+         Hold Shift while clicking to skip confirmation."
+    )
+}
+
 fn visible_mod_row_issues(
     parent_enabled: bool,
     member_enabled: bool,
@@ -341,6 +355,8 @@ struct RowEnv<'a> {
     updates: &'a std::collections::BTreeMap<String, crate::gui::mod_updates::UpdateTooltip>,
     group_tints: &'a std::collections::BTreeMap<String, Option<String>>,
     group_profile_indices: &'a std::collections::BTreeMap<String, usize>,
+    /// How many profiles each shared group is attached to.
+    group_users: &'a std::collections::BTreeMap<String, usize>,
     move_destinations: &'a [String],
     // One snapshot per source, shared by group headers, sorted rows and members.
     row_metadata: &'a std::cell::RefCell<HashMap<ModSpecification, Option<ModInfo>>>,
@@ -617,14 +633,29 @@ fn sorted_rows(
                                 ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                                 ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
                                 let response = icon_buttons::delete_button(ui)
-                                    .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.");
+                                    .on_hover_text_at_pointer(member_delete_tooltip(
+                                        group_name,
+                                        env.group_users.get(group_name).copied().unwrap_or(0),
+                                    ));
                                 removal_hover.record(&response);
                                 if response.clicked() {
-                                    let mode = GroupRemovalMode::from_delete_button(ui.input(|input| input.modifiers));
+                                    let mode = GroupRemovalMode::from_delete_button(
+                                        ui.input(|input| input.modifiers),
+                                    );
                                     ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
                                 }
                             });
-                            mod_row::mod_row(env, ctx, ui, Some(group_name), Some(id.as_str()), *enabled, index, mc, Some(member_overrides));
+                            mod_row::mod_row(
+                                env,
+                                ctx,
+                                ui,
+                                Some(group_name),
+                                Some(id.as_str()),
+                                *enabled,
+                                index,
+                                mc,
+                                Some(member_overrides),
+                            );
                             if std::mem::take(&mut ctx.toggle_sorted_group) {
                                 *enabled = !*enabled;
                                 ctx.needs_save = true;
@@ -864,6 +895,20 @@ impl App {
         } = self.state.mod_data.deref_mut().deref_mut();
 
         // Row rendering reads these while the profiles and groups above are edited.
+        let group_users = groups
+            .keys()
+            .map(|name| {
+                let users = profiles
+                    .values()
+                    .filter(|profile| {
+                        profile.mods.iter().any(|item| {
+                            matches!(item, ModOrGroup::Group { group_name, .. } if group_name == name)
+                        })
+                    })
+                    .count();
+                (name.clone(), users)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         let store = std::sync::Arc::clone(&self.state.store);
         let native_mods_enabled = self.state.config.native_mods_enabled;
         let bitfix_enabled = self.state.config.bitfix_enabled;
@@ -939,6 +984,7 @@ impl App {
                 updates: &updates,
                 group_tints: &group_tint_snapshot,
                 group_profile_indices: &group_profile_indices,
+                group_users: &group_users,
                 move_destinations: &move_destinations,
                 row_metadata: &row_metadata,
                 row_errors: &row_errors,
@@ -1120,7 +1166,17 @@ impl App {
                         format!("Removed mod \"{name}\" from profile \"{profile}\"")
                     }
                     ModOrGroup::Group { group_name, .. } => {
-                        format!("Detached group \"{group_name}\" from profile \"{profile}\"")
+                        let others =
+                            group_controls::profiles_using_group(&self.state.mod_data, group_name)
+                                .len();
+                        let kept = match others {
+                            0 => "It is still in your groups.".to_owned(),
+                            1 => "It is still in your groups and in 1 other profile.".to_owned(),
+                            n => format!("It is still in your groups and in {n} other profiles."),
+                        };
+                        format!(
+                            "Detached group \"{group_name}\" from profile \"{profile}\". {kept}"
+                        )
                     }
                 };
                 removal_feedback = Some((index, removed, message));

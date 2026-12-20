@@ -19,10 +19,15 @@ pub(super) fn group_or_mod_row(
     ui.scope(|ui| {
         ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
         ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-        let response = icon_buttons::delete_button(ui).on_hover_text_at_pointer(match &*mc {
-            ModOrGroup::Group { .. } => "Detach group from profile",
-            ModOrGroup::Individual(_) => "Remove mod from profile",
-        });
+        let response = match &*mc {
+            ModOrGroup::Group { group_name, .. } => icon_buttons::detach_button(ui)
+                .on_hover_text_at_pointer(format!(
+                    "Detach group \"{group_name}\" from this profile. The group and its mods are \
+                     kept and stay in other profiles; you can attach it again."
+                )),
+            ModOrGroup::Individual(_) => icon_buttons::delete_button(ui)
+                .on_hover_text_at_pointer("Remove mod from this profile"),
+        };
         removal_hover.record(&response);
         if response.clicked() {
             ctx.btn_remove = Some((None, row_index, GroupRemovalMode::Confirm));
@@ -405,37 +410,48 @@ fn group_members(
                 };
                 show_issue_tinted_row(ui, frame, row_tint, true, |ui, removal_hover| {
                     ui.set_min_width(ui.available_width());
-ui.push_id(("group", group_name, index), |ui| {
-            ui.horizontal(|ui| {
-                if sorting_config.is_none() {
-                    Drag::handle(ui, profile_name, Some(group_name), index, &group.mods[index].id, false);
-                }
-                ui.scope(|ui| {
-                    ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
-                    ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-                    let response = icon_buttons::delete_button(ui)
-                        .on_hover_text_at_pointer("Remove mod from shared group (all profiles). Hold Shift while clicking to skip confirmation.");
-                    removal_hover.record(&response);
-                    if response.clicked() {
-                        let mode = GroupRemovalMode::from_delete_button(
-                            ui.input(|input| input.modifiers),
-                        );
-                        ctx.btn_remove = Some((Some(group_name.to_owned()), index, mode));
-                    }
-                });
-                mod_row::mod_row(
-                    env,
-                    ctx,
-                    ui,
-                    Some(group_name),
-                    Some(group_entry_id),
-                    enabled,
-                    index,
-                    &mut group.mods[index],
-                    Some(member_overrides),
-                );
-            });
-        })
+                    ui.push_id(("group", group_name, index), |ui| {
+                        ui.horizontal(|ui| {
+                            if sorting_config.is_none() {
+                                Drag::handle(
+                                    ui,
+                                    profile_name,
+                                    Some(group_name),
+                                    index,
+                                    &group.mods[index].id,
+                                    false,
+                                );
+                            }
+                            ui.scope(|ui| {
+                                ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
+                                ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
+                                let response = icon_buttons::delete_button(ui)
+                                    .on_hover_text_at_pointer(member_delete_tooltip(
+                                        group_name,
+                                        env.group_users.get(group_name).copied().unwrap_or(0),
+                                    ));
+                                removal_hover.record(&response);
+                                if response.clicked() {
+                                    let mode = GroupRemovalMode::from_delete_button(
+                                        ui.input(|input| input.modifiers),
+                                    );
+                                    ctx.btn_remove =
+                                        Some((Some(group_name.to_owned()), index, mode));
+                                }
+                            });
+                            mod_row::mod_row(
+                                env,
+                                ctx,
+                                ui,
+                                Some(group_name),
+                                Some(group_entry_id),
+                                enabled,
+                                index,
+                                &mut group.mods[index],
+                                Some(member_overrides),
+                            );
+                        });
+                    })
                 })
                 .inner
             },
