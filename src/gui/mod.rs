@@ -1,3 +1,4 @@
+mod fonts;
 mod mod_list;
 mod mod_updates;
 use mod_list::edit_history;
@@ -516,6 +517,7 @@ impl App {
         args: Option<Vec<String>>,
     ) -> Result<Self, MintError> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        fonts::install_cjk_fallbacks(&cc.egui_ctx);
         cc.egui_ctx.all_styles_mut(|style| {
             style.interaction.tooltip_delay = 0.25;
         });
