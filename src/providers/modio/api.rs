@@ -9,6 +9,11 @@ use super::{
 use super::{RetryPolicy, global_rate_gate};
 use snafu::{OptionExt, ResultExt};
 
+/// Ids sent in one mod.io `id-in` filter. The filter goes into the query string, and a
+/// large profile's cache holds hundreds of mods: all of them in one URL fails with
+/// HTTP 414 URI Too Long. 100 seven-digit ids keep the query under ~1 KB.
+const MAX_IDS_PER_REQUEST: usize = 100;
+
 #[derive(Default)]
 struct LoggingMiddleware {
     requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -389,15 +394,18 @@ impl DrgModio for modio::Modio {
         use modio::filter::In;
         use modio::mods::filters::Id;
 
-        let filter = Id::_in(filter_ids);
-
-        Ok(self
-            .game(MODIO_DRG_ID)
-            .mods()
-            .search(filter)
-            .collect()
-            .await
-            .context(GenericModioSnafu)?)
+        let mut mods = Vec::with_capacity(filter_ids.len());
+        for batch in filter_ids.chunks(MAX_IDS_PER_REQUEST) {
+            mods.extend(
+                self.game(MODIO_DRG_ID)
+                    .mods()
+                    .search(Id::_in(batch.to_vec()))
+                    .collect()
+                    .await
+                    .context(GenericModioSnafu)?,
+            );
+        }
+        Ok(mods)
     }
 
     async fn fetch_mod_updates_since(
@@ -414,21 +422,25 @@ impl DrgModio for modio::Modio {
         use modio::mods::filters::events::EventType;
         use modio::mods::filters::events::ModId;
 
-        let events = self
-            .game(MODIO_DRG_ID)
-            .mods()
-            .events(
-                EventType::not_in(vec![
-                    EventTypes::ModCommentAdded,
-                    EventTypes::ModCommentDeleted,
-                ])
-                .and(ModId::_in(mod_ids))
-                .and(DateAdded::gt(last_update)),
-            )
-            .collect()
-            .await
-            .context(GenericModioSnafu)?;
-        Ok(events.iter().map(|e| e.mod_id).collect::<HashSet<_>>())
+        let mut updated = HashSet::new();
+        for batch in mod_ids.chunks(MAX_IDS_PER_REQUEST) {
+            let events = self
+                .game(MODIO_DRG_ID)
+                .mods()
+                .events(
+                    EventType::not_in(vec![
+                        EventTypes::ModCommentAdded,
+                        EventTypes::ModCommentDeleted,
+                    ])
+                    .and(ModId::_in(batch.to_vec()))
+                    .and(DateAdded::gt(last_update)),
+                )
+                .collect()
+                .await
+                .context(GenericModioSnafu)?;
+            updated.extend(events.iter().map(|e| e.mod_id));
+        }
+        Ok(updated)
     }
 
     fn download<A>(&self, action: A) -> modio::download::Downloader
@@ -525,6 +537,69 @@ mod http_tests {
             assert_eq!(download_error.is_expired_modio_token(), expected);
             assert_eq!(download_error.is_rejected_modio_token(), status == 401);
             server.await.unwrap();
+        }
+    }
+
+    /// A large cache's ids are split across requests, so no URL hits HTTP 414.
+    #[tokio::test]
+    async fn id_filters_are_split_into_bounded_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut request_lines = Vec::new();
+            for _ in 0..6 {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await
+                        .expect("request timeout")
+                        .unwrap();
+                let mut request = vec![0_u8; 16 * 1024];
+                let read = socket.read(&mut request).await.unwrap();
+                let text = String::from_utf8_lossy(&request[..read]).to_string();
+                request_lines.push(text.lines().next().unwrap_or_default().to_owned());
+                let body = r#"{"data":[],"result_count":0,"result_offset":0,"result_limit":100,"result_total":0}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            request_lines
+        });
+        let client = modio::Modio::host(
+            host,
+            modio::Credentials::new("test-key"),
+            reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build(),
+        )
+        .unwrap();
+        let ids: Vec<u32> = (1_000_000..1_000_250).collect();
+        let updated = DrgModio::fetch_mod_updates_since(&client, ids.clone(), 0)
+            .await
+            .unwrap();
+        assert!(updated.is_empty());
+        let mods = DrgModio::fetch_mods_by_ids(&client, ids).await.unwrap();
+        assert!(mods.is_empty());
+
+        let lines = server.await.unwrap();
+        assert_eq!(lines.len(), 6, "250 ids are 3 requests per call: {lines:?}");
+        for line in &lines {
+            let ids_in_line = line
+                .split(['?', '&', ' '])
+                .find_map(|part| {
+                    part.strip_prefix("mod_id-in=")
+                        .or_else(|| part.strip_prefix("id-in="))
+                })
+                .map_or(0, |list| list.split("%2C").count());
+            assert!(ids_in_line > 0, "no id filter in: {line}");
+            assert!(
+                ids_in_line <= MAX_IDS_PER_REQUEST,
+                "too many ids in one request: {line}"
+            );
+            assert!(
+                line.len() < 2_000,
+                "request line too long: {} bytes",
+                line.len()
+            );
         }
     }
 
