@@ -162,6 +162,19 @@ pub(super) fn mod_row(
                 }
             } else if parent_enabled
                 && enabled
+                && let Some(fix) = issues.overridden_pak_fix(&mc.id)
+            {
+                let reason = format!(
+                    "{} wins (priority {} vs {}); this fix does nothing.",
+                    fix.mod_name, fix.mod_priority, fix.fix_priority
+                );
+                let badge = icon_buttons::mod_row_fix_overridden_badge(ui);
+                if icon_buttons::mod_row_issue_tooltip(badge, &reason, false).clicked() {
+                    ctx.open_badge_diagnostics =
+                        Some(crate::gui::diagnostics::BadgeDiagnostic::PakFixes);
+                }
+            } else if parent_enabled
+                && enabled
                 && let Some(tooltip) = updates.get(&mc.spec.url)
                 && icon_buttons::mod_row_update_badge(ui, tooltip).clicked()
             {

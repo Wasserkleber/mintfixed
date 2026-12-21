@@ -166,11 +166,11 @@ fn paint_conflict_mod(
     conflict_text(painter, order_rect, &order, font.clone(), muted);
 }
 
-pub(super) fn show_conflict_groups(
+pub(super) fn show_conflict_groups<'a>(
     ui: &mut Ui,
-    groups: &[crate::installation::report::AssetConflictGroup],
+    groups: impl IntoIterator<Item = &'a crate::installation::report::AssetConflictGroup>,
 ) {
-    for (index, group) in groups.iter().enumerate() {
+    for (index, group) in groups.into_iter().enumerate() {
         let id = conflict_row_id(group);
         let height = widget_style::diagnostic_row_height(ui);
         let (response, open) = conflict_row_surface(ui, id, index, height);
@@ -179,8 +179,15 @@ pub(super) fn show_conflict_groups(
         let font = egui::TextStyle::Body.resolve(ui.style());
         let small = egui::TextStyle::Small.resolve(ui.style());
         let muted = widget_style::secondary_text_color(ui.visuals());
-        let winner = RowTone::Healthy.color(ui.visuals());
-        let loser = RowTone::Warning.color(ui.visuals());
+        // A PAK fix overriding its own mod is expected: no winner/loser colours.
+        let (winner, loser) = if group.pak_fix {
+            (muted, muted)
+        } else {
+            (
+                RowTone::Healthy.color(ui.visuals()),
+                RowTone::Warning.color(ui.visuals()),
+            )
+        };
         let count = conflict_item_count(&group.items);
         let left = (rect.left() + 23.0).min(rect.right());
         let right = (rect.right() - 7.0).max(left);

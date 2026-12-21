@@ -817,6 +817,24 @@ fn manual_rows(
 }
 
 impl App {
+    /// Recollect a profile's cached row issues only when the saved mods or the
+    /// provider metadata changed; rows and Diagnostics read the same snapshot.
+    pub(in crate::gui) fn refresh_profile_issues(&mut self, profile: &str) {
+        let revision = (
+            self.state.mod_data.revision(),
+            self.state.store.metadata_revision(),
+        );
+        if self.profile_issues.get(profile).map(|entry| entry.0) != Some(revision) {
+            let issues = crate::mod_identity::ProfileIssues::collect(
+                &self.state.mod_data,
+                profile,
+                &self.state.store,
+            );
+            self.profile_issues
+                .insert(profile.to_owned(), (revision, issues));
+        }
+    }
+
     pub(in crate::gui) fn ui_profile(
         &mut self,
         ui: &mut Ui,
@@ -866,19 +884,7 @@ impl App {
         if sorting_config.is_none() && Drag::selection_mode(ui.ctx(), profile_name) {
             self.selection_toolbar(ui, profile_name);
         }
-        let revision = (
-            self.state.mod_data.revision(),
-            self.state.store.metadata_revision(),
-        );
-        if self.profile_issues.get(profile).map(|entry| entry.0) != Some(revision) {
-            let issues = crate::mod_identity::ProfileIssues::collect(
-                &self.state.mod_data,
-                profile,
-                &self.state.store,
-            );
-            self.profile_issues
-                .insert(profile.to_owned(), (revision, issues));
-        }
+        self.refresh_profile_issues(profile);
         let issues = &self.profile_issues[profile].1;
         let updates: std::collections::BTreeMap<_, _> =
             if self.state.mod_data.active_profile == profile_name {

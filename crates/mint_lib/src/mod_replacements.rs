@@ -226,6 +226,32 @@ pub fn satisfies_alternative(installed: &ModSpecification, required: &ModSpecifi
 mod tests {
     use super::*;
     #[test]
+    fn pak_fix_rules_target_their_own_mod_in_any_version() {
+        let rules = pak_fix_rules();
+        assert!(!rules.is_empty());
+        for rule in rules {
+            let fix = ModSpecification::new(rule.replacement.clone());
+            assert!(!rule.targets_mod(&fix, None), "{}", rule.replacement_name);
+            if let Some(original) = &rule.original {
+                for url in [original.clone(), format!("{original}#123456")] {
+                    assert!(
+                        rule.targets_mod(&ModSpecification::new(url.clone()), None),
+                        "{url}"
+                    );
+                }
+            }
+            let local = ModSpecification::new("C:/mods/renamed.pak".into());
+            assert!(rule.targets_mod(&local, Some(&rule.original_name)));
+        }
+        let other = ModSpecification::new("https://mod.io/g/drg/m/some-unrelated-mod".into());
+        assert!(
+            rules
+                .iter()
+                .all(|rule| !rule.targets_mod(&other, Some("Some Unrelated Mod")))
+        );
+    }
+
+    #[test]
     fn invalid_rule_categories_are_isolated() {
         let mut config: serde_json::Value = serde_json::from_str(EMBEDDED_RULES).unwrap();
         config["pak_fixes"] = serde_json::json!([{"unexpected": true}]);

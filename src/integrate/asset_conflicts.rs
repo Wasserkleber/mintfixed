@@ -55,6 +55,7 @@ impl AssetConflicts {
     pub(super) fn report_groups(
         &self,
         name: impl Fn(usize) -> String,
+        pak_fix: impl Fn(usize, usize) -> bool,
     ) -> Vec<crate::installation::report::AssetConflictGroup> {
         use crate::installation::report::{AssetConflictGroup, AssetConflictItem};
         self.groups()
@@ -63,6 +64,7 @@ impl AssetConflicts {
                 winner_order: winner + 1,
                 skipped: name(loser),
                 skipped_order: loser + 1,
+                pak_fix: pak_fix(winner, loser),
                 items: group
                     .iter()
                     .map(|(key, paths)| AssetConflictItem {
@@ -103,7 +105,7 @@ mod tests {
         conflicts.record(0, 1, "FSD/A.uasset", ConflictRule::FirstWins);
         conflicts.record(0, 1, "FSD/A.uexp", ConflictRule::LastWins);
         conflicts.record(0, 2, "FSD/A.uasset", ConflictRule::FirstWins);
-        let groups = conflicts.report_groups(|_| "Same name".to_owned());
+        let groups = conflicts.report_groups(|_| "Same name".to_owned(), |_, _| false);
         assert_eq!(groups.len(), 2);
         assert_eq!(
             groups.iter().map(|group| group.items.len()).sum::<usize>(),

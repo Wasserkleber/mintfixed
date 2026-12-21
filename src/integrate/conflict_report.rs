@@ -254,6 +254,7 @@ mod tests {
                 winner_order: 1,
                 skipped: "Loser".into(),
                 skipped_order: 2,
+                pak_fix: false,
                 items: vec![AssetConflictItem {
                     label: "FSD/A".into(),
                     paths: vec!["FSD/A.uasset (FirstWins)".into()],

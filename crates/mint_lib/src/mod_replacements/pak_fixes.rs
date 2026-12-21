@@ -153,6 +153,26 @@ impl PakFixRule {
         })
     }
 
+    /// Whether `spec` is the mod this fix patches, in any version. For diagnostics that only
+    /// ask "is this the fix's own mod?", such as expected asset conflicts; [`Self::matches`]
+    /// is the strict, version-aware check for applying a fix.
+    pub fn targets_mod(&self, spec: &ModSpecification, display_name: Option<&str>) -> bool {
+        if spec.url == self.replacement || self.is_fix(spec) {
+            return false;
+        }
+        if let Some(original) = &self.original
+            && same_mod(&spec.url, original)
+        {
+            return true;
+        }
+        let name = normalized_name(&spec.url);
+        let display = display_name.map(normalized_name);
+        std::iter::once(&self.original_name)
+            .chain(&self.aliases)
+            .map(|candidate| normalized_name(candidate))
+            .any(|candidate| candidate == name || display.as_ref() == Some(&candidate))
+    }
+
     /// Legacy filename hint, not proof of content identity. Profile duplicate
     /// checks use exact Git blob IDs instead.
     pub fn is_fix(&self, spec: &ModSpecification) -> bool {

@@ -698,25 +698,38 @@ impl App {
                 let (lint, rescan) = self.diagnostics_conflicts_row(ui, installing, busy);
                 show_lint |= lint;
                 rescan_conflicts |= rescan;
+                let overridden = self.overridden_pak_fixes(&profile);
                 let (fix_status, has_fixes) = self.refresh_diagnostics_pak_fixes(ui, &profile);
                 let can_recheck_fixes = !self.diagnostics_busy();
+                let tone = if !overridden.is_empty() || fix_status == "Check failed" {
+                    RowTone::Warning
+                } else if has_fixes {
+                    RowTone::Info
+                } else {
+                    RowTone::Neutral
+                };
+                // A fix that does nothing outranks new recommendations in the summary.
+                let fix_status = match overridden.len() {
+                    0 => fix_status,
+                    1 => "1 fix overridden by its mod".to_owned(),
+                    count => format!("{count} fixes overridden by their mods"),
+                };
+                let mut repair = None;
                 let recheck_fixes = overview_row_with_actions(
                     ui,
                     OverviewRow::Fixes,
                     &fix_status,
-                    if has_fixes {
-                        RowTone::Info
-                    } else if fix_status == "Check failed" {
-                        RowTone::Warning
-                    } else {
-                        RowTone::Neutral
-                    },
+                    tone,
                     Some(can_recheck_fixes),
                     false,
                     |ui| {
+                        repair = show_overridden_pak_fixes(ui, &overridden, busy);
                         self.show_pak_fix_recommendations(ui, &profile);
                     },
                 );
+                if let Some(fix) = repair {
+                    self.repair_pak_fix_priority(&profile, &fix);
+                }
                 if recheck_fixes {
                     self.recheck_diagnostics_pak_fixes(ui, &profile);
                 }
@@ -752,6 +765,39 @@ impl App {
         } else if update_cache_requested {
             self.start_update_cache(ui.ctx());
         }
+    }
+
+    /// Enabled PAK fixes of this profile that lose to the mod they patch.
+    fn overridden_pak_fixes(
+        &mut self,
+        profile: &str,
+    ) -> Vec<crate::mod_identity::OverriddenPakFix> {
+        if !self.state.mod_data.profiles.contains_key(profile) {
+            return Vec::new();
+        }
+        self.refresh_profile_issues(profile);
+        self.profile_issues[profile].1.overridden_pak_fixes.clone()
+    }
+
+    fn repair_pak_fix_priority(
+        &mut self,
+        profile: &str,
+        fix: &crate::mod_identity::OverriddenPakFix,
+    ) {
+        let before = self.state.mod_data.snapshot();
+        if !crate::mod_identity::repair_pak_fix_priority(&mut self.state.mod_data, profile, fix) {
+            return;
+        }
+        self.status_state.last_action = Some(match self.state.mod_data.save_or_restore(before) {
+            Ok(()) => {
+                self.profile_issues.remove(profile);
+                LastAction::success(format!(
+                    "{} now loads ahead of {}",
+                    fix.fix_name, fix.mod_name
+                ))
+            }
+            Err(error) => LastAction::failure(format!("Could not save fix priority: {error}")),
+        });
     }
 
     /// The Mod errors row: recorded errors and missing local files of enabled mods.
@@ -1290,20 +1336,30 @@ impl App {
             .as_ref()
             .and_then(|result| result.as_ref().ok())
             .and_then(|result| result.as_deref());
+        // A PAK fix overriding the mod it patches is intended, not a conflict.
+        let (real, fixes) = report.map_or((0, 0), |report| {
+            report.groups.iter().fold((0, 0), |(real, fixes), group| {
+                if group.pak_fix {
+                    (real, fixes + group.items.len())
+                } else {
+                    (real + group.items.len(), fixes)
+                }
+            })
+        });
         let status = if self.state.config.drg_pak_path.is_none() {
             "Game path not set".to_owned()
         } else if installing {
             "Installing…".to_owned()
         } else {
             match &saved {
-                Some(Ok(Some(report))) => conflict_label(Some(report.count)),
+                Some(Ok(Some(_))) => conflict_label(Some(real)),
                 Some(Ok(None)) => "Not scanned".to_owned(),
                 Some(Err(_)) => "Report unavailable".to_owned(),
                 None => "Checking…".to_owned(),
             }
         };
         let tone = match &saved {
-            Some(Ok(Some(report))) if report.count > 0 => RowTone::Warning,
+            Some(Ok(Some(_))) if real > 0 => RowTone::Warning,
             Some(Ok(Some(_))) => RowTone::Healthy,
             Some(Err(_)) => RowTone::Warning,
             None if self.state.config.drg_pak_path.is_some() => RowTone::Info,
@@ -1311,7 +1367,12 @@ impl App {
         };
         overview_row(ui, OverviewRow::Conflicts, &status, tone, |ui| {
             if let Some(report) = report {
-                show_conflict_groups(ui, &report.groups);
+                show_conflict_groups(ui, report.groups.iter().filter(|group| !group.pak_fix));
+                if fixes > 0 {
+                    ui.add_space(4.0);
+                    ui.weak("Expected: PAK fixes overriding the mod they fix");
+                    show_conflict_groups(ui, report.groups.iter().filter(|group| group.pak_fix));
+                }
             } else if let Some(Err(error)) = &saved {
                 ui.colored_label(ui.visuals().warn_fg_color, error);
             } else if matches!(&saved, Some(Ok(None))) {
@@ -2021,6 +2082,7 @@ fn badge_target(section: super::BadgeDiagnostic) -> super::DiagnosticTarget {
     match section {
         BadgeDiagnostic::ModErrors | BadgeDiagnostic::Missing => DiagnosticTarget::ModErrors,
         BadgeDiagnostic::Unavailable => DiagnosticTarget::Unavailable,
+        BadgeDiagnostic::PakFixes => DiagnosticTarget::PakFixes,
     }
 }
 
@@ -2038,9 +2100,46 @@ fn focus_diagnostic_target(ctx: &egui::Context, target: super::DiagnosticTarget)
             DiagnosticTarget::MetadataAndUnavailable => {
                 matches!(row, OverviewRow::Metadata | OverviewRow::Unavailable)
             }
+            DiagnosticTarget::PakFixes => matches!(row, OverviewRow::Fixes),
         };
         row.set_open(ctx, open);
     }
+}
+
+/// Each fix that does nothing, with a button that puts it one priority above
+/// its mod. Returns the fix to repair.
+fn show_overridden_pak_fixes(
+    ui: &mut Ui,
+    fixes: &[crate::mod_identity::OverriddenPakFix],
+    busy: bool,
+) -> Option<crate::mod_identity::OverriddenPakFix> {
+    let mut repair = None;
+    for fix in fixes {
+        ui.horizontal_wrapped(|ui| {
+            let button = ui.add_enabled(
+                !busy && fix.repaired_priority().is_some(),
+                egui::Button::new("Fix priority").small(),
+            );
+            if button
+                .on_hover_text(match fix.repaired_priority() {
+                    Some(priority) => format!("Set this fix's priority to {priority}"),
+                    None => "The mod already has the highest possible priority.".to_owned(),
+                })
+                .clicked()
+            {
+                repair = Some(fix.clone());
+            }
+            ui.colored_label(ui.visuals().warn_fg_color, &fix.fix_name);
+            ui.weak(format!(
+                "is overridden by {} (priority {} vs {})",
+                fix.mod_name, fix.mod_priority, fix.fix_priority
+            ));
+        });
+    }
+    if !fixes.is_empty() {
+        ui.add_space(4.0);
+    }
+    repair
 }
 
 #[cfg(test)]

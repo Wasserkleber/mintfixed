@@ -25,6 +25,10 @@ pub(crate) struct AssetConflictGroup {
     pub winner_order: usize,
     pub skipped: String,
     pub skipped_order: usize,
+    /// The winner is a PAK fix and the skipped one the mod it patches: overriding that
+    /// mod's assets is the fix's purpose, so it is listed apart from real conflicts.
+    #[serde(default)]
+    pub pak_fix: bool,
     pub items: Vec<AssetConflictItem>,
 }
 

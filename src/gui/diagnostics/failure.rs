@@ -10,6 +10,7 @@ pub(in crate::gui) enum DiagnosticTarget {
     Versions,
     Metadata,
     MetadataAndUnavailable,
+    PakFixes,
 }
 
 /// Evidence for the particular failed operation, rather than a blanket cache

@@ -299,15 +299,131 @@ pub(crate) fn disable_older_version_entries(
     changed
 }
 
+/// An enabled PAK fix that loses to the mod it patches, so it does nothing.
+/// Installation sorts by priority, highest first, and the first PAK wins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OverriddenPakFix {
+    pub(crate) fix_id: String,
+    pub(crate) fix_name: String,
+    pub(crate) mod_name: String,
+    pub(crate) fix_priority: i32,
+    pub(crate) mod_priority: i32,
+}
+
+impl OverriddenPakFix {
+    /// The priority that puts the fix back ahead of its mod, if there is one.
+    pub(crate) fn repaired_priority(&self) -> Option<i32> {
+        self.mod_priority.checked_add(1)
+    }
+}
+
+/// Uses the installation's own order: a stable sort by descending priority, so
+/// an equal priority keeps the profile order.
+pub(crate) fn overridden_pak_fixes(
+    data: &Data,
+    profile: &str,
+    store: &ModStore,
+) -> Vec<OverriddenPakFix> {
+    let rules = mint_lib::mod_replacements::pak_fix_rules();
+    let mut entries = Vec::new();
+    data.for_each_enabled_mod(profile, |mc| {
+        entries.push((mc.id.clone(), mc.spec.clone(), mc.priority));
+    });
+    if !entries
+        .iter()
+        .any(|(_, spec, _)| rules.iter().any(|rule| rule.is_fix(spec)))
+    {
+        return Vec::new();
+    }
+    entries.sort_by_key(|(_, _, priority)| std::cmp::Reverse(*priority));
+    let names: Vec<String> = entries
+        .iter()
+        .map(|(_, spec, _)| {
+            store
+                .get_mod_info(spec)
+                .map_or_else(|| spec.url.clone(), |info| info.name)
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for (position, (fix_id, fix_spec, fix_priority)) in entries.iter().enumerate() {
+        let Some(rule) = rules.iter().find(|rule| rule.is_fix(fix_spec)) else {
+            continue;
+        };
+        // Everything installed before the fix wins over it.
+        let winner = entries[..position]
+            .iter()
+            .zip(&names)
+            .filter(|((_, spec, _), name)| rule.targets_mod(spec, Some(name)))
+            .max_by_key(|((_, _, priority), _)| *priority);
+        if let Some(((_, _, mod_priority), mod_name)) = winner
+            && seen.insert(fix_id.clone())
+        {
+            result.push(OverriddenPakFix {
+                fix_id: fix_id.clone(),
+                fix_name: names[position].clone(),
+                mod_name: mod_name.clone(),
+                fix_priority: *fix_priority,
+                mod_priority: *mod_priority,
+            });
+        }
+    }
+    result
+}
+
+/// Put an overridden fix one priority above its mod. A fix in a shared group
+/// changes for every profile using that group, like any priority edit there.
+pub(crate) fn repair_pak_fix_priority(
+    data: &mut Data,
+    profile: &str,
+    fix: &OverriddenPakFix,
+) -> bool {
+    let Some(priority) = fix.repaired_priority() else {
+        return false;
+    };
+    let Some(selected) = data.profiles.get_mut(profile) else {
+        return false;
+    };
+    let mut group_names = Vec::new();
+    for item in &mut selected.mods {
+        match item {
+            ModOrGroup::Individual(mc) if mc.id == fix.fix_id => {
+                mc.priority = priority;
+                return true;
+            }
+            ModOrGroup::Group { group_name, .. } => group_names.push(group_name.clone()),
+            ModOrGroup::Individual(_) => {}
+        }
+    }
+    for name in group_names {
+        if let Some(mc) = data
+            .groups
+            .get_mut(&name)
+            .and_then(|group| group.mods.iter_mut().find(|mc| mc.id == fix.fix_id))
+        {
+            mc.priority = priority;
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Default)]
 pub(crate) struct ProfileIssues {
     pub(crate) version_conflicts: Vec<VersionConflict>,
     pub(crate) pending: Vec<String>,
+    pub(crate) overridden_pak_fixes: Vec<OverriddenPakFix>,
     duplicates: HashSet<(Option<String>, usize)>,
     missing_dependencies: HashMap<String, HashMap<String, Vec<ModSpecification>>>,
 }
 
 impl ProfileIssues {
+    pub(crate) fn overridden_pak_fix(&self, mod_id: &str) -> Option<&OverriddenPakFix> {
+        self.overridden_pak_fixes
+            .iter()
+            .find(|fix| fix.fix_id == mod_id)
+    }
+
     pub(crate) fn duplicate(&self, group: Option<&str>, index: usize) -> bool {
         self.duplicates.contains(&(group.map(str::to_owned), index))
     }
@@ -418,6 +534,7 @@ impl ProfileIssues {
         result.pending.dedup();
         // One O(n + d) pass *only when the mod-data or provider-metadata
         // revision changes*. The GUI just reads cached warnings every frame.
+        result.overridden_pak_fixes = overridden_pak_fixes(data, profile, store);
         let members = enabled_members(data, profile);
         let enabled = DependencyIndex::from_specs(members.iter().map(|member| &member.spec));
         for member in members {

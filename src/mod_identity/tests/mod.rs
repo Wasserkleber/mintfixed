@@ -370,3 +370,53 @@ fn pinned_metadata_is_independent_of_version_identity_and_counts_unique_sources(
         2
     );
 }
+
+#[test]
+fn pak_fix_losing_to_its_mod_is_reported_and_repaired() {
+    let rule = mint_lib::mod_replacements::pak_fix_rules()
+        .iter()
+        .find(|rule| rule.original.is_some())
+        .expect("a PAK fix rule with a mod.io original");
+    let dir = tempfile::tempdir().unwrap();
+    let store = ModStore::new(dir.path(), &HashMap::new()).unwrap();
+    let mut fix = member(&rule.replacement);
+    let mut original = member(rule.original.as_deref().unwrap());
+    fix.priority = 1;
+    original.priority = 0;
+    let fix_id = fix.id.clone();
+    let mut data = Data {
+        bitfix_scripts: Vec::new(),
+        active_profile: "p".into(),
+        groups: BTreeMap::new(),
+        profiles: BTreeMap::from([(
+            "p".into(),
+            ModProfile_v0_1_0 {
+                id: crate::state::new_id(),
+                mods: vec![
+                    ModOrGroup::Individual(fix.clone()),
+                    ModOrGroup::Individual(original.clone()),
+                ],
+            },
+        )]),
+    };
+    // Higher priority, or equal priority and listed first: the fix wins.
+    assert!(overridden_pak_fixes(&data, "p", &store).is_empty());
+    fix.priority = 0;
+    data.profiles.get_mut("p").unwrap().mods[0] = ModOrGroup::Individual(fix.clone());
+    assert!(overridden_pak_fixes(&data, "p", &store).is_empty());
+
+    // Equal priority but listed after its mod, or a lower priority: the mod wins.
+    data.profiles.get_mut("p").unwrap().mods.reverse();
+    let found = overridden_pak_fixes(&data, "p", &store);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].fix_id, fix_id);
+    assert_eq!(found[0].repaired_priority(), Some(1));
+    assert!(repair_pak_fix_priority(&mut data, "p", &found[0]));
+    assert!(overridden_pak_fixes(&data, "p", &store).is_empty());
+
+    // A disabled mod cannot override anything.
+    original.priority = 5;
+    original.enabled = false;
+    data.profiles.get_mut("p").unwrap().mods[0] = ModOrGroup::Individual(original);
+    assert!(overridden_pak_fixes(&data, "p", &store).is_empty());
+}

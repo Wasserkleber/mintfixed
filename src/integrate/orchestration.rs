@@ -681,8 +681,10 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         );
     }
     report.asset_conflicts = Some(asset_conflicts.count());
-    report.asset_conflict_groups =
-        asset_conflicts.report_groups(|index| paks[index].info.name.to_string());
+    report.asset_conflict_groups = asset_conflicts.report_groups(
+        |index| paks[index].info.name.to_string(),
+        |a, b| is_pak_fix_pair(paks[a].info, paks[b].info),
+    );
 
     info!(
         "asset registry: {kept_rows} mod package(s) keep the rows, tags included, of their mod's AssetRegistry.bin"
@@ -1004,4 +1006,12 @@ fn finish_install(
     // may the hook run them.
     crate::native_mods::publish_with(installation, native_data_dir, native_files, ue4ss_plan)?;
     Ok(report)
+}
+
+/// A PAK fix winning over the mod it patches: their asset overlap is intended.
+/// The reverse, the mod winning, means the fix does nothing and stays a real conflict.
+fn is_pak_fix_pair(winner: &crate::providers::ModInfo, loser: &crate::providers::ModInfo) -> bool {
+    mint_lib::mod_replacements::pak_fix_rules()
+        .iter()
+        .any(|rule| rule.is_fix(&winner.spec) && rule.targets_mod(&loser.spec, Some(&loser.name)))
 }

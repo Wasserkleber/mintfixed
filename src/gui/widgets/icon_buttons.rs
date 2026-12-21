@@ -220,12 +220,24 @@ pub(in crate::gui) fn warning_button(ui: &mut Ui) -> egui::Response {
 }
 
 /// Compact, clickable status badge for individual mod rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IssueBadge {
+    Error,
+    Unavailable,
+    FixOverridden,
+}
+
 pub(in crate::gui) fn mod_row_error_badge(ui: &mut Ui) -> egui::Response {
-    mod_row_issue_badge(ui, true)
+    mod_row_issue_badge(ui, IssueBadge::Error)
 }
 
 pub(in crate::gui) fn mod_row_unavailable_badge(ui: &mut Ui) -> egui::Response {
-    mod_row_issue_badge(ui, false)
+    mod_row_issue_badge(ui, IssueBadge::Unavailable)
+}
+
+/// A PAK fix that loses to the mod it patches, so it currently does nothing.
+pub(in crate::gui) fn mod_row_fix_overridden_badge(ui: &mut Ui) -> egui::Response {
+    mod_row_issue_badge(ui, IssueBadge::FixOverridden)
 }
 
 pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui, reason: &UpdateTooltip) -> egui::Response {
@@ -293,7 +305,8 @@ pub(in crate::gui) fn mod_row_update_badge(ui: &mut Ui, reason: &UpdateTooltip) 
     )
 }
 
-fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
+fn mod_row_issue_badge(ui: &mut Ui, kind: IssueBadge) -> egui::Response {
+    let error = kind == IssueBadge::Error;
     let (fill, hover_fill, border, foreground) = if !error {
         if ui.visuals().dark_mode {
             (
@@ -327,7 +340,12 @@ fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
     };
     let font = egui::FontId::proportional(11.0);
     let text = ui.painter().layout_no_wrap(
-        if error { "Error" } else { "Unavailable" }.to_owned(),
+        match kind {
+            IssueBadge::Error => "Error",
+            IssueBadge::Unavailable => "Unavailable",
+            IssueBadge::FixOverridden => "Fix overridden",
+        }
+        .to_owned(),
         font,
         foreground,
     );
@@ -354,6 +372,17 @@ fn mod_row_issue_badge(ui: &mut Ui, error: bool) -> egui::Response {
             .fit_to_exact_size(icon_rect.size())
             .tint(foreground)
             .paint_at(ui, icon_rect);
+    } else if kind == IssueBadge::FixOverridden {
+        // Two stacked layers: the fix (outline) hidden under its mod (filled).
+        let center = icon_rect.center();
+        let stroke = egui::Stroke::new(1.0_f32, foreground);
+        let back =
+            egui::Rect::from_center_size(center + egui::vec2(1.5, 1.5), egui::vec2(7.0, 7.0));
+        let front =
+            egui::Rect::from_center_size(center + egui::vec2(-1.5, -1.5), egui::vec2(7.0, 7.0));
+        ui.painter()
+            .rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
+        ui.painter().rect_filled(front, 1.0, foreground);
     } else {
         // Same ban glyph as the Diagnostics unavailable-mods section, drawn crisply.
         let center = icon_rect.center();

@@ -32,8 +32,10 @@ impl Section {
 }
 
 /// Priority for mixed group findings: recorded errors, missing files, unavailable mods.
+/// An overridden PAK fix has its own badge and is never merged into a group's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::gui) enum BadgeDiagnostic {
+    PakFixes,
     Unavailable,
     Missing,
     ModErrors,
