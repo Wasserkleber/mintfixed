@@ -129,7 +129,7 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
             Ok(ModResponse::Resolve(ModInfo {
                 provider: MODIO_PROVIDER_ID,
                 spec: format_spec(&mod_.name_id, mod_id, None),
-                name: mod_.name,
+                name: super::text::decode_html_entities(&mod_.name),
                 versions: mod_
                     .modfiles
                     .into_iter()

@@ -68,6 +68,8 @@ fn groups() -> Vec<Vec<(&'static str, PathBuf)>> {
         vec![
             ("Microsoft YaHei", fonts.join("msyh.ttc")),
             ("SimSun", fonts.join("simsun.ttc")),
+            ("Microsoft JhengHei", fonts.join("msjh.ttc")),
+            ("SimHei", fonts.join("simhei.ttf")),
         ],
         // Korean Hangul.
         vec![("Malgun Gothic", fonts.join("malgun.ttf"))],
@@ -84,6 +86,10 @@ fn groups() -> Vec<Vec<(&'static str, PathBuf)>> {
         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/OTF/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        // macOS.
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
     ];
     vec![
         noto.into_iter()

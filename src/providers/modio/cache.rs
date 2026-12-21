@@ -512,7 +512,7 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
         Some(ModInfo {
             provider: MODIO_PROVIDER_ID,
             spec: format_spec(&mod_.name_id, mod_id, None),
-            name: mod_.name.clone(),
+            name: super::text::decode_html_entities(&mod_.name),
             versions: mod_
                 .modfiles
                 .iter()

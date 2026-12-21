@@ -15,7 +15,7 @@ impl ModioMod {
     pub(super) fn new(mod_: modio::mods::Mod, files: Vec<modio::files::File>) -> Self {
         Self {
             name_id: mod_.name_id,
-            name: mod_.name,
+            name: super::text::decode_html_entities(&mod_.name),
             latest_modfile: mod_.modfile.map(|f| f.id),
             modfiles: files.into_iter().map(ModioFile::new).collect(),
             tags: mod_.tags.into_iter().map(|t| t.name).collect(),
