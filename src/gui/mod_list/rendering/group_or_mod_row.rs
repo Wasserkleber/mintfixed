@@ -83,6 +83,8 @@ pub(super) fn group_or_mod_row(
                 has_error: group_has_error,
                 diagnostic: group_diagnostic,
                 issue_tooltip: group_issue_tooltip,
+                has_error_or_unavailable: group_has_error_or_unavailable,
+                has_fix_overridden: group_has_fix_overridden,
                 update_count: group_update_count,
                 matching_search: matching_mod_in_group,
             } = group_summary(env, groups.get(group_name), *enabled, member_overrides);
@@ -158,6 +160,7 @@ pub(super) fn group_or_mod_row(
                                 group_member_count,
                                 group_issue_tooltip.as_deref(),
                                 group_has_error,
+                                group_has_error_or_unavailable,
                                 group_update_count,
                                 selected_color.as_deref(),
                                 group_description.as_deref(),
@@ -254,7 +257,8 @@ pub(super) fn group_or_mod_row(
             row_tint.set(group_row_tint(
                 fully_closed,
                 group_has_error,
-                group_issue_tooltip.is_some(),
+                group_has_error_or_unavailable,
+                group_has_fix_overridden,
             ));
         }
     }
@@ -265,6 +269,10 @@ struct GroupSummary {
     has_error: bool,
     diagnostic: Option<crate::gui::diagnostics::BadgeDiagnostic>,
     issue_tooltip: Option<String>,
+    /// A member is an error or unavailable, so the header badge is not just a fix.
+    has_error_or_unavailable: bool,
+    /// An enabled PAK fix in the group loses to the mod it patches.
+    has_fix_overridden: bool,
     update_count: usize,
     /// A member matches the search even though the collapsed group hides it.
     matching_search: bool,
@@ -279,10 +287,13 @@ fn group_summary(
     let (search_text, updates) = (env.search, env.updates);
     // Check effectively enabled members even when the group is collapsed.
     let mut group_has_error = false;
+    let mut group_has_error_or_unavailable = false;
+    let mut group_has_fix_overridden = false;
     let mut group_diagnostic = None;
     let group_issue_tooltip = group.and_then(|group| {
         let mut errors = 0;
         let mut unavailable = 0;
+        let mut overridden = 0;
         for mc in &group.mods {
             if crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                 continue;
@@ -296,10 +307,18 @@ fn group_summary(
                 errors += 1;
             } else if issues.unavailable.is_some() {
                 unavailable += 1;
+            } else if enabled
+                && overrides.enabled(mc)
+                && env.issues.overridden_pak_fix(&mc.id).is_some()
+            {
+                // Same rule as the row badge: a worse issue on the row wins.
+                overridden += 1;
             }
         }
         group_has_error = errors > 0;
-        match (errors, unavailable) {
+        group_has_error_or_unavailable = errors + unavailable > 0;
+        group_has_fix_overridden = overridden > 0;
+        let base = match (errors, unavailable) {
             (0, 0) => None,
             (0, n) => Some(format!(
                 "{n} unavailable mod{}",
@@ -313,8 +332,24 @@ fn group_summary(
                 "{n} mod{} with errors; {m} unavailable",
                 if n == 1 { "" } else { "s" }
             )),
+        };
+        let fixes = (overridden > 0).then(|| {
+            format!(
+                "{overridden} fix{} overridden by {}",
+                if overridden == 1 { "" } else { "es" },
+                if overridden == 1 { "its mod" } else { "their mods" }
+            )
+        });
+        match (base, fixes) {
+            (Some(base), Some(fixes)) => Some(format!("{base}; {fixes}")),
+            (base, fixes) => base.or(fixes),
         }
     });
+    if group_has_fix_overridden {
+        // Lowest priority: any real error or unavailable mod keeps its own target.
+        group_diagnostic =
+            group_diagnostic.max(Some(crate::gui::diagnostics::BadgeDiagnostic::PakFixes));
+    }
     let group_update_count = if enabled && group_issue_tooltip.is_none() {
         group.map_or(0, |group| {
             group
@@ -342,6 +377,8 @@ fn group_summary(
         has_error: group_has_error,
         diagnostic: group_diagnostic,
         issue_tooltip: group_issue_tooltip,
+        has_error_or_unavailable: group_has_error_or_unavailable,
+        has_fix_overridden: group_has_fix_overridden,
         update_count: group_update_count,
         matching_search: matching_mod_in_group,
     }

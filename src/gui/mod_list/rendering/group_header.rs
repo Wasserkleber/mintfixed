@@ -146,6 +146,7 @@ pub(in crate::gui) fn render_contents(
     group_member_count: usize,
     unavailable_group_tooltip: Option<&str>,
     group_has_error: bool,
+    group_has_error_or_unavailable: bool,
     group_update_count: usize,
     selected_color: Option<&str>,
     group_description: Option<&str>,
@@ -165,8 +166,10 @@ pub(in crate::gui) fn render_contents(
     let mut error_clicked = unavailable_group_tooltip.is_some_and(|tooltip| {
         let badge = if group_has_error {
             icon_buttons::mod_row_error_badge(ui)
-        } else {
+        } else if group_has_error_or_unavailable {
             icon_buttons::mod_row_unavailable_badge(ui)
+        } else {
+            icon_buttons::mod_row_fix_overridden_badge(ui)
         };
         icon_buttons::mod_row_issue_tooltip(badge, tooltip, group_has_error).clicked()
     });

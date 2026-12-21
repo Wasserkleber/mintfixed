@@ -87,6 +87,9 @@ pub(super) fn mod_row(
     let issue_tint = ModRowTint::from_issues(
         mod_row_errors.has_error(),
         mod_row_errors.unavailable.is_some(),
+    )
+    .with_fix_overridden(
+        parent_enabled && enabled && issues.overridden_pak_fix(&mc.id).is_some(),
     );
     let issue_control_tint = issue_tint
         .accent(ui.visuals().dark_mode)

@@ -124,6 +124,8 @@ fn flat_sort_rows(
 enum ModRowTint {
     #[default]
     None,
+    /// A PAK fix that loses to the mod it patches; same amber as its badge.
+    FixOverridden,
     Unavailable,
     Error,
 }
@@ -139,22 +141,36 @@ impl ModRowTint {
         }
     }
 
+    /// A fix that does nothing never outranks a real error or unavailable mod.
+    fn with_fix_overridden(self, fix_overridden: bool) -> Self {
+        if self == Self::None && fix_overridden {
+            Self::FixOverridden
+        } else {
+            self
+        }
+    }
+
     fn accent(self, dark: bool) -> Option<egui::Color32> {
         let rgb = match (self, dark) {
             (Self::None, _) => return None,
             (Self::Error, true) => (146, 49, 56),
             (Self::Error, false) => (211, 85, 92),
-            (Self::Unavailable, true) => (146, 100, 38),
-            (Self::Unavailable, false) => (211, 150, 65),
+            (Self::Unavailable | Self::FixOverridden, true) => (146, 100, 38),
+            (Self::Unavailable | Self::FixOverridden, false) => (211, 150, 65),
         };
         Some(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2))
     }
 }
 
 // Expanded groups tint their individual affected members, not the entire body.
-fn group_row_tint(fully_closed: bool, has_error: bool, affected: bool) -> ModRowTint {
+fn group_row_tint(
+    fully_closed: bool,
+    has_error: bool,
+    affected: bool,
+    fix_overridden: bool,
+) -> ModRowTint {
     if fully_closed {
-        ModRowTint::from_issues(has_error, affected)
+        ModRowTint::from_issues(has_error, affected).with_fix_overridden(fix_overridden)
     } else {
         ModRowTint::None
     }
@@ -1439,8 +1455,28 @@ mod unavailable_badge_tests {
             (false, true, ModRowTint::Unavailable),
             (true, true, ModRowTint::Error),
         ] {
-            assert_eq!(group_row_tint(true, error, affected), expected);
-            assert_eq!(group_row_tint(false, error, affected), ModRowTint::None);
+            assert_eq!(group_row_tint(true, error, affected, false), expected);
+            assert_eq!(
+                group_row_tint(false, error, affected, false),
+                ModRowTint::None
+            );
+        }
+        // An overridden fix tints a closed group only when nothing worse is there.
+        assert_eq!(
+            group_row_tint(true, false, false, true),
+            ModRowTint::FixOverridden
+        );
+        assert_eq!(
+            group_row_tint(true, false, true, true),
+            ModRowTint::Unavailable
+        );
+        assert_eq!(group_row_tint(true, true, true, true), ModRowTint::Error);
+        assert_eq!(
+            group_row_tint(false, false, false, true),
+            ModRowTint::None
+        );
+        for dark in [false, true] {
+            assert!(ModRowTint::FixOverridden.accent(dark).is_some());
         }
     }
 
