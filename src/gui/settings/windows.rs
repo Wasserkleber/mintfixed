@@ -704,7 +704,7 @@ impl App {
 
             ui.label("Window size:");
             if ui.add(crate::gui::mint_text_button("Reset window size"))
-                .on_hover_text("Restore the default window size without changing mod groups or other settings.")
+                .on_hover_text("Restore the default window size without changing mod folders or other settings.")
                 .clicked()
             {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -781,7 +781,7 @@ impl App {
         if ui
             .add_enabled(!pass.operation_busy, toggle_switch(&mut config.archive_unused_on_update))
             .on_disabled_hover_text("Wait for the current operation to finish.")
-            .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
+            .on_hover_text("Before updating, move the cached entries of mods no profile or folder uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
             .changed()
         {
             config.save().unwrap();
@@ -1091,7 +1091,7 @@ fn move_local_mods_button(ui: &mut Ui, window: &WindowSettings, can_consolidate:
         can_consolidate && !window.local_mod_folder.trim().is_empty(),
         crate::gui::mint_text_button("Move files…"),
     )
-    .on_hover_text("Move local PAK and ZIP files from all profiles and groups into the configured local mods folder, and update their file references.")
+    .on_hover_text("Move local PAK and ZIP files from all profiles and folders into the configured local mods folder, and update their file references.")
     .on_disabled_hover_text("Configure a local mods folder and wait for active operations to finish.")
     .clicked()
 }

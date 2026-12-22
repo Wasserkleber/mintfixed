@@ -58,18 +58,30 @@ pub(in crate::gui) fn render_group_drop_target(
     fully_closed: bool,
     profile_name: &str,
     group_name: &str,
+    parent_name: Option<&str>,
     row_index: usize,
+    row_count: usize,
+    accepts_folder: bool,
     manual_order: bool,
     groups_to_open: &mut HashSet<(String, String)>,
     file_group: &mut Option<(String, GroupFilePosition)>,
     drag: &mut Option<(Drag, Target)>,
+    folder_drop_claimed: &mut bool,
 ) {
+    let dragged = egui::DragAndDrop::payload::<Drag>(ui.ctx());
+    let dragging_mod = dragged.as_ref().is_some_and(|d| !d.is_group);
+    let dragging_folder = dragged.is_some_and(|d| d.is_group);
     // Give the group header a full-width drop target, but leave
     // narrow bands for inserting a mod *outside* the group.
     let mut header_row = header_response.rect;
     header_row.min.x = ui.max_rect().left();
     header_row.max.x = ui.max_rect().right();
-    let edge = 5.0_f32.min(header_row.height() * 0.2);
+    let edge = if dragging_folder {
+        // Placing a folder next to another is as common as putting it inside.
+        header_row.height() * 0.3
+    } else {
+        5.0_f32.min(header_row.height() * 0.2)
+    };
     // An expanded group's members immediately follow the header,
     // so the bottom edge should drop into the group, not after it.
     let bottom_edge = if fully_closed { edge } else { 0.0 };
@@ -97,7 +109,7 @@ pub(in crate::gui) fn render_group_drop_target(
         hover_area,
         fully_closed,
         profile_name,
-        manual_order,
+        manual_order && (dragging_mod || accepts_folder),
     ) {
         groups_to_open.insert((profile_name.to_owned(), group_name.to_owned()));
         ui.ctx().request_repaint();
@@ -118,12 +130,41 @@ pub(in crate::gui) fn render_group_drop_target(
     let over_group_header = ui.rect_contains_pointer(header_drop_area);
     let over_above_group = ui.rect_contains_pointer(above_group);
     let over_below_group = fully_closed && ui.rect_contains_pointer(below_group);
-    let dragging_mod = egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some_and(|d| !d.is_group);
     // Highlight the destination without drawing lines over the
     // group name. A slim rounded bar indicates a profile-level
     // insertion; a soft tint indicates a drop into the group.
     let accent = ui.visuals().selection.stroke.color;
     let group_fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 42);
+    if manual_order && dragging_folder {
+        // The middle of the header puts the folder inside. Everything else, including the edges,
+        // is left to the row's own before/after marker.
+        if accepts_folder && over_group_header && !*folder_drop_claimed {
+            *folder_drop_claimed = true;
+            ui.painter().rect_filled(
+                header_drop_area.shrink2(egui::vec2(3.0, 0.0)),
+                egui::CornerRadius::same(4),
+                group_fill,
+            );
+            if ui.input(|i| i.pointer.any_released())
+                && drag.is_none()
+                && let Some(source) = egui::DragAndDrop::payload::<Drag>(ui.ctx())
+            {
+                *drag = Some((
+                    (*source).clone(),
+                    Target {
+                        group: Some(group_name.to_owned()),
+                        slot: row_count,
+                    },
+                ));
+            }
+        }
+        return;
+    }
+    // Loose mods live at the top level only, so a nested header has no before/after zones.
+    let nested = parent_name.is_some();
+    let over_group_header = over_group_header || (nested && (over_above_group || over_below_group));
+    let (over_above_group, over_below_group) =
+        (over_above_group && !nested, over_below_group && !nested);
     if manual_order && dragging_mod {
         if over_above_group || over_below_group {
             let y = if over_above_group {

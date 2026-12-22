@@ -1,5 +1,5 @@
 // GUI profile rows and group rendering.
-use crate::gui::{dialogs::group_removal::GroupRemovalMode, *};
+use crate::gui::*;
 
 // Cached unlisted mods are warnings, not installation failures.
 #[derive(Clone, Default)]
@@ -57,22 +57,7 @@ impl ModRowIssues {
 }
 
 // Badges describe the next installation, not every saved diagnostic finding.
-// Keep the cached issues independent of enablement: shared members can have
-// different overrides in different profile occurrences.
-/// Hover text of a group member's delete button: removing a member reaches every
-/// profile the shared group is attached to, unlike removing a loose mod.
-fn member_delete_tooltip(group_name: &str, users: usize) -> String {
-    let reach = match users {
-        0 | 1 => "this profile".to_owned(),
-        n => format!("all {n} profiles using it"),
-    };
-    format!(
-        "Remove from shared group \"{group_name}\" (affects {reach}).\n\
-         To drop it from this profile only, turn its toggle off instead.\n\
-         Hold Shift while clicking to skip confirmation."
-    )
-}
-
+// Keep the cached issues independent of enablement.
 fn visible_mod_row_issues(
     parent_enabled: bool,
     member_enabled: bool,
@@ -88,28 +73,24 @@ fn visible_mod_row_issues(
 // Sorted rows keep the original profile/member coordinates. The cloned config
 // is only a comparison key; it is never written back to the profile.
 fn flat_sort_rows(
-    profile: &ModProfile,
+    profile: &[ModOrGroup],
     groups: &BTreeMap<String, crate::state::ModGroup>,
 ) -> Vec<(usize, Option<usize>, ModConfig)> {
     let mut rows = Vec::new();
-    for (profile_index, item) in profile.mods.iter().enumerate() {
+    let active = crate::state::folders::active_rows(profile);
+    for (profile_index, item) in profile.iter().enumerate() {
         match item {
             ModOrGroup::Individual(mc) => {
                 if !crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                     rows.push((profile_index, None, mc.clone()));
                 }
             }
-            ModOrGroup::Group {
-                group_name,
-                enabled,
-                member_overrides,
-                ..
-            } => {
+            ModOrGroup::Group { group_name, .. } => {
                 if let Some(group) = groups.get(group_name) {
                     for (member_index, mc) in group.mods.iter().enumerate() {
                         if !crate::gui::native_mods::not_in_mods_list(&mc.spec) {
                             let mut key = mc.clone();
-                            key.enabled = *enabled && member_overrides.enabled(mc);
+                            key.enabled = active[profile_index] && mc.enabled;
                             rows.push((profile_index, Some(member_index), key));
                         }
                     }
@@ -275,15 +256,16 @@ fn entry_menu_actions(ui: &mut Ui, enabled: bool, remove_hint: &str) -> Option<C
     None
 }
 
-fn group_context_menu(response: &egui::Response, enabled: bool) -> Option<ContextEntryAction> {
+fn group_context_menu(
+    response: &egui::Response,
+    enabled: bool,
+    more: impl FnOnce(&mut Ui),
+) -> Option<ContextEntryAction> {
     let mut action = None;
     response.context_menu(|ui| {
         style_entry_menu(ui);
-        action = entry_menu_actions(
-            ui,
-            enabled,
-            "Detach group from this profile without deleting the shared group.",
-        );
+        action = entry_menu_actions(ui, enabled, "Remove folder and everything inside");
+        more(ui);
     });
     action
 }
@@ -321,17 +303,17 @@ fn sorted_group_label(
         })
         .inner;
     let reason = if enabled {
-        format!("Group: {group}")
+        format!("Folder: {group}")
     } else {
-        format!("Group: {group} (disabled here; member settings kept)")
+        format!("Folder: {group} (off; its mods keep their own switches)")
     };
     let response = icon_buttons::mod_row_badge_tooltip(
         response,
         &reason,
         |_| text_color,
-        "Right-click for group actions",
+        "Right-click for folder actions",
     );
-    group_context_menu(&response, enabled)
+    group_context_menu(&response, enabled, |_| {})
 }
 
 #[path = "group_or_mod_row.rs"]
@@ -345,9 +327,18 @@ struct Ctx {
     open_badge_diagnostics: Option<crate::gui::diagnostics::BadgeDiagnostic>,
     open_updates: bool,
     toggle_sorted_group: bool,
+    /// Create a folder inside this folder row.
+    new_folder_in: Option<String>,
+    /// Rename this folder row; whether it is open.
+    rename_folder: Option<(String, bool)>,
+    duplicate_folder: Option<String>,
+    /// Copy this folder row into another profile: row ID and profile name.
+    copy_folder: Option<(String, String)>,
+    /// A dragged folder is over a row that already shows where it would land.
+    folder_drop_claimed: bool,
     show_target: Option<unavailable_mods::ResolvedTarget>,
     scroll_to_match: bool,
-    btn_remove: Option<(Option<String>, usize, GroupRemovalMode)>,
+    btn_remove: Option<(Option<String>, usize)>,
     add_deps: Option<Vec<ModSpecification>>,
     drag: Option<(Drag, Target)>,
     menu_move: Option<(Drag, Target)>,
@@ -371,8 +362,7 @@ struct RowEnv<'a> {
     updates: &'a std::collections::BTreeMap<String, crate::gui::mod_updates::UpdateTooltip>,
     group_tints: &'a std::collections::BTreeMap<String, Option<String>>,
     group_profile_indices: &'a std::collections::BTreeMap<String, usize>,
-    /// How many profiles each shared group is attached to.
-    group_users: &'a std::collections::BTreeMap<String, usize>,
+    profile_names: &'a [String],
     move_destinations: &'a [String],
     // One snapshot per source, shared by group headers, sorted rows and members.
     row_metadata: &'a std::cell::RefCell<HashMap<ModSpecification, Option<ModInfo>>>,
@@ -473,7 +463,7 @@ impl RowEnv<'_> {
                 ui,
                 enabled,
                 if group.is_some() {
-                    "Remove mod from the shared group (all profiles)."
+                    "Remove mod from this folder."
                 } else {
                     "Remove mod from this profile."
                 },
@@ -483,11 +473,7 @@ impl RowEnv<'_> {
                     return;
                 }
                 Some(ContextEntryAction::Remove) => {
-                    ctx.btn_remove = Some((
-                        group.map(str::to_owned),
-                        row_index,
-                        GroupRemovalMode::Confirm,
-                    ));
+                    ctx.btn_remove = Some((group.map(str::to_owned), row_index));
                     return;
                 }
                 None => {}
@@ -496,11 +482,14 @@ impl RowEnv<'_> {
 
             let mut targets = context_move_targets(group, move_destinations);
             // The ungrouped target is a direct action, not a group destination.
-            let ungrouped = targets.iter().position(|target| target.group.is_none())
+            let ungrouped = targets
+                .iter()
+                .position(|target| target.group.is_none())
                 .map(|index| targets.remove(index));
             if let Some(target) = ungrouped
-                && ui.button("Move out of group")
-                    .on_hover_text("Move to the profile list. Changes to shared groups affect all profiles using them.")
+                && ui
+                    .button("Move out of folder")
+                    .on_hover_text("Move to the profile list.")
                     .clicked()
             {
                 ctx.menu_move = Some((
@@ -511,28 +500,21 @@ impl RowEnv<'_> {
                 return;
             }
             if targets.is_empty() {
-                ui.add_enabled(false, egui::Button::new("Move to group"))
-                    .on_disabled_hover_text("No other groups available in this profile");
+                ui.add_enabled(false, egui::Button::new("Move to folder"))
+                    .on_disabled_hover_text("No other folders available in this profile");
                 return;
             }
-            ui.menu_button("Move to group", |ui| {
+            ui.menu_button("Move to folder", |ui| {
                 style_entry_menu(ui);
                 for target in targets {
                     let Some(name) = target.group.as_deref() else {
                         continue;
                     };
-                            let tint =
-                                group_tint_snapshot.get(name).and_then(|t| t.as_deref());
-                            let color = mod_list_style::group_header_text_color(ui, tint)
-                                .unwrap_or_else(|| ui.visuals().text_color());
+                    let tint = group_tint_snapshot.get(name).and_then(|t| t.as_deref());
+                    let color = mod_list_style::group_header_text_color(ui, tint)
+                        .unwrap_or_else(|| ui.visuals().text_color());
                     let label = egui::RichText::new(name).color(color);
-                    if ui
-                        .button(label)
-                        .on_hover_text(
-                            "Changes to shared groups affect all profiles using them.",
-                        )
-                        .clicked()
-                    {
+                    if ui.button(label).clicked() {
                         ctx.menu_move = Some((
                             Drag::for_sorted_move(profile_name, group, row_index, mod_id),
                             target,
@@ -552,7 +534,7 @@ fn sorted_rows(
     groups: &mut BTreeMap<String, crate::state::ModGroup>,
     ctx: &mut Ctx,
     ui: &mut Ui,
-    profile: &mut ModProfile,
+    profile: &mut [ModOrGroup],
 ) {
     let RowEnv {
         sorting_config,
@@ -565,7 +547,7 @@ fn sorted_rows(
     if recent_changes.is_some() {
         for (profile_index, member_index, key) in &mut rows {
             if member_index.is_some()
-                && let ModOrGroup::Group { id, .. } = &profile.mods[*profile_index]
+                && let ModOrGroup::Group { id, .. } = &profile[*profile_index]
             {
                 key.id = format!("group:{id}:{}", key.id);
             }
@@ -575,15 +557,15 @@ fn sorted_rows(
     let order = if let Some(recent) = &recent_changes {
         sorted_recent_indices(items, newest_first, |mc| recent.rank(&mc.id, &mc.spec.url))
     } else {
-        sorted_mod_indices(None, items, sorting_config.as_ref(), |spec| {
-            env.row_info(spec)
-        })
+        sorted_mod_indices(items, sorting_config.as_ref(), |spec| env.row_info(spec))
     };
+    let active = crate::state::folders::active_rows(profile);
+    let mut toggled = None;
     for (visual_index, flat_index) in order.into_iter().enumerate() {
         let (profile_index, member_index, _) = &rows[flat_index];
         let profile_index = *profile_index;
         let frame = mod_list_style::row_frame(ui, visual_index, false, None, false, false);
-        match (&mut profile.mods[profile_index], *member_index) {
+        match (&mut profile[profile_index], *member_index) {
             (ModOrGroup::Individual(mc), None) => {
                 let row = ui.push_id(("sorted-mod", mc.id.clone()), |ui| {
                     show_issue_tinted_row(ui, frame, row_tint, true, |ui, removal_hover| {
@@ -596,21 +578,10 @@ fn sorted_rows(
                                     .on_hover_text_at_pointer("Delete mod");
                                 removal_hover.record(&response);
                                 if response.clicked() {
-                                    ctx.btn_remove =
-                                        Some((None, profile_index, GroupRemovalMode::Confirm));
+                                    ctx.btn_remove = Some((None, profile_index));
                                 }
                             });
-                            mod_row::mod_row(
-                                env,
-                                ctx,
-                                ui,
-                                None,
-                                None,
-                                true,
-                                profile_index,
-                                mc,
-                                None,
-                            );
+                            mod_row::mod_row(env, ctx, ui, None, None, true, profile_index, mc);
                         });
                     });
                 });
@@ -623,16 +594,7 @@ fn sorted_rows(
                     ctx.show_target = None;
                 }
             }
-            (
-                ModOrGroup::Group {
-                    id,
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                },
-                Some(index),
-            ) => {
+            (ModOrGroup::Group { id, group_name, .. }, Some(index)) => {
                 let Some(group) = groups.get_mut(group_name) else {
                     continue;
                 };
@@ -649,16 +611,10 @@ fn sorted_rows(
                                 ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
                                 ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
                                 let response = icon_buttons::delete_button(ui)
-                                    .on_hover_text_at_pointer(member_delete_tooltip(
-                                        group_name,
-                                        env.group_users.get(group_name).copied().unwrap_or(0),
-                                    ));
+                                    .on_hover_text_at_pointer("Remove mod from this folder");
                                 removal_hover.record(&response);
                                 if response.clicked() {
-                                    let mode = GroupRemovalMode::from_delete_button(
-                                        ui.input(|input| input.modifiers),
-                                    );
-                                    ctx.btn_remove = Some((Some(group_name.clone()), index, mode));
+                                    ctx.btn_remove = Some((Some(group_name.clone()), index));
                                 }
                             });
                             mod_row::mod_row(
@@ -667,15 +623,12 @@ fn sorted_rows(
                                 ui,
                                 Some(group_name),
                                 Some(id.as_str()),
-                                *enabled,
+                                active[profile_index],
                                 index,
                                 mc,
-                                Some(member_overrides),
                             );
                             if std::mem::take(&mut ctx.toggle_sorted_group) {
-                                *enabled = !*enabled;
-                                ctx.needs_save = true;
-                                ui.ctx().request_repaint();
+                                toggled = Some(profile_index);
                             }
                         });
                     });
@@ -692,29 +645,45 @@ fn sorted_rows(
             _ => {}
         }
     }
+    if let Some(index) = toggled {
+        // The badge shows whether the folder is really on, including the folders around it.
+        crate::state::folders::set_active(profile, index, !active[index]);
+        ctx.needs_save = true;
+        ui.ctx().request_repaint();
+    }
 }
 
-/// The manual view: profile entries in their saved order, groups with their members.
-fn manual_rows(
+/// The rows directly inside one folder, or the top level of the profile.
+#[allow(clippy::too_many_arguments)]
+fn folder_rows(
     env: &mut RowEnv,
     groups: &mut BTreeMap<String, crate::state::ModGroup>,
     ctx: &mut Ctx,
     ui: &mut Ui,
-    profile: &mut ModProfile,
+    rows: &mut [ModOrGroup],
+    // The enclosing folder row and its name.
+    parent: Option<(usize, &str)>,
+    parent_enabled: bool,
 ) {
     let RowEnv {
         profile_name,
-        sorting_config,
-
         group_tints: group_tint_snapshot,
         row_tint,
         ..
     } = *env;
     let mut previous_group_row_tint: Option<&str> = None;
     let mut matching_color_run_offset: usize = 0;
-    for (index, item) in profile.mods.iter_mut().enumerate() {
+    let shown: Vec<usize> = (0..rows.len())
+        .filter(|index| {
+            crate::state::folders::parent_index(rows, *index) == parent.map(|(index, _)| index)
+        })
+        .collect();
+    for (position, index) in shown.into_iter().enumerate() {
+        // Nested rows alternate by what is visible; the top level keeps its list position.
+        let visual_index = if parent.is_some() { position } else { index };
+        let item = &rows[index];
         // Compare only consecutive visible rows, not unrelated groups.
-        let current_group_row_tint = match &*item {
+        let current_group_row_tint = match item {
             ModOrGroup::Group { group_name, .. } => group_tint_snapshot
                 .get(group_name)
                 .and_then(|tint| tint.as_deref()),
@@ -731,68 +700,113 @@ fn manual_rows(
             current_group_row_tint.is_some() && matching_color_run_offset % 2 == 1;
         previous_group_row_tint = current_group_row_tint;
 
-        if matches!(&*item, ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
+        if matches!(item, ModOrGroup::Individual(mc) if crate::gui::native_mods::not_in_mods_list(&mc.spec))
         {
             continue;
         }
-        let frame = match item {
-            ModOrGroup::Group { group_name, .. } => mod_list_style::row_frame(
-                ui,
-                index,
-                true,
-                group_tint_snapshot
-                    .get(group_name)
-                    .and_then(|tint| tint.as_deref()),
-                false,
-                stripe_matching_color,
-            ),
-            _ => mod_list_style::row_frame(ui, index, false, None, false, false),
-        };
-        let frame = if matches!(&*item, ModOrGroup::Individual(mc)
+        let is_group = matches!(item, ModOrGroup::Group { .. });
+        let frame = mod_list_style::row_frame(
+            ui,
+            visual_index,
+            is_group,
+            current_group_row_tint,
+            false,
+            stripe_matching_color,
+        );
+        let frame = if matches!(item, ModOrGroup::Individual(mc)
             if Drag::is_selected(ui.ctx(), profile_name, &mc.id))
         {
             mod_list_style::selected_row_frame(ui, frame)
         } else {
             frame
         };
-        let drag_preview_key = match &*item {
-            ModOrGroup::Individual(mc) => mc.id.clone(),
-            ModOrGroup::Group { id, .. } => id.clone(),
-        };
-        let row = Drag::paint_row(ui, profile_name, None, index, &drag_preview_key, |ui| {
+        let key = item.id().to_owned();
+        let row = Drag::paint_row(ui, profile_name, None, index, &key, |ui| {
             show_issue_tinted_row(ui, frame, row_tint, true, |ui, removal_hover| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let (key, is_group) = match item {
-                        ModOrGroup::Individual(mc) => (mc.id.as_str(), false),
-                        ModOrGroup::Group { id, .. } => (id.as_str(), true),
-                    };
-                    Drag::handle(ui, profile_name, None, index, key, is_group);
+                    Drag::handle(ui, profile_name, None, index, &key, is_group);
                     group_or_mod_row::group_or_mod_row(
                         env,
                         groups,
                         ctx,
                         ui,
-                        item,
+                        rows,
                         index,
+                        parent.map(|(_, name)| name),
+                        parent_enabled,
                         removal_hover,
                     );
                 });
             })
         });
+        if let Some(source) =
+            egui::DragAndDrop::payload::<Drag>(ui.ctx()).filter(|drag| drag.is_group)
+        {
+            // Rows are drawn inside out: the innermost row under the pointer wins, and the
+            // folders around it must not draw a second marker.
+            if source.carries_row(rows, index) {
+                ctx.folder_drop_claimed |= ui.rect_contains_pointer(row.response.rect);
+            } else if !ctx.folder_drop_claimed {
+                ctx.folder_drop_claimed = group_controls::insertion_target(
+                    ui,
+                    &row.response,
+                    &mut ctx.drag,
+                    parent.map(|(_, name)| name),
+                    index,
+                );
+            }
+            continue;
+        }
+        if parent.is_some() {
+            // A mod is dropped into a nested folder through its header or its members.
+            continue;
+        }
         // The group header already handles its three drop zones.
         // Do not paint a second, competing profile-row marker on top
-        // of its highlight. Still handle gaps between rows and group drags.
+        // of its highlight. Still handle gaps between rows.
         let mut group_row_area = row.response.rect;
         group_row_area.min.x = ui.max_rect().left();
         group_row_area.max.x = ui.max_rect().right();
-        let group_handles_mod_drop = matches!(item, ModOrGroup::Group { .. })
-            && egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some_and(|drag| !drag.is_group)
+        let group_handles_mod_drop = is_group
+            && egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some()
             && ui.rect_contains_pointer(group_row_area);
         if !group_handles_mod_drop {
             group_controls::row_target(ui, &row.response, &mut ctx.drag, None, index);
         }
     }
+}
+
+/// The manual view: profile entries in their saved order, folders with their contents.
+fn manual_rows(
+    env: &mut RowEnv,
+    groups: &mut BTreeMap<String, crate::state::ModGroup>,
+    ctx: &mut Ctx,
+    ui: &mut Ui,
+    profile: &mut [ModOrGroup],
+) {
+    let (profile_name, sorting_config) = (env.profile_name, env.sorting_config);
+    // Opening a folder has to open the folders around it as well.
+    if !env.groups_to_open.is_empty() {
+        for (index, item) in profile.iter().enumerate() {
+            let ModOrGroup::Group { group_name, .. } = item else {
+                continue;
+            };
+            if !env
+                .groups_to_open
+                .contains(&(profile_name.to_owned(), group_name.clone()))
+            {
+                continue;
+            }
+            for around in crate::state::folders::ancestors(profile, index) {
+                if let ModOrGroup::Group { group_name, .. } = &profile[around] {
+                    env.groups_to_open
+                        .insert((profile_name.to_owned(), group_name.clone()));
+                }
+            }
+        }
+    }
+    folder_rows(env, groups, ctx, ui, profile, None, true);
     // Treat all visible empty space below the last row as a top-level
     // insertion target. A single label only provided one row of hit area,
     // making it difficult to drag a mod out of the last expanded group.
@@ -823,7 +837,7 @@ fn manual_rows(
                         (*source).clone(),
                         Target {
                             group: None,
-                            slot: profile.mods.len(),
+                            slot: profile.len(),
                         },
                     ));
                 }
@@ -867,7 +881,7 @@ impl App {
                     .on_hover_text("Display-only sorting. Manual order is unchanged.");
                 if ui
                     .small_button("Switch to Manual")
-                    .on_hover_text("Restore group headers and drag-and-drop ordering")
+                    .on_hover_text("Restore folder headers and drag-and-drop ordering")
                     .clicked()
                 {
                     self.update_sorting_config(None, false);
@@ -912,25 +926,10 @@ impl App {
             } else {
                 Default::default()
             };
-        let ModData {
-            profiles, groups, ..
-        } = self.state.mod_data.deref_mut().deref_mut();
+        let ModData { profiles, .. } = self.state.mod_data.deref_mut().deref_mut();
 
         // Row rendering reads these while the profiles and groups above are edited.
-        let group_users = groups
-            .keys()
-            .map(|name| {
-                let users = profiles
-                    .values()
-                    .filter(|profile| {
-                        profile.mods.iter().any(|item| {
-                            matches!(item, ModOrGroup::Group { group_name, .. } if group_name == name)
-                        })
-                    })
-                    .count();
-                (name.clone(), users)
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
+        let profile_names: Vec<String> = profiles.keys().cloned().collect();
         let store = std::sync::Arc::clone(&self.state.store);
         let native_mods_enabled = self.state.config.native_mods_enabled;
         let bitfix_enabled = self.state.config.bitfix_enabled;
@@ -946,6 +945,11 @@ impl App {
             open_badge_diagnostics: None,
             open_updates: false,
             toggle_sorted_group: false,
+            new_folder_in: None,
+            rename_folder: None,
+            duplicate_folder: None,
+            copy_folder: None,
+            folder_drop_claimed: false,
             show_target: self
                 .status_state
                 .show_mod_target
@@ -960,15 +964,16 @@ impl App {
         };
 
         let mut ui_profile = |ui: &mut Ui, profile: &mut ModProfile| {
+            let ModProfile { mods, groups, .. } = profile;
+            let profile = mods;
             let group_tint_snapshot: std::collections::BTreeMap<String, Option<String>> = groups
                 .iter()
                 .map(|(name, group)| (name.clone(), group.tint_color.clone()))
                 .collect();
 
-            // Snapshot attached groups before borrowing individual rows mutably.
+            // Snapshot the folders before borrowing individual rows mutably.
             // Manual and sorted views use the same destination list.
             let move_destinations: Vec<_> = profile
-                .mods
                 .iter()
                 .filter_map(|item| match item {
                     ModOrGroup::Group { group_name, .. } => {
@@ -978,7 +983,6 @@ impl App {
                 })
                 .collect();
             let group_profile_indices: std::collections::BTreeMap<String, usize> = profile
-                .mods
                 .iter()
                 .enumerate()
                 .filter_map(|(index, item)| match item {
@@ -1006,7 +1010,7 @@ impl App {
                 updates: &updates,
                 group_tints: &group_tint_snapshot,
                 group_profile_indices: &group_profile_indices,
-                group_users: &group_users,
+                profile_names: &profile_names,
                 move_destinations: &move_destinations,
                 row_metadata: &row_metadata,
                 row_errors: &row_errors,
@@ -1059,15 +1063,15 @@ impl App {
                     )
                     .on_hover_text(concat!(
                         "Ctrl+click: toggle individual mods. ",
-                        "Shift+click: select a range. Ctrl+A: select every mod, including collapsed groups. Esc: exit selection.",
+                        "Shift+click: select a range. Ctrl+A: select every mod, including collapsed folders. Esc: exit selection.",
                     ));
-                    if ui.button("Select all").on_hover_text("Select every mod in this profile, including collapsed groups (Ctrl+A)").clicked() {
+                    if ui.button("Select all").on_hover_text("Select every mod in this profile, including collapsed folders (Ctrl+A)").clicked() {
                         Drag::select_all(ui.ctx(), profile_name, &self.state.mod_data);
                     }
                     if ui.add_enabled(count > 0, egui::Button::new("Clear")).clicked() {
                         Drag::clear_selected(ui.ctx(), profile_name);
                     }
-                    if ui.add_enabled(count > 0, egui::Button::new("Enable")).on_hover_text("Enable selected mods in this profile; does not enable a disabled parent group").clicked() {
+                    if ui.add_enabled(count > 0, egui::Button::new("Enable")).on_hover_text("Enable selected mods in this profile; does not enable a disabled parent folder").clicked() {
                         bulk_enabled = Some(true);
                     }
                     if ui.add_enabled(count > 0, egui::Button::new("Disable")).on_hover_text("Disable selected mods in this profile").clicked() {
@@ -1081,11 +1085,9 @@ impl App {
             let before = self.state.mod_data.snapshot();
             let mut changed = 0;
             {
-                let ModData {
-                    profiles, groups, ..
-                } = self.state.mod_data.deref_mut().deref_mut();
-                if let Some(profile) = profiles.get_mut(profile_name) {
-                    for item in &mut profile.mods {
+                let ModData { profiles, .. } = self.state.mod_data.deref_mut().deref_mut();
+                if let Some(ModProfile { mods, groups, .. }) = profiles.get_mut(profile_name) {
+                    for item in mods {
                         match item {
                             ModOrGroup::Individual(mc)
                                 if ids.contains(&mc.id) && mc.enabled != enabled =>
@@ -1093,17 +1095,11 @@ impl App {
                                 mc.enabled = enabled;
                                 changed += 1;
                             }
-                            ModOrGroup::Group {
-                                group_name,
-                                member_overrides,
-                                ..
-                            } => {
+                            ModOrGroup::Group { group_name, .. } => {
                                 if let Some(group) = groups.get_mut(group_name) {
                                     for mc in &mut group.mods {
-                                        if ids.contains(&mc.id)
-                                            && member_overrides.enabled(mc) != enabled
-                                        {
-                                            member_overrides.set(mc, enabled);
+                                        if ids.contains(&mc.id) && mc.enabled != enabled {
+                                            mc.enabled = enabled;
                                             changed += 1;
                                         }
                                     }
@@ -1133,6 +1129,26 @@ impl App {
         }
     }
 
+    /// Open the rename box for the folder that `matches` its row ID and name.
+    fn ask_folder_name(
+        &mut self,
+        profile: &str,
+        matches: impl Fn(&str, &str) -> bool,
+        is_open: bool,
+    ) {
+        let rows = self.state.mod_data.profiles.get(profile);
+        self.pending_folder_rename = rows.into_iter().flat_map(|p| &p.mods).find_map(|row| {
+            let ModOrGroup::Group { id, group_name, .. } = row else {
+                return None;
+            };
+            matches(id, group_name).then(|| {
+                crate::gui::dialogs::folder_rename::FolderRename::new(
+                    profile, id, group_name, is_open,
+                )
+            })
+        });
+    }
+
     /// Apply what the rows asked for this frame (removals, moves, saves, focus requests) once
     /// the list is drawn, so no edit invalidates an index the traversal still uses.
     fn apply_row_actions(
@@ -1142,18 +1158,12 @@ impl App {
         mut ctx: Ctx,
     ) -> Option<(String, group_controls::GroupFilePosition)> {
         let profile_name = profile;
-        let mut removal_feedback = None;
-        let mut immediate_group_removal = None;
-        if let Some((target, index, mode)) = ctx.btn_remove {
+        if let Some((target, index)) = ctx.btn_remove {
+            let data = self.state.mod_data.profiles.get(profile);
             if let Some(name) = target {
-                if let Some(mc) = self
-                    .state
-                    .mod_data
-                    .groups
-                    .get(&name)
-                    .and_then(|group| group.mods.get(index))
-                {
-                    let pending = PendingGroupModRemoval {
+                if let Some(mc) = data.and_then(|p| p.groups.get(&name)?.mods.get(index)) {
+                    let removal = FolderModRemoval {
+                        profile: profile.to_owned(),
                         group_name: name,
                         mod_id: mc.id.clone(),
                         mod_name: self
@@ -1163,47 +1173,27 @@ impl App {
                             .map(|info| info.name)
                             .unwrap_or_else(|| mc.spec.url.clone()),
                     };
-                    match mode {
-                        GroupRemovalMode::Confirm => self.pending_group_mod_removal = Some(pending),
-                        GroupRemovalMode::Immediate => immediate_group_removal = Some(pending),
-                    }
+                    self.remove_folder_mod(removal);
                 }
             } else {
-                let removed = self
-                    .state
-                    .mod_data
-                    .profiles
-                    .get_mut(profile)
-                    .unwrap()
-                    .mods
-                    .remove(index);
-                let message = match &removed {
-                    ModOrGroup::Individual(mc) => {
-                        let name = self
-                            .state
-                            .store
-                            .get_mod_info(&mc.spec)
-                            .map(|info| info.name)
-                            .unwrap_or_else(|| mc.spec.url.clone());
-                        format!("Removed mod \"{name}\" from profile \"{profile}\"")
+                // A folder takes everything inside along, so ask first unless there are no mods.
+                let row_id = data.and_then(|p| match p.mods.get(index)? {
+                    ModOrGroup::Group { id, .. } => {
+                        (p.folder_contents(index).0 > 0).then(|| id.clone())
                     }
-                    ModOrGroup::Group { group_name, .. } => {
-                        let others =
-                            group_controls::profiles_using_group(&self.state.mod_data, group_name)
-                                .len();
-                        let kept = match others {
-                            0 => "It is still in your groups.".to_owned(),
-                            1 => "It is still in your groups and in 1 other profile.".to_owned(),
-                            n => format!("It is still in your groups and in {n} other profiles."),
-                        };
-                        format!(
-                            "Detached group \"{group_name}\" from profile \"{profile}\". {kept}"
-                        )
+                    ModOrGroup::Individual(_) => None,
+                });
+                match row_id {
+                    Some(row_id) => {
+                        self.pending_folder_removal = Some(PendingFolderRemoval {
+                            profile: profile.to_owned(),
+                            row_id,
+                        });
                     }
-                };
-                removal_feedback = Some((index, removed, message));
-                ctx.needs_save = true;
+                    None => self.remove_profile_row(profile, index),
+                }
             }
+            ui.ctx().request_repaint();
         }
 
         // A right-click always moves the clicked mod, never a stale drag selection.
@@ -1238,6 +1228,13 @@ impl App {
                         Some(LastAction::warning(format!(
                             "Moved {moved} mods; skipped {skipped} duplicate(s)"
                         )))
+                    } else if source.is_group {
+                        is_menu_move.then(|| {
+                            LastAction::success(match &destination_group {
+                                Some(name) => format!("Moved folder into \"{name}\""),
+                                None => "Moved folder to the top level".to_owned(),
+                            })
+                        })
                     } else if is_menu_move {
                         Some(LastAction::success(match &destination_group {
                             Some(name) => format!("Moved mod to \"{name}\""),
@@ -1275,6 +1272,80 @@ impl App {
             }
         }
 
+        if let Some((row_id, is_open)) = ctx.rename_folder.take() {
+            self.ask_folder_name(profile, |id, _| id == row_id, is_open);
+            ui.ctx().request_repaint();
+        }
+
+        if let Some(row_id) = ctx.duplicate_folder.take() {
+            let before = self.state.mod_data.snapshot();
+            let duplicated = group_controls::duplicate_folder(
+                self.state.mod_data.deref_mut().deref_mut(),
+                profile,
+                &row_id,
+            );
+            self.status_state.last_action = Some(match duplicated {
+                Ok(name) => match self.state.mod_data.save_or_restore(before) {
+                    Ok(()) => LastAction::success(format!("Duplicated folder as \"{name}\"")),
+                    Err(error) => {
+                        LastAction::failure(format!("Could not save the duplicate: {error}"))
+                    }
+                },
+                Err(error) => {
+                    **self.state.mod_data = before;
+                    LastAction::failure(error.into())
+                }
+            });
+            ui.ctx().request_repaint();
+        }
+
+        if let Some(parent) = ctx.new_folder_in.take() {
+            let before = self.state.mod_data.snapshot();
+            if let Some(name) = group_controls::create_folder_inside(
+                self.state.mod_data.deref_mut().deref_mut(),
+                profile,
+                &parent,
+            ) {
+                match self.state.mod_data.save_or_restore(before) {
+                    Ok(()) => {
+                        self.groups_to_open
+                            .insert((profile.to_owned(), name.clone()));
+                        self.status_state.last_action =
+                            Some(LastAction::success(format!("Created folder \"{name}\"")));
+                        self.ask_folder_name(profile, |_, folder| folder == name, true);
+                    }
+                    Err(error) => {
+                        self.status_state.last_action = Some(LastAction::failure(format!(
+                            "Could not save the new folder: {error}"
+                        )));
+                    }
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+
+        if let Some((row_id, target)) = ctx.copy_folder.take() {
+            let before = self.state.mod_data.snapshot();
+            let copied = group_controls::copy_folder(
+                self.state.mod_data.deref_mut().deref_mut(),
+                profile,
+                &row_id,
+                &target,
+            )
+            .map_err(str::to_owned)
+            .and_then(|name| match self.state.mod_data.save_or_restore(before) {
+                Ok(()) => Ok(name),
+                Err(error) => Err(format!("Could not save the copy: {error}")),
+            });
+            self.status_state.last_action = Some(match copied {
+                Ok(name) => LastAction::success(format!(
+                    "Copied to profile \"{target}\" as folder \"{name}\""
+                )),
+                Err(error) => LastAction::failure(error),
+            });
+            ui.ctx().request_repaint();
+        }
+
         if let Some(add_deps) = ctx.add_deps {
             message::ResolveMods::send(self, ui.ctx(), add_deps, true);
         }
@@ -1290,30 +1361,12 @@ impl App {
         }
 
         if ctx.needs_save {
-            match self.state.mod_data.save() {
-                Ok(()) => {
-                    if let Some((_, _, message)) = removal_feedback {
-                        self.status_state.last_action = Some(LastAction::success(message));
-                    }
-                }
-                Err(error) => {
-                    if let Some((index, removed, _)) = removal_feedback
-                        && let Some(profile_data) = self.state.mod_data.profiles.get_mut(profile)
-                    {
-                        let index = index.min(profile_data.mods.len());
-                        profile_data.mods.insert(index, removed);
-                    }
-                    self.status_state.last_action = Some(LastAction::failure(format!(
-                        "Could not save mod-list changes: {error}"
-                    )));
-                }
+            if let Err(error) = self.state.mod_data.save() {
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not save mod-list changes: {error}"
+                )));
             }
             ui.ctx().request_repaint();
-        }
-        // Apply only after the row traversal and other list edits have
-        // finished, so shared-group mutation never invalidates live indices.
-        if let Some(pending) = immediate_group_removal {
-            self.remove_shared_group_mod(pending, ui.ctx());
         }
         if let Some(section) = ctx.open_badge_diagnostics {
             self.open_mod_error_diagnostics(ui.ctx(), section);
@@ -1471,10 +1524,7 @@ mod unavailable_badge_tests {
             ModRowTint::Unavailable
         );
         assert_eq!(group_row_tint(true, true, true, true), ModRowTint::Error);
-        assert_eq!(
-            group_row_tint(false, false, false, true),
-            ModRowTint::None
-        );
+        assert_eq!(group_row_tint(false, false, false, true), ModRowTint::None);
         for dark in [false, true] {
             assert!(ModRowTint::FixOverridden.accent(dark).is_some());
         }

@@ -3,10 +3,14 @@
 //! Keep the public `state::*` API stable; implementations live in focused modules.
 pub mod compatibility;
 pub mod config;
+pub(crate) mod folders;
 mod groups;
 pub(crate) mod installation_history;
 pub(crate) mod installation_state;
 pub(crate) use groups::attach_group;
+#[cfg(test)]
+pub(crate) use migration::from_shared;
+pub(crate) use migration::own_exported_folders;
 pub(crate) mod local_consolidation;
 pub(crate) mod local_files;
 pub(crate) use groups::palette as group_palette;

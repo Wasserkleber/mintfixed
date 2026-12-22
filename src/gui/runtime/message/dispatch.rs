@@ -58,7 +58,7 @@ impl Message {
                     }
                     None => {
                         app.status_state.last_action = Some(LastAction::failure(
-                            "Addition cancelled: the original group destination no longer exists."
+                            "Addition cancelled: the original folder destination no longer exists."
                                 .into(),
                         ))
                     }

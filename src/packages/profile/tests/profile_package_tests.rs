@@ -1,6 +1,6 @@
 use super::*;
 use crate::providers::ModSpecification;
-use crate::state::{MemberOverrides, ModConfig, ModProfile_v0_1_0 as Profile};
+use crate::state::{ModConfig, ModProfile_v0_1_0 as Profile};
 use std::io::Write;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -11,7 +11,6 @@ fn member(url: String, priority: i32) -> ModConfig {
         spec: ModSpecification::new(url),
         enabled: false,
         required: true,
-        member_id: Some(crate::state::new_id()),
         priority,
     }
 }
@@ -23,28 +22,28 @@ fn sample(root: &Path) -> (Data, PathBuf, PathBuf) {
     let mut data = Data::default();
     let member_a = member(a.to_string_lossy().into_owned(), 13);
     let mut member_b = member(b.to_string_lossy().into_owned(), 42);
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut member_b, true);
-    data.groups.insert(
-        "Tools".into(),
-        ModGroup {
-            id: crate::state::new_id(),
-            mods: vec![member_b],
-            description: Some("Group notes".into()),
-            tint_color: None,
-        },
-    );
+    member_b.enabled = true;
     data.profiles.insert(
         "Portable".into(),
         Profile {
+            groups: [(
+                "Tools".into(),
+                ModGroup {
+                    id: crate::state::new_id(),
+                    mods: vec![member_b],
+                    description: Some("Folder notes".into()),
+                    tint_color: None,
+                },
+            )]
+            .into(),
             id: crate::state::new_id(),
             mods: vec![
                 ModOrGroup::Individual(member_a),
                 ModOrGroup::Group {
+                    parent: None,
                     id: crate::state::new_id(),
                     group_name: "Tools".into(),
                     enabled: false,
-                    member_overrides: overrides,
                 },
             ],
         },
@@ -67,21 +66,15 @@ fn full_profile_roundtrip_keeps_groups_disabled_mods_priorities_and_files() {
     let doc: ProfileDocument = serde_json::from_str(&extracted.json).unwrap();
     assert_eq!(doc.mods.len(), 2);
     assert_eq!(doc.groups["Tools"].mods[0].priority, 42);
-    assert!(!doc.groups["Tools"].mods[0].enabled);
-    if let ModOrGroup::Group {
-        member_overrides,
-        enabled,
-        ..
-    } = &doc.mods[1]
-    {
+    if let ModOrGroup::Group { enabled, .. } = &doc.mods[1] {
         assert!(!*enabled);
-        assert!(member_overrides.enabled(&doc.groups["Tools"].mods[0]));
+        assert!(doc.groups["Tools"].mods[0].enabled);
     } else {
-        panic!("Group placement was not preserved");
+        panic!("Folder placement was not preserved");
     }
     assert_eq!(
         doc.groups["Tools"].description.as_deref(),
-        Some("Group notes")
+        Some("Folder notes")
     );
     assert!(
         !doc.groups["Tools"].mods[0]
@@ -97,13 +90,12 @@ fn full_profile_roundtrip_keeps_groups_disabled_mods_priorities_and_files() {
     crate::packages::profile_document::import_profile(&mut restored, &extracted.json, "Restored")
         .unwrap();
     let profile = &restored.profiles["Restored"];
-    let group = &restored.groups["Tools"];
+    let group = &restored.get_active_profile().groups["Tools"];
     assert!(matches!(&profile.mods[0], ModOrGroup::Individual(member) if !member.enabled));
     assert!(
-        matches!(&profile.mods[1], ModOrGroup::Group { enabled: false, member_overrides, .. }
-        if member_overrides.enabled(&group.mods[0]))
+        matches!(&profile.mods[1], ModOrGroup::Group { enabled: false, .. }
+        if group.mods[0].enabled)
     );
-    assert!(!group.mods[0].enabled);
     extracted.commit();
 }
 #[test]
@@ -136,7 +128,13 @@ fn remote_only_profile_needs_no_mod_folder() {
     if let ModOrGroup::Individual(item) = &mut data.profiles.get_mut("Portable").unwrap().mods[0] {
         item.spec.url = "https://mod.io/g/drg/m/foo".into();
     }
-    data.groups.get_mut("Tools").unwrap().mods[0].spec.url = "https://mod.io/g/drg/m/bar".into();
+    data.get_active_profile_mut()
+        .groups
+        .get_mut("Tools")
+        .unwrap()
+        .mods[0]
+        .spec
+        .url = "https://mod.io/g/drg/m/bar".into();
     let bundle = root.path().join("portable.zip");
     export_prepared(prepare_export(&data, "Portable").unwrap(), &bundle).unwrap();
     let (_, json, has_files) = inspect_bundle(&bundle).unwrap();
@@ -259,7 +257,13 @@ fn profile_export_handles_duplicate_basename_without_numbering_all_files() {
     fs::create_dir(&folder).unwrap();
     let second = folder.join("mod.pak");
     fs::write(&second, b"other mod contents").unwrap();
-    data.groups.get_mut("Tools").unwrap().mods[0].spec.url = second.to_string_lossy().into_owned();
+    data.get_active_profile_mut()
+        .groups
+        .get_mut("Tools")
+        .unwrap()
+        .mods[0]
+        .spec
+        .url = second.to_string_lossy().into_owned();
     let dest = root.path().join("duplicate-names.zip");
     export_prepared(prepare_export(&data, "Portable").unwrap(), &dest).unwrap();
     let mut zip = ZipArchive::new(File::open(&dest).unwrap()).unwrap();

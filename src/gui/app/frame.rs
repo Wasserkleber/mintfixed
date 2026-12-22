@@ -44,7 +44,8 @@ impl eframe::App for App {
         }
         self.show_settings(ctx);
         if !self.pak_fix_downloading() && self.consolidation.is_none() {
-            self.show_group_mod_removal_confirmation(ctx);
+            self.show_folder_removal_confirmation(ctx);
+            self.show_folder_rename(ctx);
         }
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.edit_history

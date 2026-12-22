@@ -1,30 +1,3 @@
-#[derive(Clone, Default)]
-pub(super) struct RenameEditor {
-    pub(super) selected: String,
-    pub(super) name: String,
-    pub(super) error: Option<String>,
-    pub(super) success: Option<String>,
-    pub(super) picker_open: bool,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct DeleteEditor {
-    pub(super) selected: String,
-    pub(super) picker_open: bool,
-    pub(super) confirming: bool,
-    pub(super) error: Option<String>,
-    pub(super) success: Option<String>,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct DuplicateEditor {
-    pub(super) selected: String,
-    pub(super) name: String,
-    pub(super) picker_open: bool,
-    pub(super) error: Option<String>,
-    pub(super) success: Option<String>,
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum GroupExportKind {
     #[default]
@@ -59,7 +32,7 @@ pub(super) struct ExportEditor {
 pub(super) struct ImportEditor {
     pub(super) pending: Option<super::PendingGroupImport>,
     pub(super) bundle_path: Option<std::path::PathBuf>,
-    pub(super) job: Option<Job<(String, crate::state::ModGroup)>>,
+    pub(super) job: Option<Job<(String, super::FolderTree)>>,
     pub(super) name: String,
     pub(super) success: Option<String>,
     pub(super) error: Option<String>,

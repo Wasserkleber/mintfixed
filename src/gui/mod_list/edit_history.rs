@@ -1,6 +1,6 @@
-//! Undo/redo for saved edits to the mod list (not Group Management actions).
-//! Each step stores the entire profile/group state, including shared member overrides,
-//! stable IDs and ordering, so cross-group moves restore all affected profiles.
+//! Undo/redo for saved edits to the mod list (not Folder Settings actions).
+//! Each step stores the entire profile/folder state, including switches,
+//! stable IDs and ordering, so moves between folders restore every affected row.
 use crate::state::config::ConfigWrapper;
 use crate::state::{ModData_v0_1_0 as ModData, VersionAnnotatedModData};
 use std::ops::DerefMut;
@@ -50,9 +50,9 @@ impl ModEditHistory {
         self.redo.clear();
     }
 
-    /// Settings/Group Management/profile management changes are explicitly not
+    /// Settings/Folder Settings/profile management changes are explicitly not
     /// undoable. Invalidate old snapshots: replaying them could resurrect
-    /// deleted shared groups or overwrite renamed profiles.
+    /// deleted folders or overwrite renamed profiles.
     pub fn reset(&mut self, data: &ModData, revision: u64) {
         self.undo.clear();
         self.redo.clear();
@@ -113,7 +113,7 @@ mod tests {
         history.sync(&data, 1);
         data.profiles.insert("profile2".into(), Default::default());
         history.sync(&data, 2);
-        let mut config = ConfigWrapper::memory(VersionAnnotatedModData::V0_3_0(data));
+        let mut config = ConfigWrapper::memory(VersionAnnotatedModData::V0_5_0(data));
         assert!(history.restore(&mut config, false).unwrap());
         assert!(config.profiles.contains_key("profile1"));
         assert!(!config.profiles.contains_key("profile2"));
@@ -136,7 +136,7 @@ mod tests {
         let mut history = ModEditHistory::new(&data, 0);
         data.profiles.insert("temporary".into(), Default::default());
         history.sync(&data, 1);
-        let mut config = ConfigWrapper::memory(VersionAnnotatedModData::V0_3_0(data));
+        let mut config = ConfigWrapper::memory(VersionAnnotatedModData::V0_5_0(data));
         history.restore(&mut config, false).unwrap();
         config.save().unwrap();
         history.sync(&config, config.revision());

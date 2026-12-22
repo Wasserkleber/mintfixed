@@ -1,14 +1,10 @@
-//! Shared group management operations, popup sections and editor state.
+//! Folder management operations, popup sections and editor state.
 use super::import_export::*;
 use super::*;
 
 mod controls;
 #[path = "actions/creation.rs"]
 mod creation;
-#[path = "actions/delete.rs"]
-mod delete;
-#[path = "actions/duplicate.rs"]
-mod duplicate;
 mod editor_state;
 #[path = "transfer/export.rs"]
 mod export;
@@ -18,25 +14,18 @@ mod import;
 mod jobs;
 mod operations;
 mod picker;
-#[path = "actions/rename.rs"]
-mod rename;
 
 pub(in crate::gui) use controls::controls;
-pub(super) use operations::rename_group;
-pub(in crate::gui) use operations::{profiles_using_group, remove_group_member};
-
-use creation::show_creation_and_attachment;
-use delete::show_delete;
-use duplicate::show_duplicate;
-use editor_state::{
-    DeleteEditor, DuplicateEditor, ExportEditor, GroupExportKind, ImportEditor, RenameEditor,
+pub(in crate::gui) use operations::{
+    copy_folder, create_folder_inside, duplicate_folder, remove_group_member, rename_group,
 };
+
+use creation::show_creation;
+use editor_state::{ExportEditor, GroupExportKind, ImportEditor};
 use export::show_export;
 use import::show_import;
 use jobs::poll_package_jobs;
-use operations::{delete_group, duplicate_group};
 use picker::{group_action_button, group_option_row, group_picker_button, group_picker_scroll};
-use rename::show_rename;
 
 #[cfg(test)]
 #[path = "tests/rename_tests.rs"]

@@ -388,23 +388,27 @@ fn history_summary_prioritizes_verified_incompatible_mod() {
 
 #[test]
 fn disable_mod_everywhere_covers_profiles_groups_and_overrides() {
-    use crate::state::{MemberOverrides, ModConfig, ModData, ModOrGroup};
+    use crate::state::{ModConfig, ModData, ModOrGroup};
     use mint_lib::mod_info::ModSpecification;
     let config = |url: &str, enabled: bool| ModConfig {
         id: crate::state::new_id(),
         spec: ModSpecification::new(url.into()),
         description: None,
         required: false,
-        member_id: None,
         enabled,
         priority: 0,
     };
     let mut data = ModData::default();
     let mut member = config("/mods/bad.pak", false);
-    let mut overrides = MemberOverrides::default();
     // Disabled by default but switched on in this profile only.
-    overrides.set(&mut member, true);
-    data.groups.get_mut("default").unwrap().mods.push(member);
+    member.enabled = true;
+    data.get_active_profile_mut().groups.insert(
+        "default".into(),
+        crate::state::ModGroup {
+            mods: vec![member],
+            ..Default::default()
+        },
+    );
     let default = data.profiles.get_mut("default").unwrap();
     default
         .mods
@@ -413,10 +417,10 @@ fn disable_mod_everywhere_covers_profiles_groups_and_overrides() {
         .mods
         .push(ModOrGroup::Individual(config("/mods/good.pak", true)));
     default.mods.push(ModOrGroup::Group {
+        parent: None,
         id: crate::state::new_id(),
         group_name: "default".into(),
         enabled: true,
-        member_overrides: overrides,
     });
     let mut other = default.clone();
     other.id = crate::state::new_id();
@@ -431,11 +435,8 @@ fn disable_mod_everywhere_covers_profiles_groups_and_overrides() {
                 ModOrGroup::Individual(mc) => {
                     assert_eq!(mc.enabled, mc.spec.url.ends_with("good.pak"));
                 }
-                ModOrGroup::Group {
-                    member_overrides, ..
-                } => {
-                    let member = &data.groups["default"].mods[0];
-                    assert!(!member_overrides.enabled(member));
+                ModOrGroup::Group { group_name, .. } => {
+                    assert!(!profile.groups[group_name].mods[0].enabled);
                 }
             }
         }

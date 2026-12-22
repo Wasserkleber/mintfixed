@@ -93,7 +93,7 @@ pub(super) fn recent_from_entries(entries: &[Entry]) -> RecentChanges {
 }
 
 pub(crate) fn recent_changes(dir: &Path, profile: &str) -> Result<RecentChanges, String> {
-    let mut history = read_history(dir)?;
+    let mut history = persistence::read_history_or_empty(dir)?;
     let id = model::profile_key(profile);
     history
         .entries
@@ -145,7 +145,8 @@ pub(super) fn configuration_change_details(
             return Vec::new();
         };
         let mut rows = Vec::new();
-        for item in &profile.mods {
+        let active = crate::state::folders::active_rows(&profile.mods);
+        for (item, active) in profile.mods.iter().zip(active) {
             match item {
                 ModOrGroup::Individual(mc) => {
                     rows.push((
@@ -154,13 +155,8 @@ pub(super) fn configuration_change_details(
                         row(mc, mc.enabled, mc.enabled),
                     ));
                 }
-                ModOrGroup::Group {
-                    id,
-                    group_name,
-                    enabled,
-                    member_overrides,
-                } => {
-                    let Some(group) = data.groups.get(group_name) else {
+                ModOrGroup::Group { id, group_name, .. } => {
+                    let Some(group) = profile.groups.get(group_name) else {
                         continue;
                     };
                     let mut occurrences = BTreeMap::new();
@@ -169,11 +165,11 @@ pub(super) fn configuration_change_details(
                         let occurrence = occurrences.entry(key.clone()).or_insert(0_usize);
                         let identity = format!("group:{id}:{key}:{occurrence}");
                         *occurrence += 1;
-                        let member_enabled = member_overrides.enabled(mc);
+                        let member_enabled = mc.enabled;
                         rows.push((
                             identity,
                             format!("group:{id}:{}", mc.id),
-                            row(mc, *enabled && member_enabled, member_enabled),
+                            row(mc, active && member_enabled, member_enabled),
                         ));
                     }
                 }

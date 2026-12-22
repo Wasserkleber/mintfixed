@@ -284,7 +284,7 @@ pub(super) fn show_conflict_groups<'a>(
 // How many assets a conflict lists before the rest sit behind "Show more".
 const CONFLICT_ASSET_LIMIT: usize = 8;
 
-// One flat list per conflict: the shared folder is printed once as a subheading,
+// One flat list per conflict: the common folder on disk is printed once as a subheading,
 // then one short row per asset. No further expansion level.
 fn show_conflict_assets(
     ui: &mut Ui,

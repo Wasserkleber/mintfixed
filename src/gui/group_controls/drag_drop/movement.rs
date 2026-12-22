@@ -195,13 +195,13 @@ impl Drag {
         if self.profile != profile {
             return Err("Move mods within one profile at a time");
         }
-        let list = &data
+        let owner = data
             .profiles
-            .get(profile)
-            .ok_or("The source profile no longer exists")?
-            .mods;
+            .get_mut(profile)
+            .ok_or("The source profile no longer exists")?;
+        let list = &owner.mods;
         let member = match &self.group {
-            Some(name) => data.groups.get(name).and_then(|g| g.mods.get(self.index)),
+            Some(name) => owner.groups.get(name).and_then(|g| g.mods.get(self.index)),
             None => match list.get(self.index) {
                 Some(ModOrGroup::Individual(mc)) if !self.is_group => Some(mc),
                 Some(ModOrGroup::Group { id, .. }) if self.is_group && *id == self.key => None,
@@ -211,15 +211,31 @@ impl Drag {
         if !self.is_group && member.is_none_or(|m| m.id != self.key) {
             return Err("The dragged mod has changed");
         }
+        let folder_row = |name: &str| {
+            list.iter().position(
+                |item| matches!(item, ModOrGroup::Group { group_name, .. } if group_name == name),
+            )
+        };
+        if self.is_group {
+            let parent = match &dest.group {
+                None => None,
+                Some(name) => {
+                    Some(folder_row(name).ok_or("The destination folder no longer exists")?)
+                }
+            };
+            return crate::state::folders::move_folder(
+                &mut owner.mods,
+                self.index,
+                parent,
+                dest.slot,
+            );
+        }
         let same_list = self.group == dest.group;
         let slot = if let Some(name) = &dest.group {
-            if self.is_group {
-                return Err("Groups cannot contain groups");
-            }
-            let group = data
+            let group = owner
                 .groups
                 .get(name)
-                .ok_or("The destination group no longer exists")?;
+                .ok_or("The destination folder no longer exists")?;
             if !same_list {
                 let source = crate::mod_identity::Artifact::cached(store, &member.unwrap().spec);
                 if group
@@ -227,12 +243,12 @@ impl Drag {
                     .iter()
                     .any(|m| crate::mod_identity::Artifact::cached(store, &m.spec) == source)
                 {
-                    return Err("That mod is already in this group");
+                    return Err("That mod is already in this folder");
                 }
             }
             dest.slot.min(group.mods.len())
         } else {
-            if !same_list && !self.is_group {
+            if !same_list {
                 let source = crate::mod_identity::Artifact::cached(store, &member.unwrap().spec);
                 if list.iter().any(|item| {
                     matches!(item, ModOrGroup::Individual(mc)
@@ -243,51 +259,22 @@ impl Drag {
             }
             dest.slot.min(list.len())
         };
-        // Resolve the originating reference before mutating any shared collection.
-        let effective = if !same_list && !self.is_group {
-            let mc = member.unwrap();
-            let enabled = if let Some(source) = &self.group {
-                let refs: Vec<_> = list
-                    .iter()
-                    .filter_map(|item| match item {
-                        ModOrGroup::Group {
-                            group_name,
-                            enabled,
-                            member_overrides,
-                            ..
-                        } if group_name == source => Some(*enabled && member_overrides.enabled(mc)),
-                        _ => None,
-                    })
-                    .collect();
-                if refs.len() != 1 {
-                    return Err("Move requires one reference to the source group in this profile");
-                }
-                refs[0]
-            } else {
-                mc.enabled
+        // A mod keeps whether it is really on; a folder inside a switched-off folder is off.
+        let effective = if !same_list {
+            let active = crate::state::folders::active_rows(list);
+            let is_on = |name: &str, error: &'static str| {
+                folder_row(name).map(|index| active[index]).ok_or(error)
             };
-            if let Some(destination) = &dest.group {
-                let refs: Vec<_> = list
-                    .iter()
-                    .filter_map(|item| match item {
-                        ModOrGroup::Group {
-                            group_name,
-                            enabled,
-                            ..
-                        } if group_name == destination => Some(*enabled),
-                        _ => None,
-                    })
-                    .collect();
-                if refs.len() != 1 {
-                    return Err(
-                        "Move requires one reference to the destination group in this profile",
-                    );
-                }
-                if enabled && !refs[0] {
-                    return Err(
-                        "Enable the destination group before moving an enabled mod into it",
-                    );
-                }
+            let source_on = match &self.group {
+                Some(source) => is_on(source, "The source folder no longer exists")?,
+                None => true,
+            };
+            let enabled = source_on && member.is_some_and(|mc| mc.enabled);
+            if let Some(destination) = &dest.group
+                && !is_on(destination, "The destination folder no longer exists")?
+                && enabled
+            {
+                return Err("Enable the destination folder before moving an enabled mod into it");
             }
             Some(enabled)
         } else {
@@ -299,66 +286,28 @@ impl Drag {
         }
 
         let mut item = if let Some(name) = &self.group {
-            ModOrGroup::Individual(data.groups.get_mut(name).unwrap().mods.remove(self.index))
+            let group = owner.groups.get_mut(name).unwrap();
+            ModOrGroup::Individual(group.mods.remove(self.index))
         } else {
-            data.profiles
-                .get_mut(profile)
-                .unwrap()
-                .mods
-                .remove(self.index)
+            owner.mods.remove(self.index)
         };
-
         if let Some(effective) = effective
             && let ModOrGroup::Individual(mc) = &mut item
         {
-            // Only removed source memberships lose overrides. Never copy one
-            // profile's choices into another destination reference.
-            if let (Some(source), Some(id)) = (&self.group, &mc.member_id) {
-                for p in data.profiles.values_mut() {
-                    for entry in &mut p.mods {
-                        if let ModOrGroup::Group {
-                            group_name,
-                            member_overrides,
-                            ..
-                        } = entry
-                            && group_name == source
-                        {
-                            member_overrides.forget(id);
-                        }
-                    }
-                }
-            }
-            // A new membership must not reuse an ID copied into another group.
-            mc.member_id = None;
-            if let Some(destination) = &dest.group {
-                for entry in &mut data.profiles.get_mut(profile).unwrap().mods {
-                    if let ModOrGroup::Group {
-                        group_name,
-                        member_overrides,
-                        ..
-                    } = entry
-                        && group_name == destination
-                    {
-                        member_overrides.set(mc, effective);
-                    }
-                }
-            } else {
-                mc.enabled = effective;
-            }
+            mc.enabled = effective;
         }
         match dest.group {
             Some(name) => {
                 let ModOrGroup::Individual(mc) = item else {
                     unreachable!()
                 };
-                data.groups.get_mut(&name).unwrap().mods.insert(slot, mc);
+                owner.groups.get_mut(&name).unwrap().mods.insert(slot, mc);
             }
-            None => data
-                .profiles
-                .get_mut(profile)
-                .unwrap()
-                .mods
-                .insert(slot, item),
+            None => {
+                owner.mods.insert(slot, item);
+                // A slot next to a folder may fall between it and its subfolders.
+                crate::state::folders::tidy(&mut owner.mods);
+            }
         }
         Ok(())
     }

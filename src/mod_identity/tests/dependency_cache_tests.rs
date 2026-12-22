@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::{MemberOverrides, ModConfig, ModGroup, ModProfile_v0_1_0};
+use crate::state::{ModConfig, ModGroup, ModProfile_v0_1_0};
 
 fn spec(url: &str) -> ModSpecification {
     ModSpecification {
@@ -13,7 +13,6 @@ fn member(id: &str, url: &str, enabled: bool) -> ModConfig {
         description: None,
         spec: spec(url),
         required: false,
-        member_id: None,
         enabled,
         priority: 0,
     }
@@ -95,49 +94,51 @@ fn indexed_modhub_replacements_match_pairwise_and_are_forward_only() {
 
 #[test]
 fn effective_enablement_and_shared_group_instances_are_separate() {
-    let mut shared = member("m", "https://mod.io/g/drg/m/required", true);
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut shared, false);
+    let on = member("m", "https://mod.io/g/drg/m/required", true);
+    let off = member("m", "https://mod.io/g/drg/m/required", false);
     let data = Data {
         active_profile: "p".into(),
         bitfix_scripts: Vec::new(),
-        groups: BTreeMap::from([(
-            "Shared".into(),
-            ModGroup {
-                id: "definition".into(),
-                description: None,
-                tint_color: None,
-                mods: vec![shared],
-            },
-        )]),
         profiles: BTreeMap::from([(
             "p".into(),
             ModProfile_v0_1_0 {
+                groups: Default::default(),
                 id: "profile".into(),
                 mods: vec![
                     ModOrGroup::Individual(member("disabled", "https://example.test/a", false)),
                     ModOrGroup::Group {
+                        parent: None,
                         id: "parent-disabled".into(),
                         group_name: "Shared".into(),
                         enabled: false,
-                        member_overrides: MemberOverrides::default(),
                     },
                     ModOrGroup::Group {
+                        parent: None,
                         id: "member-disabled".into(),
-                        group_name: "Shared".into(),
+                        group_name: "Switched off".into(),
                         enabled: true,
-                        member_overrides: overrides,
                     },
                     ModOrGroup::Group {
+                        parent: None,
                         id: "active-instance".into(),
                         group_name: "Shared".into(),
                         enabled: true,
-                        member_overrides: MemberOverrides::default(),
                     },
                 ],
             },
         )]),
-    };
+    }
+    .with_folders(
+        [("Shared", on), ("Switched off", off)]
+            .map(|(name, mc)| {
+                let group = ModGroup {
+                    mods: vec![mc],
+                    ..Default::default()
+                };
+                (name.to_owned(), group)
+            })
+            .into(),
+    );
     let members = enabled_members(&data, "p");
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].group_entry_id, "active-instance");

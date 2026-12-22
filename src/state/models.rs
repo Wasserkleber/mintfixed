@@ -10,24 +10,17 @@ pub struct ModConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub required: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member_id: Option<String>,
-
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: i32,
 }
 
-#[derive(Default, Debug, Clone, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct MemberOverrides(pub(super) BTreeMap<String, bool>);
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModGroup {
     #[serde(default = "new_id")]
     pub id: String,
-    /// Optional description of this shared collection.
+    /// Optional description of this folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,6 +42,11 @@ pub struct ModProfile {
     /// A profile can contain ordered individual mods mixed with mod groups.
     #[obake(cfg("0.1.0"))]
     pub mods: Vec<ModOrGroup>,
+
+    /// This profile's own folders by name. Each one belongs to exactly one row of `mods`.
+    #[obake(cfg("0.1.0"))]
+    #[serde(default, rename = "folders")]
+    pub groups: BTreeMap<String, ModGroup>,
 }
 
 #[derive(Debug, Clone, Hash, Serialize, Deserialize)]
@@ -59,8 +57,9 @@ pub enum ModOrGroup {
         id: String,
         group_name: String,
         enabled: bool,
-        #[serde(default, skip_serializing_if = "MemberOverrides::is_empty")]
-        member_overrides: MemberOverrides,
+        /// The folder row of this profile that this folder is inside; none at the top level.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     Individual(ModConfig),
 }
@@ -75,8 +74,6 @@ pub struct ModData {
     pub profiles: BTreeMap<String, ModProfile!["0.0.0"]>,
     #[obake(cfg("0.1.0"))]
     pub profiles: BTreeMap<String, ModProfile!["0.1.0"]>,
-    #[obake(cfg("0.1.0"))]
-    pub groups: BTreeMap<String, ModGroup>,
     /// Lua bitfix scripts are global, independent of active_profile.
     #[obake(cfg("0.1.0"))]
     #[serde(default)]
@@ -90,9 +87,6 @@ impl Default for ModData!["0.1.0"] {
             profiles: [("default".to_string(), Default::default())]
                 .into_iter()
                 .collect(),
-            groups: [("default".to_string(), Default::default())]
-                .into_iter()
-                .collect(),
             bitfix_scripts: Vec::new(),
         }
     }
@@ -104,12 +98,13 @@ pub enum VersionAnnotatedModData {
     #[serde(rename = "0.0.0")]
     V0_0_0(ModData!["0.0.0"]),
     // The notag fork (Strappazzon/drg-mint-notag) writes this same layout as "0.2.0"; read it too, so a
-    // notag install opens here. New writes use the stable-ID schema below.
+    // notag install opens here. New writes use the folder schema below.
     #[serde(rename = "0.1.0", alias = "0.2.0")]
     V0_1_0(ModData!["0.1.0"]),
-    // Keep the internal obake type name for source compatibility. The disk schema is 0.3.0.
-    #[serde(rename = "0.3.0")]
-    V0_3_0(ModData!["0.1.0"]),
+    // Keep the internal obake type name for source compatibility. The disk schema is 0.5.0, in
+    // which every profile owns its folders. Older files go through `migration::decode` first.
+    #[serde(rename = "0.5.0")]
+    V0_5_0(ModData!["0.1.0"]),
 }
 
 impl Default for ModData!["0.0.0"] {
@@ -125,7 +120,7 @@ impl Default for ModData!["0.0.0"] {
 
 impl Default for VersionAnnotatedModData {
     fn default() -> Self {
-        VersionAnnotatedModData::V0_3_0(Default::default())
+        VersionAnnotatedModData::V0_5_0(Default::default())
     }
 }
 
@@ -135,7 +130,7 @@ impl Deref for VersionAnnotatedModData {
     fn deref(&self) -> &Self::Target {
         match self {
             VersionAnnotatedModData::V0_0_0(_) => unreachable!(),
-            VersionAnnotatedModData::V0_1_0(md) | VersionAnnotatedModData::V0_3_0(md) => md,
+            VersionAnnotatedModData::V0_1_0(md) | VersionAnnotatedModData::V0_5_0(md) => md,
         }
     }
 }
@@ -144,7 +139,7 @@ impl DerefMut for VersionAnnotatedModData {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             VersionAnnotatedModData::V0_0_0(_) => unreachable!(),
-            VersionAnnotatedModData::V0_1_0(md) | VersionAnnotatedModData::V0_3_0(md) => md,
+            VersionAnnotatedModData::V0_1_0(md) | VersionAnnotatedModData::V0_5_0(md) => md,
         }
     }
 }
@@ -153,7 +148,6 @@ impl ModConfig {
     pub fn duplicate(&self) -> Self {
         let mut copy = self.clone();
         copy.id = new_id();
-        copy.member_id = self.member_id.as_ref().map(|_| new_id());
         copy
     }
 }

@@ -531,59 +531,13 @@ fn unique_name<T>(name: &str, existing: &BTreeMap<String, T>) -> String {
 
 fn merge_copies(native: &ModData_v0_1_0, bytes: &[u8]) -> Result<ModData_v0_1_0, StateError> {
     let (decoded, _) = migration::decode(bytes)?;
-    let VersionAnnotatedModData::V0_3_0(imported) = decoded else {
+    let VersionAnnotatedModData::V0_5_0(imported) = decoded else {
         return Err(validation::invalid("Unexpected imported mod data version"));
     };
     let mut merged = native.clone();
-    let mut group_names = BTreeMap::new();
-    let mut member_ids = BTreeMap::new();
-    for (name, mut group) in imported.groups {
-        let new_name = unique_name(&name, &merged.groups);
-        let mut ids = BTreeMap::new();
-        group.id = new_id();
-        for member in &mut group.mods {
-            let old = member.member_id.clone();
-            *member = member.duplicate();
-            if let (Some(old), Some(new)) = (old, member.member_id.clone())
-                && ids.insert(old, new).is_some()
-            {
-                return Err(validation::invalid(
-                    "Imported group contains ambiguous member IDs",
-                ));
-            }
-        }
-        member_ids.insert(name.clone(), ids);
-        group_names.insert(name, new_name.clone());
-        merged.groups.insert(new_name, group);
-    }
     for (name, profile) in imported.profiles {
-        let mut profile = profile.duplicate();
-        for row in &mut profile.mods {
-            if let ModOrGroup::Group {
-                group_name,
-                member_overrides,
-                ..
-            } = row
-            {
-                let ids = member_ids
-                    .get(group_name)
-                    .ok_or_else(|| validation::invalid("Imported group missing"))?;
-                let mut mapped = BTreeMap::new();
-                for (id, enabled) in &member_overrides.0 {
-                    let new = ids
-                        .get(id)
-                        .ok_or_else(|| validation::invalid("Imported member missing"))?;
-                    mapped.insert(new.clone(), *enabled);
-                }
-                member_overrides.0 = mapped;
-                *group_name = group_names
-                    .get(group_name)
-                    .ok_or_else(|| validation::invalid("Imported group missing"))?
-                    .clone();
-            }
-        }
         let new_name = unique_name(&name, &merged.profiles);
-        merged.profiles.insert(new_name, profile);
+        merged.profiles.insert(new_name, profile.duplicate());
     }
     // Global Bitfix scripts and native active profile are intentionally unchanged.
     validation::validate_links(&merged)?;
@@ -671,7 +625,7 @@ mod tests {
         let copied = &merged.profiles["default (shared import)"];
         assert_ne!(copied.id, original_id);
         assert!(
-            matches!(&copied.mods[0], ModOrGroup::Group { group_name, .. } if group_name == "G (shared import)")
+            matches!(&copied.mods[0], ModOrGroup::Group { group_name, .. } if group_name == "G")
         );
         assert!(merge_copies(&native, b"invalid").is_err());
     }
@@ -681,18 +635,11 @@ mod tests {
         let native = ModData_v0_1_0::default();
         let shared = br#"{"version":"0.2.0","active_profile":"P","profiles":{"P":{"mods":[{"group_name":"G","enabled":true,"member_overrides":{"member":false}}]}},"groups":{"G":{"description":"group help","tint_color":"red","mods":[{"spec":{"url":"a"},"description":"mod help","required":false,"member_id":"member","enabled":true}]}}}"#;
         let merged = merge_copies(&native, shared).unwrap();
-        let group = &merged.groups["G (shared import)"];
+        let group = &merged.profiles["P (shared import)"].groups["G"];
         assert_eq!(group.description.as_deref(), Some("group help"));
         assert_eq!(group.tint_color.as_deref(), Some("red"));
         assert_eq!(group.mods[0].description.as_deref(), Some("mod help"));
-        assert_ne!(group.mods[0].member_id.as_deref(), Some("member"));
-        let ModOrGroup::Group {
-            member_overrides, ..
-        } = &merged.profiles["P (shared import)"].mods[0]
-        else {
-            panic!("expected group");
-        };
-        assert!(!member_overrides.enabled(&group.mods[0]));
+        assert!(!group.mods[0].enabled);
         assert_eq!(merged.active_profile, native.active_profile);
     }
 
@@ -784,7 +731,7 @@ mod tests {
         mods.save().unwrap();
         let shared_mods: Value =
             serde_json::from_slice(&fs::read(root.join(SHARED_MOD_DATA)).unwrap()).unwrap();
-        assert_eq!(shared_mods["version"], "0.3.0");
+        assert_eq!(shared_mods["version"], "0.5.0");
         assert!(shared_mods["profiles"]["New"].get("id").is_some());
         assert_eq!(
             fs::read(root.join(SHARED_MOD_DATA)).unwrap(),

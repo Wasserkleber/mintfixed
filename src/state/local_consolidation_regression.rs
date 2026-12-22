@@ -19,7 +19,6 @@ fn member(path: &Path, id: &str) -> ModConfig {
         spec: ModSpecification::new(path.to_string_lossy().into_owned()),
         description: Some("preserve me".into()),
         required: false,
-        member_id: None,
         enabled: false,
         priority: 7,
     }
@@ -35,9 +34,10 @@ impl Fixture {
         fs::create_dir(&cache).unwrap();
         fs::write(&source, b"original archive").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source, "original"));
         Self {
@@ -69,7 +69,7 @@ impl Fixture {
                 data_dir: self.destination.clone(),
             },
             config: ConfigWrapper::memory(Default::default()),
-            mod_data: ConfigWrapper::new(path, VersionAnnotatedModData::V0_3_0(self.data.clone())),
+            mod_data: ConfigWrapper::new(path, VersionAnnotatedModData::V0_5_0(self.data.clone())),
             store: ModStore::new(&self.cache, &Default::default())
                 .unwrap()
                 .into(),
@@ -92,7 +92,7 @@ fn deleted_destination_repairs_and_persists_reference() {
     let (_, success) = resolve_outcome(&mut state, outcome).unwrap();
     assert!(!success);
     let saved: VersionAnnotatedModData = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    let restored = &saved.groups["default"].mods[0];
+    let restored = &saved.get_active_profile().groups["default"].mods[0];
     assert_eq!(
         fs::canonicalize(&restored.spec.url).unwrap(),
         fs::canonicalize(&f.source).unwrap()
@@ -113,10 +113,18 @@ fn repair_save_failure_rolls_back_memory_and_keeps_journal() {
     fs::remove_file(&journal.entries[0].destination).unwrap();
     let path = f.root.path().join("absent-parent").join("mod_data.json");
     let mut state = f.state(&path);
-    let before = state.mod_data.groups["default"].mods[0].spec.url.clone();
+    let before = state.mod_data.get_active_profile().groups["default"].mods[0]
+        .spec
+        .url
+        .clone();
     let revision = state.mod_data.revision();
     assert!(resolve_outcome(&mut state, f.finish(&journal)).is_err());
-    assert_eq!(state.mod_data.groups["default"].mods[0].spec.url, before);
+    assert_eq!(
+        state.mod_data.get_active_profile().groups["default"].mods[0]
+            .spec
+            .url,
+        before
+    );
     assert_eq!(state.mod_data.revision(), revision);
     assert!(journal_pending(f.root.path()));
     assert_eq!(fs::read(&f.source).unwrap(), b"original archive");
@@ -179,14 +187,28 @@ fn stale_plan_rejects_member_changes_and_destination_changes() {
     assert!(!journal.matches_sources(&f.data, None));
     assert!(!journal.matches_sources(&f.data, Some(&f.cache)));
     f.data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .push(member(&f.source, "added"));
     assert!(!journal.matches_sources(&f.data, Some(&f.destination)));
-    let _ = f.data.groups.get_mut("default").unwrap().mods.pop();
-    f.data.groups.get_mut("default").unwrap().mods[0].id = "replaced".into();
+    let _ = f
+        .data
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
+        .mods
+        .pop();
+    f.data
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
+        .mods[0]
+        .id = "replaced".into();
     assert!(!journal.matches_sources(&f.data, Some(&f.destination)));
     assert_eq!(fs::read(&f.source).unwrap(), b"original archive");
 }
@@ -199,9 +221,10 @@ fn identical_incoming_archives_share_one_verified_destination() {
     let other = other_dir.join("a.pak");
     fs::copy(&f.source, &other).unwrap();
     f.data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .push(member(&other, "second"));
     let preview = f.plan();
@@ -215,8 +238,12 @@ fn identical_incoming_archives_share_one_verified_destination() {
     );
     journal.apply(&mut f.data);
     assert_eq!(
-        f.data.groups["default"].mods[0].spec.url,
-        f.data.groups["default"].mods[1].spec.url
+        f.data.get_active_profile().groups["default"].mods[0]
+            .spec
+            .url,
+        f.data.get_active_profile().groups["default"].mods[1]
+            .spec
+            .url
     );
     assert!(matches!(f.finish(&journal), FinishOutcome::Complete(_)));
     assert!(!f.source.exists());
@@ -352,9 +379,10 @@ fn symbolic_link_source_is_skipped_and_destination_link_is_not_reused() {
     let alias = f.root.path().join("alias.pak");
     symlink(&f.source, &alias).unwrap();
     f.data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .push(member(&alias, "alias"));
     let target = f.destination.join("a.pak");
@@ -420,9 +448,10 @@ fn case_distinct_sources_are_not_merged() {
     file.write_all(b"different archive").unwrap();
     drop(file);
     f.data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .push(member(&upper, "uppercase"));
     let journal = f.prepare();

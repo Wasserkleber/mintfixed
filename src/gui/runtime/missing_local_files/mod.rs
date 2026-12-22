@@ -12,7 +12,11 @@ use crate::state::{ModGroup, local_files::looks_like_local_path};
 #[derive(Clone, Debug)]
 pub(in crate::gui) enum Origin {
     Profile(String),
-    Group(String),
+    /// A folder imported into this profile, with the folders inside it.
+    Group {
+        profile: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -247,7 +251,7 @@ pub(in crate::gui) fn notify(ctx: &egui::Context, origin: Origin, paths: Vec<Str
 }
 
 /// Change only entries in the just-imported profile or group. All other
-/// profiles, groups, IDs, priorities, and enabled/member overrides are intact.
+/// profiles, folders, IDs, priorities, and switches are intact.
 fn relocate(
     data: &mut Data,
     origin: &Origin,
@@ -290,14 +294,6 @@ fn relocate(
                 .profiles
                 .get_mut(name)
                 .ok_or("The imported profile was removed or renamed")?;
-            let names: BTreeSet<_> = profile
-                .mods
-                .iter()
-                .filter_map(|entry| match entry {
-                    ModOrGroup::Group { group_name, .. } => Some(group_name.clone()),
-                    _ => None,
-                })
-                .collect();
             for entry in &mut profile.mods {
                 if let ModOrGroup::Individual(member) = entry
                     && member.spec.url == old_path
@@ -306,18 +302,21 @@ fn relocate(
                     count += 1;
                 }
             }
-            for name in names {
-                if let Some(group) = data.groups.get_mut(&name) {
+            for group in profile.groups.values_mut() {
+                count += update_members(&mut group.mods, old_path, &updated);
+            }
+        }
+        Origin::Group { profile, name } => {
+            let profile = data
+                .profiles
+                .get_mut(profile)
+                .filter(|profile| profile.groups.contains_key(name))
+                .ok_or("The imported folder was removed or renamed")?;
+            for name in profile.folder_and_inside(name) {
+                if let Some(group) = profile.groups.get_mut(&name) {
                     count += update_members(&mut group.mods, old_path, &updated);
                 }
             }
-        }
-        Origin::Group(name) => {
-            let group = data
-                .groups
-                .get_mut(name)
-                .ok_or("The imported group was removed or renamed")?;
-            count += update_members(&mut group.mods, old_path, &updated);
         }
     }
     if count == 0 {
@@ -342,7 +341,7 @@ pub(in crate::gui) fn show(
     let mut dismiss = false;
     let title = match &notice.origin {
         Origin::Profile(_) => "Imported profile: missing local files",
-        Origin::Group(_) => "Imported group: missing local files",
+        Origin::Group { .. } => "Imported folder: missing local files",
     };
     egui::Window::new(title)
         .id(key.with("window"))
@@ -353,7 +352,7 @@ pub(in crate::gui) fn show(
         .show(ctx, |ui| {
             let (kind, name) = match &notice.origin {
                 Origin::Profile(name) => ("profile", name.as_str()),
-                Origin::Group(name) => ("group", name.as_str()),
+                Origin::Group { name, .. } => ("folder", name.as_str()),
             };
             let total = notice.paths.len() + notice.relinked.len();
             ui.colored_label(

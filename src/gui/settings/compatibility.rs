@@ -87,7 +87,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
                 }
             });
             ui.separator();
-            let import_help = "Import independent profile and group copies with their metadata. Existing profiles, settings and global Bitfix scripts are unchanged.";
+            let import_help = "Import independent profile and folder copies with their metadata. Existing profiles, settings and global Bitfix scripts are unchanged.";
             if ui.add_enabled(!busy && status.as_ref().is_ok_and(|s| s.shared_mod_data_exists && s.mod_data_changed), crate::gui::mint_text_button("Import profile copies"))
                 .on_hover_text(import_help)
                 .on_disabled_hover_text("Requires changed shared mod data and no active operation.")
@@ -116,7 +116,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
                     .config_dir
                     .join("mintfixed-compatibility-backups"),
             )
-            .add_filter("Mod data JSON", &["json"])
+            .add_filter("Mod data JSON", &["json", "bak"])
             .pick_file()
     } else {
         None

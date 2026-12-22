@@ -2,38 +2,6 @@ pub(crate) mod palette;
 
 use super::*;
 
-impl MemberOverrides {
-    pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn enabled(&self, member: &ModConfig) -> bool {
-        member
-            .member_id
-            .as_ref()
-            .and_then(|id| self.0.get(id))
-            .copied()
-            .unwrap_or(member.enabled)
-    }
-
-    pub fn set(&mut self, member: &mut ModConfig, enabled: bool) {
-        if enabled == member.enabled {
-            if let Some(id) = &member.member_id {
-                self.0.remove(id);
-            }
-        } else {
-            let id = member
-                .member_id
-                .get_or_insert_with(|| format!("{:032x}", rand::random::<u128>()));
-            self.0.insert(id.clone(), enabled);
-        }
-    }
-
-    pub fn forget(&mut self, id: &str) {
-        self.0.remove(id);
-    }
-}
-
 impl Default for ModGroup {
     fn default() -> Self {
         Self {
@@ -45,14 +13,16 @@ impl Default for ModGroup {
     }
 }
 
-pub(crate) fn attach_group(profile: &mut ModProfile_v0_1_0, name: &str) {
+/// Put a folder at the top of a profile under a name that is still free there.
+pub(crate) fn attach_group(profile: &mut ModProfile_v0_1_0, name: &str, group: ModGroup) {
+    profile.groups.insert(name.to_owned(), group);
     profile.mods.insert(
         0,
         ModOrGroup::Group {
             id: crate::state::new_id(),
             group_name: name.into(),
             enabled: true,
-            member_overrides: Default::default(),
+            parent: None,
         },
     );
 }

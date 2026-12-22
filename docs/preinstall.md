@@ -1,7 +1,7 @@
 # Bundled mod.io presets
 
 An optional preset lets a custom mintfixed build ship with predefined individual
-mods and groups. The **configuration** is embedded in the executable; the actual
+mods and folders (the file still calls them groups). The **configuration** is embedded in the executable; the actual
 mod files are NOT bundled or downloaded on startup. This is not an offline
 mod bundle.
 
@@ -30,18 +30,18 @@ mod bundle.
    resulting executable contains the preset. A ZIP containing that executable
    contains the preset as well.
 3. On a *fresh installation* (neither `mod_data.json` nor legacy
-   `profiles.json` exists), mintfixed creates the named profile and groups in the
+   `profiles.json` exists), mintfixed creates the named profile and folders in the
    given order, without downloading or installing anything. Users must configure
    their mod.io Personal Access Token and press **Install mods** themselves to
    download and install the enabled mods for the selected profile.
 
 Other rules:
 
-- Top-level `"enabled": false` disables all bundled groups and individual mods.
+- Top-level `"enabled": false` disables all bundled folders and individual mods.
   It defaults to `true`, and only affects first-time setups.
 - Only mod.io DRG mod URLs are accepted, including pinned modfile URLs.
 - `enabled` defaults to `true`, `priority` to `0`, and `required` to `false`.
-- Each URL may occur only once in the preset. Group names must be unique.
+- Each URL may occur only once in the preset. Folder names must be unique.
 - Nothing is downloaded on first launch, even when some entries are enabled.
 - Only the normal **Install mods** action installs the selected profile's mods.
 - Existing users' profiles are never overwritten. Rebuilding with a different
@@ -52,8 +52,8 @@ Other rules:
 
 ## Descriptions and info icons
 
-Optionally add `"description"` to **each standalone mod**, **each group**, or
-**each mod inside a group** in `assets/config/preinstall.json`. For example:
+Optionally add `"description"` to **each standalone mod**, **each folder**, or
+**each mod inside a folder** in `assets/config/preinstall.json`. For example:
 
 ```json
 {
@@ -69,8 +69,8 @@ Optionally add `"description"` to **each standalone mod**, **each group**, or
 }
 ```
 
-On a fresh installation, mintfixed saves descriptions alongside the mod/group
-entries in `mod_data.json`. Hover the **ⓘ** icon on a mod row or group heading
+On a fresh installation, mintfixed saves descriptions alongside the mod/folder
+entries in `mod_data.json`. Hover the **ⓘ** icon on a mod row or folder heading
 to read its description. Descriptions are optional; older installs keep working.
 No provider cache changes are required. No mods download until **Install mods**
 is pressed after configuring a mod.io token.

@@ -43,7 +43,7 @@ fn compact_missing_local_file_details(details: &str) -> String {
         }
         preceding_context_path = trimmed
             .split_once(" — profile ")
-            .or_else(|| trimmed.split_once(" — group "))
+            .or_else(|| trimmed.split_once(" — folder "))
             .and_then(|(path, _)| missing_local_path_key(path));
         result.push(line);
     }
@@ -100,17 +100,14 @@ impl App {
                                 ui.strong("Unavailable mod locations");
                             }
                             for location in &self.status_state.status_locations {
-                                let target = location.target.as_ref()
-                                    .and_then(|target| target.resolve(&self.state.mod_data));
+                                let target = location.target.resolve(&self.state.mod_data);
                                 ui.horizontal(|ui| {
                                     let hint = if busy {
                                         "Wait for the current operation to finish."
-                                    } else if location.target.is_none() {
-                                        "This group is not used by any profile. Add it to a profile first."
                                     } else if target.is_none() {
                                         "This entry is no longer at its saved location. Update Cache to refresh the list."
                                     } else {
-                                        "Open this profile and group, then scroll to the mod."
+                                        "Open this profile and folder, then scroll to the mod."
                                     };
                                     if ui.add_enabled(!busy && target.is_some(), egui::Button::new("Show mod"))
                                         .on_hover_text(hint).clicked() {
@@ -174,8 +171,9 @@ impl App {
         let member = if let Some(group) = &target.group {
             self.state
                 .mod_data
-                .groups
-                .get(group)
+                .profiles
+                .get(&target.profile)
+                .and_then(|profile| profile.groups.get(group))
                 .and_then(|group| group.mods.iter().find(|member| member.id == target.mod_id))
         } else {
             self.state
@@ -256,16 +254,16 @@ mod missing_local_status_compaction_tests {
         let original = concat!(
             "Installation blocked: 2 enabled local files are missing.\n\n",
             "Relocate, disable or replace the files.\n\n",
-            "\\\\?\\C:\\mods\\alpha.pak — profile \"test\", group \"t\"\n\n",
+            "\\\\?\\C:\\mods\\alpha.pak — profile \"test\", folder \"t\"\n\n",
             "C:\\mods\\alpha.pak\n\n",
-            "C:\\mods\\beta.zip — profile \"test\", group \"t\"\n\n",
+            "C:\\mods\\beta.zip — profile \"test\", folder \"t\"\n\n",
             "C:\\mods\\beta.zip"
         );
         let expected = concat!(
             "Installation blocked: 2 enabled local files are missing.\n\n",
             "Relocate, disable or replace the files.\n\n",
-            "\\\\?\\C:\\mods\\alpha.pak — profile \"test\", group \"t\"\n\n",
-            "C:\\mods\\beta.zip — profile \"test\", group \"t\""
+            "\\\\?\\C:\\mods\\alpha.pak — profile \"test\", folder \"t\"\n\n",
+            "C:\\mods\\beta.zip — profile \"test\", folder \"t\""
         );
         assert_eq!(compact_missing_local_file_details(original), expected);
     }

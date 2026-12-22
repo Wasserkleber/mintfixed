@@ -13,22 +13,20 @@ pub(super) fn group_structure_changes(
     b: &Snapshot,
 ) {
     use std::collections::{BTreeMap, BTreeSet};
-    // A report may cover an entire shared group (including unattached members),
-    // or a single attachment in the active profile. Keep those scopes separate.
+    // A folder's contents and its row in the list are compared separately.
     let mut events = Vec::<Change>::new();
-    let mut shared_events = BTreeMap::<String, usize>::new();
-    let mut shared_removed = BTreeSet::<String>::new();
-    let mut shared_member_deltas = BTreeSet::<(String, String, String, bool)>::new();
-    shared_catalog_events(
+    let mut folder_events = BTreeMap::<String, usize>::new();
+    let mut deleted_ids = BTreeSet::<String>::new();
+    let mut member_deltas = BTreeSet::<(String, String, String, bool)>::new();
+    folder_content_events(
         a,
         b,
         &mut events,
-        &mut shared_events,
-        &mut shared_removed,
-        &mut shared_member_deltas,
+        &mut folder_events,
+        &mut deleted_ids,
+        &mut member_deltas,
     );
-    // Profile switching does not imply attaching or removing groups. Shared
-    // definitions can still have changed between the two verified installations.
+    // Rows of different profiles are not comparable.
     if a.profile != b.profile {
         changes.extend(events.into_iter().map(|change| (change, None)));
         return;
@@ -48,12 +46,12 @@ pub(super) fn group_structure_changes(
             {
                 continue;
             }
-            // A shared deletion gets a single report, not another detach row.
-            if !added && shared_removed.contains(group_id) {
+            // A deleted folder gets a single report.
+            if !added && deleted_ids.contains(group_id) {
                 continue;
             }
             let summary = format!("{}: {}", if added { "Added" } else { "Removed" }, row.label);
-            // Guard the full shared mod configuration, not just its name or
+            // Guard the full mod configuration, not just its name or
             // visible members. A renamed group still has the same stable ID.
             let find_digest = |snapshot: &Snapshot| -> Option<[u8; 32]> {
                 let mut groups = snapshot
@@ -141,19 +139,19 @@ pub(super) fn group_structure_changes(
             let attachment = attachments
                 .get(&(member.attachment.clone(), member.group.clone(), added))
                 .copied();
-            let shared = if (!added && shared_removed.contains(&member.group))
-                || shared_member_deltas.contains(&(
+            let contents = if (!added && deleted_ids.contains(&member.group))
+                || member_deltas.contains(&(
                     member.group.clone(),
                     member.id.clone(),
                     member.spec_key.clone(),
                     added,
                 )) {
-                shared_events.get(&member.group).copied()
+                folder_events.get(&member.group).copied()
             } else {
                 None
             };
             // An attachment takes precedence over a simultaneous membership edit.
-            if attachment.or(shared).is_some() {
+            if attachment.or(contents).is_some() {
                 effects.push((member, added));
             } else {
                 blocked.insert(member.spec_key.clone());
@@ -256,20 +254,27 @@ pub(super) fn group_structure_changes(
     changes.extend(events.into_iter().map(|change| (change, None)));
 }
 
-/// Changes to shared group definitions between the two snapshots: groups that were removed
-/// and members added to or removed from a shared group, whichever profile they reach.
-fn shared_catalog_events(
+/// Folders that were deleted between the two snapshots, and mods added to or removed from one.
+fn folder_content_events(
     a: &Snapshot,
     b: &Snapshot,
     events: &mut Vec<Change>,
-    shared_events: &mut std::collections::BTreeMap<String, usize>,
-    shared_removed: &mut std::collections::BTreeSet<String>,
-    shared_member_deltas: &mut std::collections::BTreeSet<(String, String, String, bool)>,
+    folder_events: &mut std::collections::BTreeMap<String, usize>,
+    deleted_ids: &mut std::collections::BTreeSet<String>,
+    member_deltas: &mut std::collections::BTreeSet<(String, String, String, bool)>,
 ) {
     use std::collections::BTreeSet;
     if let Some((old_catalog, new_catalog)) = a.group_catalog.as_ref().zip(b.group_catalog.as_ref())
     {
+        // Deleted folder -> the outermost folder deleted with it, which reports them all.
+        let deleted = deleted_folders(a, old_catalog, new_catalog);
         for previous in old_catalog {
+            if deleted
+                .get(&previous.id)
+                .is_some_and(|outer| outer != &previous.id)
+            {
+                continue;
+            }
             if old_catalog.iter().filter(|g| g.id == previous.id).count() != 1 {
                 continue;
             }
@@ -322,7 +327,7 @@ fn shared_catalog_events(
                                 candidate(
                                     if added { Kind::Added } else { Kind::Removed },
                                     format!(
-                                        "{}: {} (group {})",
+                                        "{}: {} (folder {})",
                                         if added { "Added" } else { "Removed" },
                                         member.label,
                                         current.name
@@ -344,7 +349,7 @@ fn shared_catalog_events(
                             member.label
                         ));
                         keys.insert(member.key.clone());
-                        shared_member_deltas.insert((
+                        member_deltas.insert((
                             previous.id.clone(),
                             member.id.clone(),
                             member.key.clone(),
@@ -352,17 +357,27 @@ fn shared_catalog_events(
                         ));
                     }
                 }
-                format!("Updated: Group: {}", current.name)
+                format!("Updated: Folder: {}", current.name)
             } else {
-                shared_removed.insert(previous.id.clone());
+                deleted_ids.insert(previous.id.clone());
                 for member in &previous.members {
                     details.push(member.label.clone());
                     keys.insert(member.key.clone());
                 }
-                format!("Deleted: Group: {}", previous.name)
+                for inner in old_catalog.iter().filter(|inner| {
+                    inner.id != previous.id && deleted.get(&inner.id) == Some(&previous.id)
+                }) {
+                    deleted_ids.insert(inner.id.clone());
+                    folder_events.insert(inner.id.clone(), events.len());
+                    for member in &inner.members {
+                        details.push(format!("{} (folder {})", member.label, inner.name));
+                        keys.insert(member.key.clone());
+                    }
+                }
+                format!("Deleted: Folder: {}", previous.name)
             };
             if current.is_none() || !details.is_empty() {
-                shared_events.insert(previous.id.clone(), events.len());
+                folder_events.insert(previous.id.clone(), events.len());
                 // A membership edit can be reverted when the earlier member
                 // list was recorded and still matches its fingerprint.
                 let before_mods = previous
@@ -395,6 +410,15 @@ fn shared_catalog_events(
                         action.member_actions = member_actions.unwrap_or_default();
                         Change::Reversible(Box::new(action))
                     }
+                    (None, Some(_))
+                        if let Some(edit) =
+                            restore_folder(a, old_catalog, &deleted, &previous.id) =>
+                    {
+                        let mut action = candidate(Kind::Removed, summary, edit).action;
+                        action.affected_mods = Some(details);
+                        action.affected_keys = keys;
+                        Change::Reversible(Box::new(action))
+                    }
                     _ => Change::GroupReport {
                         summary,
                         affected_mods: details,
@@ -405,4 +429,79 @@ fn shared_catalog_events(
             }
         }
     }
+}
+
+/// Every folder that is gone, with the outermost folder that was deleted around it (or itself).
+fn deleted_folders(
+    a: &Snapshot,
+    old: &[RecordedFolder],
+    new: &[RecordedFolder],
+) -> std::collections::BTreeMap<String, String> {
+    let gone = |id: &str| {
+        old.iter().filter(|group| group.id == id).count() == 1
+            && !new.iter().any(|group| group.id == id)
+    };
+    old.iter()
+        .filter(|group| gone(&group.id))
+        .map(|group| {
+            let row = a
+                .rows
+                .iter()
+                .find(|row| row.group_id.as_ref() == Some(&group.id));
+            let outer = row
+                .into_iter()
+                .flat_map(|row| a.folders_around(&row.id))
+                .map_while(|id| {
+                    let row = a.rows.iter().find(|row| row.id == id)?;
+                    row.group_id.as_ref().filter(|id| gone(id))
+                })
+                .last()
+                .unwrap_or(&group.id);
+            (group.id.clone(), outer.clone())
+        })
+        .collect()
+}
+
+/// The edit that brings `folder` back with everything deleted along with it, if all of it
+/// was recorded.
+fn restore_folder(
+    a: &Snapshot,
+    old: &[RecordedFolder],
+    deleted: &std::collections::BTreeMap<String, String>,
+    folder: &str,
+) -> Option<Edit> {
+    let rows: Vec<_> = a
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row.group_id
+                .as_ref()
+                .and_then(|id| deleted.get(id))
+                .is_some_and(|outer| outer == folder)
+        })
+        .collect();
+    let ids: Vec<_> = a.rows.iter().map(|row| row.id.clone()).collect();
+    // Folders inside are listed directly before the folder around them.
+    let (first, last) = (rows.first()?.0, rows.last()?.0);
+    let folders = rows
+        .into_iter()
+        .map(|(_, row)| {
+            let group = old
+                .iter()
+                .find(|group| Some(&group.id) == row.group_id.as_ref())?;
+            Some(DeletedFolder {
+                row: row.value.clone()?,
+                definition: group.definition.clone()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Edit::RestoreFolder {
+        profile: a.profile.clone(),
+        folders,
+        position: Position {
+            previous: position(&ids, first).previous,
+            next: position(&ids, last).next,
+        },
+    })
 }

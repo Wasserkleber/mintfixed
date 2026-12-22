@@ -5,7 +5,7 @@ use crate::providers::ModSpecification;
 
 #[test]
 fn enabling_legacy_group_dependency_is_profile_local() {
-    let mut data: ModData = serde_json::from_value(serde_json::json!({
+    let mut data: ModData = crate::state::from_shared(serde_json::json!({
         "active_profile": "A",
         "profiles": {
             "A": {"mods": [{"group_name": "tools", "enabled": false}]},
@@ -15,11 +15,15 @@ fn enabling_legacy_group_dependency_is_profile_local() {
             {"spec": {"url": "a"}, "required": false, "enabled": false},
             {"spec": {"url": "b"}, "required": false, "enabled": false}
         ]}}
-    }))
-    .unwrap();
+    }));
 
     assert!(data.enable_dependency("A", &ModSpecification::new("a".into())));
-    data.groups.get_mut("tools").unwrap().mods.swap(0, 1);
+    data.get_active_profile_mut()
+        .groups
+        .get_mut("tools")
+        .unwrap()
+        .mods
+        .swap(0, 1);
     let data: ModData = serde_json::from_value(serde_json::to_value(data).unwrap()).unwrap();
     for profile in ["A", "B"] {
         let mut mods = Vec::new();
@@ -37,7 +41,6 @@ fn test_for_each_mod() {
     let mod_1 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("a".to_string()),
         required: false,
         enabled: false,
@@ -47,7 +50,6 @@ fn test_for_each_mod() {
     let mod_2 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("b".to_string()),
         required: true,
         enabled: false,
@@ -57,7 +59,6 @@ fn test_for_each_mod() {
     let mod_3 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("c".to_string()),
         required: false,
         enabled: true,
@@ -70,12 +71,13 @@ fn test_for_each_mod() {
         profiles: [(
             "default".to_string(),
             ModProfile {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(mod_1),
                     ModOrGroup::Group {
+                        parent: None,
                         id: crate::state::new_id(),
-                        member_overrides: Default::default(),
                         group_name: "mg1".to_string(),
                         enabled: false,
                     },
@@ -83,7 +85,9 @@ fn test_for_each_mod() {
             },
         )]
         .into(),
-        groups: [(
+    }
+    .with_folders(
+        [(
             "mg1".to_string(),
             ModGroup {
                 tint_color: None,
@@ -93,7 +97,7 @@ fn test_for_each_mod() {
             },
         )]
         .into(),
-    };
+    );
 
     let mut counter = 0;
     mod_data.for_each_mod("default", |_| {
@@ -107,7 +111,6 @@ fn test_for_each_enabled_mod() {
     let mod_1 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("a".to_string()),
         required: false,
         enabled: false,
@@ -117,7 +120,6 @@ fn test_for_each_enabled_mod() {
     let mod_2 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("b".to_string()),
         required: true,
         enabled: false,
@@ -127,7 +129,6 @@ fn test_for_each_enabled_mod() {
     let mod_3 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("c".to_string()),
         required: false,
         enabled: true,
@@ -140,12 +141,13 @@ fn test_for_each_enabled_mod() {
         profiles: [(
             "default".to_string(),
             ModProfile {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(mod_1),
                     ModOrGroup::Group {
+                        parent: None,
                         id: crate::state::new_id(),
-                        member_overrides: Default::default(),
                         group_name: "mg1".to_string(),
                         enabled: true,
                     },
@@ -153,7 +155,9 @@ fn test_for_each_enabled_mod() {
             },
         )]
         .into(),
-        groups: [(
+    }
+    .with_folders(
+        [(
             "mg1".to_string(),
             ModGroup {
                 tint_color: None,
@@ -163,7 +167,7 @@ fn test_for_each_enabled_mod() {
             },
         )]
         .into(),
-    };
+    );
 
     let mut counter = 0;
     mod_data.for_each_enabled_mod("default", |_| {
@@ -177,7 +181,6 @@ fn test_any_mod() {
     let mod_1 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("a".to_string()),
         required: false,
         enabled: false,
@@ -187,7 +190,6 @@ fn test_any_mod() {
     let mod_2 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("b".to_string()),
         required: true,
         enabled: false,
@@ -197,7 +199,6 @@ fn test_any_mod() {
     let mod_3 = ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("c".to_string()),
         required: false,
         enabled: true,
@@ -210,12 +211,13 @@ fn test_any_mod() {
         profiles: [(
             "default".to_string(),
             ModProfile {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(mod_1),
                     ModOrGroup::Group {
+                        parent: None,
                         id: crate::state::new_id(),
-                        member_overrides: Default::default(),
                         group_name: "mg1".to_string(),
                         enabled: true,
                     },
@@ -223,7 +225,9 @@ fn test_any_mod() {
             },
         )]
         .into(),
-        groups: [(
+    }
+    .with_folders(
+        [(
             "mg1".to_string(),
             ModGroup {
                 tint_color: None,
@@ -233,7 +237,7 @@ fn test_any_mod() {
             },
         )]
         .into(),
-    };
+    );
 
     let any_required = mod_data.any_mod("default", |mc, _| mc.required);
     assert!(any_required);
@@ -245,7 +249,6 @@ fn global_bitfix_is_identical_in_every_profile() {
     data.bitfix_scripts.push(ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new("C:\\mods\\test.lua".into()),
         required: false,
         enabled: true,

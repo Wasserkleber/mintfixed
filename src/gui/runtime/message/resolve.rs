@@ -246,7 +246,6 @@ impl ResolveMods {
                                 global.push(ModConfig {
                                     id: crate::state::new_id(),
                                     description: None,
-                                    member_id: None,
                                     spec,
                                     required: false,
                                     enabled: true,
@@ -391,7 +390,6 @@ impl ResolveMods {
                                 ModOrGroup::Individual(ModConfig {
                                     id: crate::state::new_id(),
                                     description: None,
-                                    member_id: None,
                                     spec: if crate::providers::modio::pinned_file(
                                         &resolved_spec.url,
                                     )

@@ -45,53 +45,28 @@ pub(in crate::gui) struct CrashHistory {
     pub(in crate::gui) disable_request: Option<String>,
 }
 
-/// Disable every entry matching `matches` in every profile: individual entries
-/// directly, shared-group members at the group level, and any per-profile
-/// override that would turn a member back on. Returns how many profile entries
-/// were enabled before and are disabled now.
+/// Disable every entry matching `matches` in every profile, loose or in a folder. Returns how
+/// many entries were really on before and are disabled now.
 pub(in crate::gui) fn disable_mod_everywhere(
     data: &mut crate::state::ModData,
     matches: impl Fn(&crate::state::ModConfig) -> bool,
 ) -> usize {
     use crate::state::ModOrGroup;
-    let crate::state::ModData {
-        profiles, groups, ..
-    } = data;
     let mut changed = 0;
-    for profile in profiles.values_mut() {
-        for item in &mut profile.mods {
-            if let ModOrGroup::Individual(mc) = item
-                && mc.enabled
-                && matches(mc)
-            {
+    for profile in data.profiles.values_mut() {
+        let active = crate::state::folders::active_rows(&profile.mods);
+        for (item, active) in profile.mods.iter_mut().zip(active) {
+            let mods = match item {
+                ModOrGroup::Individual(mc) => std::slice::from_mut(mc),
+                ModOrGroup::Group { group_name, .. } => match profile.groups.get_mut(group_name) {
+                    Some(group) => group.mods.as_mut_slice(),
+                    None => continue,
+                },
+            };
+            for mc in mods.iter_mut().filter(|mc| mc.enabled && matches(mc)) {
                 mc.enabled = false;
-                changed += 1;
+                changed += usize::from(active);
             }
-        }
-    }
-    for (group_name, group) in groups.iter_mut() {
-        for member in group.mods.iter_mut().filter(|member| matches(member)) {
-            for profile in profiles.values_mut() {
-                for item in &mut profile.mods {
-                    if let ModOrGroup::Group {
-                        group_name: name,
-                        enabled,
-                        member_overrides,
-                        ..
-                    } = item
-                        && name == group_name
-                    {
-                        if *enabled && member_overrides.enabled(member) {
-                            changed += 1;
-                        }
-                        // Forget an enabling override; the group default is set below.
-                        if let Some(id) = &member.member_id {
-                            member_overrides.forget(id);
-                        }
-                    }
-                }
-            }
-            member.enabled = false;
         }
     }
     changed

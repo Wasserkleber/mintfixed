@@ -46,10 +46,8 @@ install again.
    local DLLs to the active profile. They are profile entries like any mod (a profile imported with
    DLLs in it shows them there too), but the Mods list does not show them and does not accept
    them, and PAK mods and Bitfix scripts never appear on this tab. A new DLL starts **untrusted**.
-   A DLL's switch on the tab works as on the Mods tab: for a member of a shared group it is this
-   profile's override, never the group itself. Removing a DLL removes it from this profile; for a
-   shared group's member the tab says so and asks first, as the Mods tab does, because every
-   profile using the group loses it. The tab hashes files on a worker thread (keyed by size and
+   A DLL's switch and removal on the tab work as on the Mods tab, also for a DLL in a folder, and
+   only affect this profile. The tab hashes files on a worker thread (keyed by size and
    mtime) and never in a frame.
 2. **Opt-in, per file.** The review dialog opens on its own for every newly added untrusted DLL,
    one after another, or from *Review…* on the tab. The user reads the warning, ticks the
@@ -211,7 +209,7 @@ start `pending`. The states (`mint_lib::native_manifest::LoadState`):
 A mapped DLL is not an initialized one: an API version mismatch or a failed `mint_mod_load` still
 means native code ran. Details carry file names and error texts, never paths.
 
-- The Native Mods tab keeps each kind of state apart per DLL: its switch and its group's switch
+- The Native Mods tab keeps each kind of state apart per DLL: its switch and its folder's switch
   in this profile, trust, whether the allowlist authorizes it (and whether that is the current
   file or an older copy), whether the copy is present, and the latest game start's outcome. The
   outcome is matched by installed name (case-insensitively) **and** SHA-256, so a result for an

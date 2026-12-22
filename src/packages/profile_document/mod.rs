@@ -1,8 +1,6 @@
 //! Profile JSON validation and import into persistent state.
-use crate::state::{
-    MemberOverrides, ModData_v0_1_0 as Data, ModGroup, ModOrGroup, ModProfile_v0_1_0 as Profile,
-};
-use std::collections::{BTreeMap, HashSet};
+use crate::state::{ModData_v0_1_0 as Data, ModGroup, ModOrGroup, ModProfile_v0_1_0 as Profile};
+use std::collections::BTreeMap;
 
 const PROFILE_FORMAT: &str = "mintfixed-profile-mod-list";
 const PROFILE_VERSION: u32 = 1;
@@ -15,6 +13,14 @@ pub(crate) struct ProfileExport {
     pub(crate) profile_name: String,
     pub(crate) mods: Vec<ModOrGroup>,
     pub(crate) groups: BTreeMap<String, ModGroup>,
+}
+
+/// Files exported before 0.5.0 keep a profile's own switches beside the folder's mods. Write
+/// them into the mods, and split a folder used twice, as the profile itself was converted.
+pub(crate) fn read_profile_json(bytes: &[u8]) -> Result<ProfileExport, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    crate::state::own_exported_folders(&mut value);
+    serde_json::from_value(value)
 }
 
 /// The ZIP wrapper has additional restrictions, but uses the same JSON schema.
@@ -55,12 +61,12 @@ pub(crate) fn validate_profile(
     for (name, group) in &doc.groups {
         if name.trim().is_empty() || group.mods.iter().any(|m| m.spec.url.trim().is_empty()) {
             if portable {
-                return Err(format!("Invalid group definition: {name}"));
+                return Err(format!("Invalid folder definition: {name}"));
             }
             if name.trim().is_empty() {
-                return Err("An exported group has no name".into());
+                return Err("An exported folder has no name".into());
             }
-            return Err(format!("Group \"{name}\" contains an empty mod URL"));
+            return Err(format!("Folder \"{name}\" contains an empty mod URL"));
         }
     }
     for entry in &doc.mods {
@@ -70,9 +76,9 @@ pub(crate) fn validate_profile(
             }
             ModOrGroup::Group { group_name, .. } if !doc.groups.contains_key(group_name) => {
                 return Err(if portable {
-                    format!("Profile refers to missing group: {group_name}")
+                    format!("Profile refers to missing folder: {group_name}")
                 } else {
-                    format!("Profile refers to missing group \"{group_name}\"")
+                    format!("Profile refers to missing folder \"{group_name}\"")
                 });
             }
             _ => {}
@@ -81,28 +87,26 @@ pub(crate) fn validate_profile(
     Ok(())
 }
 
-/// Canonical snapshot: exports retain disabled entries and per-profile overrides.
+/// Canonical snapshot: exports retain disabled entries.
 pub(crate) fn snapshot_profile(data: &Data, profile_name: &str) -> Result<ProfileExport, String> {
     let profile = data
         .profiles
         .get(profile_name)
         .ok_or("The active profile no longer exists")?;
-    let mut groups = BTreeMap::new();
-    for entry in &profile.mods {
-        if let ModOrGroup::Group { group_name, .. } = entry {
-            let group = data
-                .groups
-                .get(group_name)
-                .ok_or_else(|| format!("Profile refers to a missing group: {group_name}"))?;
-            groups.insert(group_name.clone(), group.clone());
+    if let Some(name) = profile.mods.iter().find_map(|entry| match entry {
+        ModOrGroup::Group { group_name, .. } if !profile.groups.contains_key(group_name) => {
+            Some(group_name)
         }
+        _ => None,
+    }) {
+        return Err(format!("Profile refers to a missing folder: {name}"));
     }
     let export = ProfileExport {
         format: PROFILE_FORMAT.into(),
         version: PROFILE_VERSION,
         profile_name: profile_name.to_owned(),
         mods: profile.mods.clone(),
-        groups,
+        groups: profile.groups.clone(),
     };
     validate_profile(&export, ProfileValidation::Json)?;
     Ok(export)
@@ -119,30 +123,13 @@ pub(crate) fn parse_profile(text: &str) -> Result<ProfileExport, String> {
         return Err("Profile JSON must not exceed 8 MiB".into());
     }
     let export: ProfileExport =
-        serde_json::from_str(text).map_err(|e| format!("Invalid profile JSON: {e}"))?;
+        read_profile_json(text.as_bytes()).map_err(|e| format!("Invalid profile JSON: {e}"))?;
     validate_profile(&export, ProfileValidation::Json)?;
     Ok(export)
 }
 
-fn unused_name(base: &str, reserved: &HashSet<String>) -> String {
-    if !reserved.contains(base) {
-        return base.to_owned();
-    }
-    let candidate = format!("{base} (imported)");
-    if !reserved.contains(&candidate) {
-        return candidate;
-    }
-    for suffix in 2.. {
-        let candidate = format!("{base} (imported {suffix})");
-        if !reserved.contains(&candidate) {
-            return candidate;
-        }
-    }
-    unreachable!()
-}
-
 /// Prepare all data before modifying the saved state. Existing profiles and
-/// shared groups are never overwritten. New IDs avoid cross-profile collisions.
+/// their folders are never overwritten. New IDs avoid cross-profile collisions.
 pub(crate) fn import_profile(
     data: &mut Data,
     text: &str,
@@ -155,73 +142,21 @@ pub(crate) fn import_profile(
     } else {
         requested_name
     };
-    // Match Group Management: require the user to resolve a profile-name conflict.
+    // Match Folder Settings: require the user to resolve a profile-name conflict.
     // Existing profiles must never be overwritten or silently renamed.
     if data.profiles.contains_key(base_name) {
         return Err("A profile with that name already exists.".into());
     }
     let profile_name = base_name.to_owned();
 
-    let mut used_groups: HashSet<String> = data.groups.keys().cloned().collect();
-    let mut group_names = BTreeMap::new();
-    let mut new_groups = BTreeMap::new();
-    for (old_name, original) in &export.groups {
-        let new_name = unused_name(old_name, &used_groups);
-        used_groups.insert(new_name.clone());
-        group_names.insert(old_name.clone(), new_name.clone());
-
-        let mut copy = original.clone();
-        copy.id = crate::state::new_id();
-        copy.mods = original
-            .mods
-            .iter()
-            .map(|mc| {
-                let mut copy = mc.duplicate();
-                copy.id = crate::state::new_id();
-                copy.member_id = mc.member_id.as_ref().map(|_| crate::state::new_id());
-                copy
-            })
-            .collect();
-        new_groups.insert(new_name, copy);
-    }
-
-    let mut entries = Vec::with_capacity(export.mods.len());
-    for entry in &export.mods {
-        match entry {
-            ModOrGroup::Individual(original) => {
-                let mut copied = original.duplicate();
-                copied.id = crate::state::new_id();
-                copied.member_id = None;
-                entries.push(ModOrGroup::Individual(copied));
-            }
-            ModOrGroup::Group {
-                group_name,
-                enabled,
-                member_overrides,
-                ..
-            } => {
-                let dest = &group_names[group_name]; // validated by parse_profile
-                let old_group = &export.groups[group_name];
-                let new_group = new_groups.get_mut(dest).expect("prepared group");
-                let mut overrides = MemberOverrides::default();
-                for (old, new) in old_group.mods.iter().zip(new_group.mods.iter_mut()) {
-                    overrides.set(new, member_overrides.enabled(old));
-                }
-                entries.push(ModOrGroup::Group {
-                    id: crate::state::new_id(),
-                    group_name: dest.clone(),
-                    enabled: *enabled,
-                    member_overrides: overrides,
-                });
-            }
-        }
-    }
-
-    let profile = Profile {
+    // Only the folders the profile uses, with fresh identities throughout.
+    let mut profile = Profile {
         id: crate::state::new_id(),
-        mods: entries,
+        mods: export.mods,
+        groups: export.groups,
     };
-    data.groups.extend(new_groups);
+    profile.tidy();
+    let profile = profile.duplicate();
     data.profiles.insert(profile_name.clone(), profile);
     data.active_profile = profile_name.clone();
     Ok(profile_name)

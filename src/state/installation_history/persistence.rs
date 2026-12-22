@@ -23,8 +23,10 @@ enum ReadError {
     Io(String),
     /// Written by a newer Mintfixed. Keep it untouched for that version.
     Newer(u32),
+    /// Written before the format changed. Moved aside, then history starts again.
+    Older(u32),
     /// Readable bytes that this version can't use: corrupt JSON, an
-    /// oversized file, invalid entries or an older schema.
+    /// oversized file or invalid entries.
     Unusable(String),
 }
 
@@ -36,6 +38,9 @@ impl ReadError {
                 "Installation history was written by a newer Mintfixed (schema {schema}); \
                  update Mintfixed to use it"
             ),
+            Self::Older(schema) => {
+                format!("Installation history schema {schema} is no longer supported")
+            }
             Self::Unusable(reason) => reason.clone(),
         }
     }
@@ -59,11 +64,7 @@ fn parse_history(bytes: &[u8]) -> Result<History, ReadError> {
         SCHEMA => serde_json::from_value(value)
             .map_err(|error| unusable(format!("Installation history is corrupt: {error}")))?,
         newer if newer > SCHEMA => return Err(ReadError::Newer(newer)),
-        older => {
-            return Err(unusable(format!(
-                "Installation history schema {older} is no longer supported"
-            )));
-        }
+        older => return Err(ReadError::Older(older)),
     };
     if history
         .entries
@@ -96,7 +97,15 @@ pub(super) fn read_history(dir: &Path) -> Result<History, String> {
     read_history_inner(dir).map_err(|error| error.message())
 }
 
-/// Read under the writer lock. An unusable file is moved aside (never deleted)
+/// Read for a lookup only. A file from an older version counts as empty until it is moved aside.
+pub(super) fn read_history_or_empty(dir: &Path) -> Result<History, String> {
+    match read_history_inner(dir) {
+        Err(ReadError::Older(_)) => Ok(History::default()),
+        result => result.map_err(|error| error.message()),
+    }
+}
+
+/// Read under the writer lock. An unusable or older file is moved aside (never deleted)
 /// and history starts again, instead of failing every later record forever.
 fn read_history_for_write(
     dir: &Path,
@@ -104,8 +113,13 @@ fn read_history_for_write(
 ) -> Result<History, String> {
     match read_history_inner(dir) {
         Ok(history) => Ok(history),
-        Err(ReadError::Unusable(reason)) => {
-            let moved = quarantine(dir)
+        Err(error @ (ReadError::Unusable(_) | ReadError::Older(_))) => {
+            let reason = error.message();
+            let label = match error {
+                ReadError::Older(_) => "old",
+                _ => "corrupt",
+            };
+            let moved = move_aside(dir, label)
                 .map_err(|error| format!("{reason}; could not move the file aside: {error}"))?;
             tracing::warn!(%reason, moved = %moved.display(), "Started a new installation history");
             Ok(History::default())
@@ -114,9 +128,9 @@ fn read_history_for_write(
     }
 }
 
-fn quarantine(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+fn move_aside(dir: &Path, label: &str) -> std::io::Result<std::path::PathBuf> {
     let stem = FILE_NAME.trim_end_matches(".json");
-    let tag = format!("corrupt-{}", history_now());
+    let tag = format!("{label}-{}", history_now());
     let mut target = dir.join(format!("{stem}.{tag}.json"));
     let mut attempt = 1;
     while target.exists() {
@@ -312,9 +326,6 @@ pub(in crate::state) fn record_with_context_policy(
         Some((version, mods)) if context.as_ref().and_then(|c| c.profile.as_ref()).is_some() => {
             let context = context.as_ref().expect("verified context");
             let id = context.profile.clone().expect("verified profile");
-            let shared_changed = data.is_some_and(|data| {
-                shared_groups::record_observed(&mut history, data, &id, version, history_now())
-            });
             let profile = scoped_baseline(&mods, context, false);
             let global = scoped_baseline(&mods, context, true);
             let previous = history.profiles.get(&id);
@@ -323,7 +334,7 @@ pub(in crate::state) fn record_with_context_policy(
                 && previous_global
                     .is_some_and(|p| p.mods == global.mods && p.context == global.context)
             {
-                return if pruned || shared_changed {
+                return if pruned {
                     save_bounded(dir, &mut history, policy)
                 } else {
                     Ok(())
@@ -344,9 +355,8 @@ pub(in crate::state) fn record_with_context_policy(
         _ => {
             // Disabled or unverified installations break the comparison chain.
             // Never compare selections without a verified profile identity.
-            let shared_changed = history.shared_groups.take().is_some();
             if history.profiles.is_empty() && history.global_baseline.is_none() {
-                return if pruned || shared_changed {
+                return if pruned {
                     save_bounded(dir, &mut history, policy)
                 } else {
                     Ok(())
@@ -514,7 +524,7 @@ pub(crate) fn historical_specs(
     dir: &Path,
 ) -> Result<Vec<crate::providers::ModSpecification>, String> {
     use crate::providers::{ModSpecification, modio};
-    let history = read_history(dir)?;
+    let history = read_history_or_empty(dir)?;
     let mut pins = std::collections::BTreeSet::new();
     for entry in &history.entries {
         if let Some(snapshot) = &entry.snapshot {
@@ -600,7 +610,6 @@ pub(crate) fn record_cache_update(
 
 /// Restore a profile configuration. Mods that follow "latest" and were updated
 /// since are pinned to the exact file installed at that point.
-/// Shared group changes also apply to other profiles using those definitions.
 pub(crate) fn restore_snapshot(
     state: &mut crate::state::State,
     expected: &Entry,
@@ -650,12 +659,10 @@ pub(crate) fn restore_snapshot(
     let profile_id = entry.profile_id.clone();
     prune_deleted_profiles(&mut history, &state.mod_data);
     let version = mint_lib::built_info::version().to_owned();
-    let active = profile_id.as_deref().ok_or("Missing profile identity")?;
-    shared_groups::record_observed(&mut history, &state.mod_data, active, &version, now);
-    let previous_observation = history.shared_groups.clone();
-    let before_groups = shared_groups::observe(&state.mod_data);
-    let after_groups = shared_groups::observe(&restored);
-    let mut shared_changes = shared_groups::differences(&before_groups, &after_groups);
+    let folder_changes = folder_changes::differences(
+        &folder_changes::observe(&state.mod_data),
+        &folder_changes::observe(&restored),
+    );
     let make_entry = |snapshot, note: &str, profile_id: Option<String>| Entry {
         id: 0,
         unix_seconds: now,
@@ -667,42 +674,7 @@ pub(crate) fn restore_snapshot(
         snapshot_note: Some(note.to_owned()),
         changed_keys: Vec::new(),
     };
-    // Back up each affected profile before changing any shared definitions.
-    let mut backups = Vec::new();
-    let mut completions = Vec::new();
-    for (name, profile) in &restored.profiles {
-        let id = profile_key(&profile.id);
-        if id == active {
-            continue;
-        }
-        let Some(change) = shared_changes.remove(&id) else {
-            continue;
-        };
-        let mut before = (**state.mod_data).clone();
-        before.active_profile = name.clone();
-        let other_backup = reversal::Snapshot::capture_data(&before)
-            .and_then(|snapshot| snapshot.complete_configuration_backup())
-            .ok_or("Affected profile cannot be completely backed up; restore cancelled")?;
-        let mut after = restored.clone();
-        after.active_profile = name.clone();
-        let other_restored = reversal::Snapshot::capture_data(&after)
-            .and_then(|snapshot| snapshot.configuration_backup())
-            .ok_or("Affected profile could not be captured")?;
-        backups.push(make_entry(
-            other_backup,
-            "Backup before restore",
-            Some(id.clone()),
-        ));
-        let mut completion = make_entry(other_restored, "Shared groups restored", Some(id));
-        completion.changes = change.changes;
-        completion.changed_keys = change.keys.into_iter().collect();
-        completions.push(completion);
-    }
-    backups.push(make_entry(
-        backup,
-        "Backup before restore",
-        profile_id.clone(),
-    ));
+    let backup = make_entry(backup, "Backup before restore", profile_id.clone());
     let mut restored_entry = make_entry(
         restored_snapshot,
         if locked == 0 {
@@ -713,10 +685,10 @@ pub(crate) fn restore_snapshot(
         profile_id.clone(),
     );
     changed_keys.extend(row_markers);
-    if let Some(change) = shared_changes.remove(active) {
-        // The shared-definition comparison covers member version/priority
+    {
+        // The folder comparison covers member version/priority
         // changes that the structural install delta cannot see.
-        for report in change.changes {
+        for report in folder_changes.changes {
             if let Change::GroupReport { summary, .. } = &report {
                 restore_changes.retain(|existing| {
                     !matches!(existing, Change::GroupReport { summary: old, .. } if old == summary)
@@ -724,7 +696,7 @@ pub(crate) fn restore_snapshot(
             }
             restore_changes.push(report);
         }
-        changed_keys.extend(change.keys);
+        changed_keys.extend(folder_changes.keys);
     }
     if restore_changes.is_empty() && !before.matches_configuration(&after) {
         restore_changes.push(recency::configuration_report(
@@ -738,14 +710,10 @@ pub(crate) fn restore_snapshot(
     changed_keys.sort();
     changed_keys.dedup();
     restored_entry.changed_keys = changed_keys;
-    completions.push(restored_entry);
-    let count = completions.len();
-    history.entries.extend(backups);
-    history.entries.extend(completions);
-    history.shared_groups = Some(after_groups);
+    history.entries.push(backup);
+    history.entries.push(restored_entry);
     let policy = state.config.installation_history_retention;
-    let (backup_bytes, restored_bytes) =
-        prepare_restore_records(&mut history, policy, count, previous_observation)?;
+    let (backup_bytes, restored_bytes) = prepare_restore_records(&mut history, policy, 1)?;
     write_history_bytes(&dir, &backup_bytes)?;
     let previous = std::mem::replace(&mut **state.mod_data, restored);
     if let Err(error) = state.mod_data.save() {
@@ -773,7 +741,6 @@ fn prepare_restore_records(
     history: &mut History,
     policy: HistoryRetention,
     count: usize,
-    previous_observation: Option<shared_groups::Observations>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let restored_bytes = bounded_bytes(history, policy, count * 2)?;
     let mut backup_history = history.clone();
@@ -785,7 +752,6 @@ fn prepare_restore_records(
     for backup in &mut backup_history.entries[start..] {
         backup.snapshot_note = Some("Backup before restore (completion not recorded)".into());
     }
-    backup_history.shared_groups = previous_observation;
     let backup_bytes = serde_json::to_vec(&backup_history).map_err(|error| error.to_string())?;
     if backup_bytes.len() > policy.byte_limit() {
         return Err("History storage limit reached; cannot create mandatory backup".into());
@@ -951,12 +917,24 @@ fn revert_actions(
         .try_get_active_profile()
         .map(|profile| profile_key(&profile.id))
         .ok_or("Active profile is missing")?;
-    let version = mint_lib::built_info::version().to_owned();
-    shared_groups::record_observed(&mut history, &previous, &active, &version, now);
+    // Profiles that once shared a folder have copies with the same IDs. Never undo one
+    // profile's change in another.
+    if actions.iter().any(|((id, ..), _)| {
+        history.position(*id).is_some_and(|index| {
+            let entry = &history.entries[index];
+            !entry.global && entry.profile_id.as_ref().is_some_and(|id| *id != active)
+        })
+    }) {
+        return Err("Switch to the original profile first".into());
+    }
     // Stage every inverse on a clone. No config or history is saved unless
     // all existing individual safety checks succeed.
     let mut restored = previous.clone();
-    for (_, action) in actions {
+    // Deleted folders last: mods moved out of them first leave the place they were moved to.
+    let (folders, others): (Vec<_>, Vec<_>) = actions
+        .iter()
+        .partition(|(_, action)| action.restores_folder());
+    for (_, action) in others.into_iter().chain(folders) {
         action
             .apply_to(state, &mut restored)
             .map_err(|error| format!("{}: {error}", action.summary))?;
@@ -966,24 +944,6 @@ fn revert_actions(
         **state.mod_data = previous;
         return Err(error.to_string());
     }
-    let before_groups = shared_groups::observe(&previous);
-    let after_groups = shared_groups::observe(&state.mod_data);
-    let mut shared_changes = shared_groups::differences(&before_groups, &after_groups);
-    shared_changes.remove(&active);
-    for (profile, change) in shared_changes {
-        history.entries.push(Entry {
-            id: 0,
-            unix_seconds: now,
-            mintfixed_version: version.clone(),
-            changes: change.changes,
-            profile_id: Some(profile),
-            global: false,
-            snapshot: None,
-            snapshot_note: Some("Shared group change reverted".into()),
-            changed_keys: change.keys.into_iter().collect(),
-        });
-    }
-    history.shared_groups = Some(after_groups);
     // Append a chronological recency event rather than moving the original
     // installation record (which would incorrectly promote unrelated mods).
     let (mut changed_keys, row_markers) =
@@ -1173,7 +1133,7 @@ mod restore_transaction_tests {
             ..Default::default()
         };
         let (before, after) =
-            prepare_restore_records(&mut history, HistoryRetention::default(), 1, None).unwrap();
+            prepare_restore_records(&mut history, HistoryRetention::default(), 1).unwrap();
         write_history_bytes(dir.path(), &before).unwrap();
         let reopened = read_history(dir.path()).unwrap();
         assert_eq!(reopened.entries.len(), 1);
@@ -1400,7 +1360,7 @@ mod identity_and_recovery_tests {
     }
 
     #[test]
-    fn invalid_entries_and_old_schemas_are_moved_aside() {
+    fn invalid_entries_are_moved_aside() {
         let dir = tempfile::tempdir().unwrap();
         let invalid = serde_json::json!({
             "schema": SCHEMA,
@@ -1408,19 +1368,37 @@ mod identity_and_recovery_tests {
         });
         fs::write(dir.path().join(FILE_NAME), invalid.to_string()).unwrap();
         assert!(load(dir.path()).unwrap().is_empty());
-        fs::write(
-            dir.path().join(FILE_NAME),
-            serde_json::json!({"schema": SCHEMA - 1, "entries": []}).to_string(),
-        )
-        .unwrap();
+        let moved = quarantined(dir.path());
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].starts_with("installation_history.corrupt-"));
+    }
+
+    #[test]
+    fn history_from_an_older_version_is_backed_up_and_starts_again_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = serde_json::json!({"schema": SCHEMA - 1, "entries": [
+            {"unix_seconds": 1, "mintfixed_version": "x", "profile_id": "p", "changes": [
+                {"Disabled": "Group: visual"}
+            ]}
+        ]})
+        .to_string();
+        fs::write(dir.path().join(FILE_NAME), &old).unwrap();
+        // Lookups before the first write find nothing, and leave the file alone.
+        assert!(historical_specs(dir.path()).unwrap().is_empty());
+        assert!(recent_changes(dir.path(), "p").is_ok());
+        assert!(quarantined(dir.path()).is_empty());
+
         assert!(load(dir.path()).unwrap().is_empty());
         let moved = quarantined(dir.path());
-        assert_eq!(moved.len(), 2);
-        assert!(
-            moved
-                .iter()
-                .all(|name| name.starts_with("installation_history.corrupt-"))
-        );
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].starts_with("installation_history.old-"));
+        assert_eq!(fs::read_to_string(dir.path().join(&moved[0])).unwrap(), old);
+
+        let mut history = read_history(dir.path()).unwrap();
+        history.entries.push(entry(1, "p"));
+        save_bounded(dir.path(), &mut history, HistoryRetention::default()).unwrap();
+        assert_eq!(load(dir.path()).unwrap().len(), 1);
+        assert_eq!(quarantined(dir.path()), moved);
     }
 
     #[test]

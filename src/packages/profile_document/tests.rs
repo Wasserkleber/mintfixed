@@ -9,20 +9,18 @@ fn mod_config(url: &str, priority: i32) -> ModConfig {
         spec: ModSpecification::new(url.into()),
         enabled: true,
         required: true,
-        member_id: Some(crate::state::new_id()),
         priority,
     }
 }
 
 fn sample() -> String {
     let mut member = mod_config("https://mod.io/g/drg/m/example", 12);
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut member, false);
+    member.enabled = false;
     let group = ModGroup {
         tint_color: None,
         id: crate::state::new_id(),
         mods: vec![member],
-        description: Some("Group description".into()),
+        description: Some("Folder description".into()),
     };
     let mut standalone = mod_config("C:\\mods\\custom.pak", 7);
     standalone.priority = 7;
@@ -32,10 +30,10 @@ fn sample() -> String {
         profile_name: "Example".into(),
         mods: vec![
             ModOrGroup::Group {
+                parent: None,
                 id: crate::state::new_id(),
                 group_name: "Tools".into(),
                 enabled: true,
-                member_overrides: overrides,
             },
             ModOrGroup::Individual(standalone),
         ],
@@ -52,17 +50,17 @@ fn shared_snapshot_json_export_preserves_disabled_mods_groups_and_overrides() {
     if let ModOrGroup::Group { enabled, .. } = &mut document.mods[0] {
         *enabled = false;
     } else {
-        panic!("expected group");
+        panic!("expected folder");
     }
     if let ModOrGroup::Individual(member) = &mut document.mods[1] {
         member.enabled = false;
     } else {
         panic!("expected individual");
     }
-    source.groups.extend(document.groups.clone());
     source.profiles.insert(
         "Example".into(),
         Profile {
+            groups: document.groups.clone(),
             id: crate::state::new_id(),
             mods: document.mods.clone(),
         },
@@ -77,19 +75,16 @@ fn shared_snapshot_json_export_preserves_disabled_mods_groups_and_overrides() {
     ));
     assert!(matches!(&roundtrip.mods[1], ModOrGroup::Individual(mc) if !mc.enabled));
     let group = &roundtrip.groups["Tools"];
-    assert!(group.mods[0].enabled);
-    assert!(
-        matches!(&roundtrip.mods[0], ModOrGroup::Group { member_overrides, .. }
-        if !member_overrides.enabled(&group.mods[0]))
-    );
+    assert!(matches!(&roundtrip.mods[0], ModOrGroup::Group { .. }
+        if !group.mods[0].enabled));
 
     let mut imported = Data::default();
     import_profile(&mut imported, &json, "Restored").unwrap();
     let attached = &imported.profiles["Restored"].mods;
-    let group = &imported.groups["Tools"];
+    let group = &imported.get_active_profile().groups["Tools"];
     assert!(
-        matches!(&attached[0], ModOrGroup::Group { enabled: false, member_overrides, .. }
-        if !member_overrides.enabled(&group.mods[0]))
+        matches!(&attached[0], ModOrGroup::Group { enabled: false, .. }
+        if !group.mods[0].enabled)
     );
     assert!(matches!(&attached[1], ModOrGroup::Individual(mc) if !mc.enabled));
 }
@@ -121,8 +116,8 @@ fn preserves_order_settings_and_overrides_with_new_ids() {
     let profile = &data.profiles[&created];
     assert_eq!(data.active_profile, created);
     assert_eq!(profile.mods.len(), 2);
-    let group = &data.groups["Tools"];
-    assert_eq!(group.description.as_deref(), Some("Group description"));
+    let group = &data.get_active_profile().groups["Tools"];
+    assert_eq!(group.description.as_deref(), Some("Folder description"));
     assert_ne!(group.id, old.groups["Tools"].id);
     assert_ne!(group.mods[0].id, old.groups["Tools"].mods[0].id);
     assert_eq!(group.mods[0].priority, 12);
@@ -132,15 +127,11 @@ fn preserves_order_settings_and_overrides_with_new_ids() {
         Some("Original mod description")
     );
     match &profile.mods[0] {
-        ModOrGroup::Group {
-            group_name,
-            member_overrides,
-            ..
-        } => {
+        ModOrGroup::Group { group_name, .. } => {
             assert_eq!(group_name, "Tools");
-            assert!(!member_overrides.enabled(&group.mods[0]));
+            assert!(!group.mods[0].enabled);
         }
-        _ => panic!("first item should be a group"),
+        _ => panic!("first item should be a folder"),
     }
     match &profile.mods[1] {
         ModOrGroup::Individual(mc) => {
@@ -161,17 +152,12 @@ fn preserves_order_settings_and_overrides_with_new_ids() {
 fn disabled_group_and_mods_survive_profile_json_import() {
     let mut document = parse_profile(&sample()).unwrap();
     document.groups.get_mut("Tools").unwrap().mods[0].enabled = false;
-    if let ModOrGroup::Group {
-        enabled,
-        member_overrides,
-        ..
-    } = &mut document.mods[0]
-    {
+    if let ModOrGroup::Group { enabled, .. } = &mut document.mods[0] {
         *enabled = false;
         let member = &mut document.groups.get_mut("Tools").unwrap().mods[0];
-        member_overrides.set(member, true);
+        member.enabled = true;
     } else {
-        panic!("expected group reference");
+        panic!("expected folder reference");
     }
     if let ModOrGroup::Individual(member) = &mut document.mods[1] {
         member.enabled = false;
@@ -182,11 +168,10 @@ fn disabled_group_and_mods_survive_profile_json_import() {
     let json = serde_json::to_string(&document).unwrap();
     import_profile(&mut data, &json, "Restored").unwrap();
     let profile = &data.profiles["Restored"];
-    let group = &data.groups["Tools"];
-    assert!(!group.mods[0].enabled);
+    let group = &data.get_active_profile().groups["Tools"];
     assert!(
-        matches!(&profile.mods[0], ModOrGroup::Group { enabled: false, member_overrides, .. }
-        if member_overrides.enabled(&group.mods[0]))
+        matches!(&profile.mods[0], ModOrGroup::Group { enabled: false, .. }
+        if group.mods[0].enabled)
     );
     assert!(matches!(&profile.mods[1], ModOrGroup::Individual(member) if !member.enabled));
 }
@@ -198,7 +183,7 @@ fn repeat_import_requires_new_profile_name_and_preserves_existing_state() {
     let created = import_profile(&mut data, &input, "Example").unwrap();
     assert_eq!(created, "Example");
     let old_profile_count = data.profiles.len();
-    let old_group_count = data.groups.len();
+    let old_group_count = data.get_active_profile().groups.len();
     let old_active_profile = data.active_profile.clone();
     let old_profile_id = data.profiles["Example"].id.clone();
 
@@ -207,24 +192,22 @@ fn repeat_import_requires_new_profile_name_and_preserves_existing_state() {
     // An empty name also resolves to the exported name, and must be checked.
     assert_eq!(import_profile(&mut data, &input, "").unwrap_err(), error);
     assert_eq!(data.profiles.len(), old_profile_count);
-    assert_eq!(data.groups.len(), old_group_count);
+    assert_eq!(data.get_active_profile().groups.len(), old_group_count);
     assert_eq!(data.active_profile, old_active_profile);
     assert_eq!(data.profiles["Example"].id, old_profile_id);
 
-    // Explicitly choosing another profile name succeeds; conflicting shared
-    // group names still get unique names, preserving the original groups.
+    // Another profile name succeeds, and folder names never collide between profiles.
     let imported = import_profile(&mut data, &input, "Example (second)").unwrap();
     assert_eq!(imported, "Example (second)");
-    assert!(data.groups.contains_key("Tools"));
-    assert!(data.groups.contains_key("Tools (imported)"));
+    assert!(data.get_active_profile().groups.contains_key("Tools"));
     assert!(matches!(&data.profiles["Example (second)"].mods[0],
-        ModOrGroup::Group { group_name, .. } if group_name == "Tools (imported)"));
+        ModOrGroup::Group { group_name, .. } if group_name == "Tools"));
 }
 #[test]
 fn rejects_malformed_json_without_mutating_state() {
     let mut data = Data::default();
     let before_profiles = data.profiles.len();
-    let before_groups = data.groups.len();
+    let before_groups = data.get_active_profile().groups.len();
     assert!(
         import_profile(
             &mut data,
@@ -235,5 +218,19 @@ fn rejects_malformed_json_without_mutating_state() {
     );
     assert!(import_profile(&mut data, r#"{"format":"mintfixed-profile-mod-list","version":1,"profile_name":"X","mods":[{"group_name":"missing","enabled":true}],"groups":{}}"#, "").is_err());
     assert_eq!(data.profiles.len(), before_profiles);
-    assert_eq!(data.groups.len(), before_groups);
+    assert_eq!(data.get_active_profile().groups.len(), before_groups);
+}
+
+#[test]
+fn files_exported_while_folders_were_shared_keep_their_switches() {
+    let json = r#"{"format":"mintfixed-profile-mod-list","version":1,"profile_name":"Old","mods":[
+        {"group_name":"T","enabled":true,"member_overrides":{"m":false}},
+        {"group_name":"T","enabled":true}],
+        "groups":{"T":{"mods":[{"spec":{"url":"a.pak"},"required":false,"enabled":true,"member_id":"m"}]}}}"#;
+    let mut data = Data::default();
+    import_profile(&mut data, json, "").unwrap();
+    let profile = data.get_active_profile();
+    assert_eq!(profile.groups.len(), 2);
+    assert!(!profile.groups["T"].mods[0].enabled);
+    assert!(profile.groups["T (2)"].mods[0].enabled);
 }

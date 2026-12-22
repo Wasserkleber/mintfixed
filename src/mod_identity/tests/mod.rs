@@ -14,7 +14,6 @@ fn member(url: &str) -> ModConfig {
         description: None,
         spec: spec(url),
         required: false,
-        member_id: None,
         enabled: true,
         priority: 0,
     }
@@ -55,10 +54,10 @@ fn unknown_versions_are_pending_not_guessed_from_similar_names() {
     let data = Data {
         bitfix_scripts: Vec::new(),
         active_profile: "p".into(),
-        groups: BTreeMap::new(),
         profiles: BTreeMap::from([(
             "p".into(),
             ModProfile_v0_1_0 {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(member("https://mod.io/g/drg/m/example")),
@@ -108,6 +107,7 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
         profiles: BTreeMap::from([(
             "p".into(),
             ModProfile_v0_1_0 {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(member("https://mod.io/g/drg/m/old-slug#123/10")),
@@ -115,7 +115,6 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
                 ],
             },
         )]),
-        groups: BTreeMap::new(),
     };
     let issues = ProfileIssues::collect(&issues_data, "p", &store);
     assert_eq!(issues.version_conflicts.len(), 1);
@@ -145,6 +144,7 @@ fn readding_latest_or_its_pin_promotes_disabled_standalone_but_other_versions_re
     let mut existing = member(latest);
     existing.enabled = false;
     let mut profile = ModProfile_v0_1_0 {
+        groups: Default::default(),
         id: crate::state::new_id(),
         mods: vec![ModOrGroup::Individual(existing)],
     };
@@ -190,6 +190,7 @@ fn renamed_local_copies_match_and_edits_invalidate_identity() {
     let revision = store.metadata_revision();
     assert_eq!(Artifact::cached(&store, &a), Artifact::cached(&store, &b));
     let mut profile = ModProfile_v0_1_0 {
+        groups: Default::default(),
         id: crate::state::new_id(),
         mods: vec![ModOrGroup::Individual(member(&a.url))],
     };
@@ -200,6 +201,7 @@ fn renamed_local_copies_match_and_edits_invalidate_identity() {
     assert_ne!(revision, store.metadata_revision());
     assert_ne!(Artifact::cached(&store, &a), Artifact::cached(&store, &b));
     let mut profile = ModProfile_v0_1_0 {
+        groups: Default::default(),
         id: crate::state::new_id(),
         mods: vec![ModOrGroup::Individual(member(&a.url))],
     };
@@ -221,15 +223,16 @@ fn readding_moves_to_top_removes_old_copies_and_preserves_other_versions_and_gro
     old.priority = 42;
     old.required = true;
     let mut profile = ModProfile_v0_1_0 {
+        groups: Default::default(),
         id: crate::state::new_id(),
         mods: vec![
             ModOrGroup::Individual(member("unrelated")),
             ModOrGroup::Individual(old),
             ModOrGroup::Group {
+                parent: None,
                 id: crate::state::new_id(),
                 group_name: "Tools".into(),
                 enabled: true,
-                member_overrides: Default::default(),
             },
             ModOrGroup::Individual(member(pin)),
             ModOrGroup::Individual(member(different)),
@@ -254,35 +257,27 @@ fn readding_moves_to_top_removes_old_copies_and_preserves_other_versions_and_gro
 
 #[test]
 fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
-    use crate::state::{MemberOverrides, ModGroup};
+    use crate::state::ModGroup;
     let old = "https://mod.io/g/drg/m/example#123/99";
     let new = "https://mod.io/g/drg/m/example#123/10";
     let other = "https://mod.io/g/drg/m/other#456/99";
     let mut data = Data {
         bitfix_scripts: Vec::new(),
         active_profile: "p".into(),
-        groups: BTreeMap::from([(
-            "Shared".into(),
-            ModGroup {
-                id: crate::state::new_id(),
-                description: None,
-                tint_color: None,
-                mods: vec![member(old), member(other)],
-            },
-        )]),
         profiles: BTreeMap::from([
             (
                 "p".into(),
                 ModProfile_v0_1_0 {
+                    groups: Default::default(),
                     id: crate::state::new_id(),
                     mods: vec![
                         ModOrGroup::Individual(member(old)),
                         ModOrGroup::Individual(member(new)),
                         ModOrGroup::Group {
+                            parent: None,
                             id: crate::state::new_id(),
                             group_name: "Shared".into(),
                             enabled: true,
-                            member_overrides: MemberOverrides::default(),
                         },
                     ],
                 },
@@ -290,17 +285,27 @@ fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
             (
                 "q".into(),
                 ModProfile_v0_1_0 {
+                    groups: Default::default(),
                     id: crate::state::new_id(),
                     mods: vec![ModOrGroup::Group {
+                        parent: None,
                         id: crate::state::new_id(),
                         group_name: "Shared".into(),
                         enabled: true,
-                        member_overrides: MemberOverrides::default(),
                     }],
                 },
             ),
         ]),
-    };
+    }
+    .with_folders(BTreeMap::from([(
+        "Shared".into(),
+        ModGroup {
+            id: crate::state::new_id(),
+            description: None,
+            tint_color: None,
+            mods: vec![member(old), member(other)],
+        },
+    )]));
     let conflict = VersionConflict {
         mod_id: 123,
         name: "Example".into(),
@@ -329,7 +334,7 @@ fn keep_newest_version_only_disables_older_entries_in_selected_profile() {
             .collect::<Vec<_>>(),
         [old, other]
     );
-    assert!(data.groups["Shared"].mods[0].enabled);
+    assert!(data.profiles["q"].groups["Shared"].mods[0].enabled);
     assert_eq!(data.profiles["p"].mods.len(), 3);
     assert_eq!(
         disable_older_version_entries(&mut data, "p", &conflict, 10, lookup),
@@ -387,10 +392,10 @@ fn pak_fix_losing_to_its_mod_is_reported_and_repaired() {
     let mut data = Data {
         bitfix_scripts: Vec::new(),
         active_profile: "p".into(),
-        groups: BTreeMap::new(),
         profiles: BTreeMap::from([(
             "p".into(),
             ModProfile_v0_1_0 {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(fix.clone()),

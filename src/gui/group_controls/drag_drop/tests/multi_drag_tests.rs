@@ -1,7 +1,7 @@
 use super::*;
 
 fn sample() -> Data {
-    serde_json::from_value(serde_json::json!({
+    crate::state::from_shared(serde_json::json!({
         "active_profile": "A",
         "profiles": {"A": {"mods": [
             {"spec": {"url": "a"}, "required": false, "enabled": true},
@@ -14,7 +14,6 @@ fn sample() -> Data {
             {"spec": {"url": "already"}, "required": false, "enabled": true}
         ]}}
     }))
-    .unwrap()
 }
 
 fn selected_ids(data: &Data) -> Vec<String> {
@@ -55,7 +54,7 @@ fn noncontiguous_mods_move_into_group_in_original_order() {
             .unwrap(),
         (2, 0)
     );
-    let urls = data.groups["Dest"]
+    let urls = data.get_active_profile().groups["Dest"]
         .mods
         .iter()
         .map(|mc| mc.spec.url.as_str())
@@ -104,7 +103,13 @@ fn existing_destination_duplicate_is_skipped_but_other_mod_moves() {
     let dir = tempfile::tempdir().unwrap();
     let store = ModStore::new(dir.path(), &Default::default()).unwrap();
     let mut data = sample();
-    data.groups.get_mut("Dest").unwrap().mods[0].spec.url = "a".into();
+    data.get_active_profile_mut()
+        .groups
+        .get_mut("Dest")
+        .unwrap()
+        .mods[0]
+        .spec
+        .url = "a".into();
     let ids = selected_ids(&data);
     let source = Drag {
         profile: "A".into(),
@@ -135,7 +140,7 @@ fn existing_destination_duplicate_is_skipped_but_other_mod_moves() {
             .any(|item| { matches!(item, ModOrGroup::Individual(mc) if mc.spec.url == "a") })
     );
     assert_eq!(
-        data.groups["Dest"]
+        data.get_active_profile().groups["Dest"]
             .mods
             .iter()
             .map(|mc| mc.spec.url.as_str())
@@ -173,7 +178,7 @@ fn whole_batch_restores_with_one_undo() {
     let mut history = crate::gui::edit_history::ModEditHistory::new(&before, 0);
     history.sync(&data, 1);
     let mut wrapped = crate::state::config::ConfigWrapper::memory(
-        crate::state::VersionAnnotatedModData::V0_3_0(data),
+        crate::state::VersionAnnotatedModData::V0_5_0(data),
     );
     history.restore(&mut wrapped, false).unwrap();
     assert_eq!(

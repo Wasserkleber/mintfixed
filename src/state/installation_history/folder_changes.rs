@@ -1,9 +1,9 @@
-//! Shared configuration observations are separate from verified installations.
+//! Edits to the active profile's folders, for the record of a restore.
 use super::*;
 use crate::state::{ModData_v0_1_0, ModOrGroup};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Eq)]
 struct ObservedMember {
     id: String,
     key: String,
@@ -11,38 +11,36 @@ struct ObservedMember {
     digest: [u8; 32],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Eq)]
 pub(super) struct ObservedGroup {
     name: String,
     members: Vec<ObservedMember>,
-    attachments: BTreeMap<String, Vec<String>>,
+    attachments: Vec<String>,
 }
 
 pub(super) type Observations = BTreeMap<String, ObservedGroup>;
 
 pub(super) fn observe(data: &ModData_v0_1_0) -> Observations {
-    data.groups
+    let Some(profile) = data.try_get_active_profile() else {
+        return Default::default();
+    };
+    profile
+        .groups
         .iter()
         .map(|(name, group)| {
-            let mut attachments = BTreeMap::<String, Vec<String>>::new();
-            for profile in data.profiles.values() {
-                for row in &profile.mods {
-                    if let ModOrGroup::Group { id, group_name, .. } = row
-                        && group_name == name
-                    {
-                        attachments
-                            .entry(profile_key(&profile.id))
-                            .or_default()
-                            .push(id.clone());
-                    }
-                }
-            }
+            let attachments = profile
+                .mods
+                .iter()
+                .filter(
+                    |row| matches!(row, ModOrGroup::Group { group_name, .. } if group_name == name),
+                )
+                .map(|row| row.id().to_owned())
+                .collect();
             let members = group
                 .mods
                 .iter()
                 .filter(|mc| !crate::bitfix::is_patch_spec(&mc.spec))
                 .map(|mc| {
-                    // Generated override IDs are not shared definition changes.
                     let fields = (
                         &mc.spec,
                         mc.enabled,
@@ -77,12 +75,9 @@ pub(super) struct ProfileChanges {
     pub(super) keys: BTreeSet<String>,
 }
 
-pub(super) fn differences(
-    before: &Observations,
-    after: &Observations,
-) -> BTreeMap<String, ProfileChanges> {
+pub(super) fn differences(before: &Observations, after: &Observations) -> ProfileChanges {
     let ids: BTreeSet<_> = before.keys().chain(after.keys()).collect();
-    let mut result = BTreeMap::<String, ProfileChanges>::new();
+    let mut result = ProfileChanges::default();
     for id in ids {
         let old = before.get(id);
         let new = after.get(id);
@@ -112,7 +107,7 @@ pub(super) fn differences(
             }
         }
         let summary = format!(
-            "{}: Group: {}",
+            "{}: Folder: {}",
             match (old, new) {
                 (None, _) => "Added",
                 (_, None) => "Deleted",
@@ -125,64 +120,20 @@ pub(super) fn differences(
             affected_mods: labels.into_iter().collect(),
             affected_keys: keys.iter().cloned().collect(),
         };
-        let profiles: BTreeSet<_> = old
+        result.changes.push(report);
+        result.keys.extend(keys);
+        for attachment in old
             .into_iter()
             .chain(new)
-            .flat_map(|g| g.attachments.keys())
-            .collect();
-        for profile in profiles {
-            let entry = result.entry(profile.clone()).or_default();
-            entry.changes.push(report.clone());
-            entry.keys.extend(keys.iter().cloned());
-            for attachment in old
-                .into_iter()
-                .chain(new)
-                .filter_map(|g| g.attachments.get(profile))
-                .flatten()
-            {
-                for (member, key) in &affected {
-                    entry.keys.insert(recency::row_marker(
-                        key,
-                        &format!("group:{attachment}:{member}"),
-                    ));
-                }
+            .flat_map(|group| &group.attachments)
+        {
+            for (member, key) in &affected {
+                result.keys.insert(recency::row_marker(
+                    key,
+                    &format!("group:{attachment}:{member}"),
+                ));
             }
         }
     }
     result
-}
-
-/// Report changes in inactive profiles on the next verified installation,
-/// without changing their last verified selection or claiming they were installed.
-pub(super) fn record_observed(
-    history: &mut History,
-    data: &ModData_v0_1_0,
-    active: &str,
-    version: &str,
-    now: u64,
-) -> bool {
-    let current = observe(data);
-    if history.shared_groups.as_ref() == Some(&current) {
-        return false;
-    }
-    if let Some(previous) = history.shared_groups.as_ref() {
-        let live: BTreeSet<_> = data.profiles.values().map(|p| profile_key(&p.id)).collect();
-        for (profile, change) in differences(previous, &current) {
-            if profile != active && live.contains(&profile) {
-                history.entries.push(Entry {
-                    id: 0,
-                    unix_seconds: now,
-                    mintfixed_version: version.to_owned(),
-                    changes: change.changes,
-                    profile_id: Some(profile),
-                    global: false,
-                    snapshot: None,
-                    snapshot_note: Some("Shared groups changed".into()),
-                    changed_keys: change.keys.into_iter().collect(),
-                });
-            }
-        }
-    }
-    history.shared_groups = Some(current);
-    true
 }

@@ -89,7 +89,7 @@ use crate::Dirs;
 use crate::gui::find_string::searchable_text;
 use crate::mod_lints::{LintId, LintReport, SplitAssetPair};
 use crate::providers::ProviderError;
-use crate::state::{MemberOverrides, SortingConfig};
+use crate::state::SortingConfig;
 use crate::{
     MintError,
     integrate::uninstall,
@@ -302,7 +302,8 @@ pub struct App {
     consolidation: Option<settings::consolidation::Consolidation>,
     modio_texture_handle: Option<egui::TextureHandle>,
     open_profiles: HashSet<String>,
-    pending_group_mod_removal: Option<PendingGroupModRemoval>,
+    pending_folder_removal: Option<PendingFolderRemoval>,
+    pending_folder_rename: Option<dialogs::folder_rename::FolderRename>,
     recent_crash: Option<crash_notice::RecentCrash>,
     #[cfg(all(feature = "hook", target_os = "windows"))]
     startup_crash_reporter_update: crash_reporter_update::StartupUpdate,
@@ -503,8 +504,15 @@ mod status_feedback_tests {
     }
 }
 
-// Identify a group member by its stable entry ID, not its current row position.
-struct PendingGroupModRemoval {
+/// A folder with mods, waiting for confirmation before it is removed.
+struct PendingFolderRemoval {
+    profile: String,
+    row_id: String,
+}
+
+/// A mod in a folder, by its stable ID rather than its current position.
+struct FolderModRemoval {
+    profile: String,
     group_name: String,
     mod_id: String,
     mod_name: String,
@@ -577,7 +585,8 @@ impl App {
             consolidation,
             modio_texture_handle: None,
             open_profiles: Default::default(),
-            pending_group_mod_removal: None,
+            pending_folder_removal: None,
+            pending_folder_rename: None,
             recent_crash,
             #[cfg(all(feature = "hook", target_os = "windows"))]
             startup_crash_reporter_update,
@@ -600,7 +609,6 @@ impl App {
 }
 
 fn sorted_mod_indices<'a>(
-    overrides: Option<&MemberOverrides>,
     mods: impl IntoIterator<Item = Option<&'a ModConfig>>,
     config: Option<&SortingConfig>,
     get_info: impl Fn(&ModSpecification) -> Option<ModInfo>,
@@ -614,7 +622,7 @@ fn sorted_mod_indices<'a>(
         })
         .collect();
     if let Some(config) = config {
-        let compare = sort_mods(config, overrides);
+        let compare = sort_mods(config);
         // Group entries separate independently sorted runs and retain their positions.
         for run in entries.split_mut(|(_, mc, _)| mc.is_none()) {
             run.sort_by(|(_, a, info_a), (_, b, info_b)| {
@@ -714,7 +722,6 @@ fn sorted_recent_indices<'a>(
 type ModListEntry<'a> = (&'a ModConfig, Option<&'a ModInfo>);
 fn sort_mods<'a>(
     config: &'a SortingConfig,
-    overrides: Option<&'a MemberOverrides>,
 ) -> impl Fn(ModListEntry, ModListEntry) -> Ordering + 'a {
     move |(mc_a, info_a), (mc_b, info_b)| {
         fn map_cmp<V, M, F>(a: &V, b: &V, map: F) -> Ordering
@@ -739,7 +746,7 @@ fn sort_mods<'a>(
         });
         let mut order = match config.sort_category {
             SortBy::Enabled => {
-                let enabled = |mc: &ModConfig| overrides.map_or(mc.enabled, |o| o.enabled(mc));
+                let enabled = |mc: &ModConfig| mc.enabled;
                 enabled(mc_a).cmp(&enabled(mc_b))
             }
             SortBy::Name => name_order,

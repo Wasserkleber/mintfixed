@@ -34,7 +34,8 @@ pub(in crate::gui) fn can_start(app: &App) -> bool {
         && app.resolve_state.resolve_mod_rid.is_none()
         && app.resolve_state.pending_replacement_addition.is_none()
         && app.pending_group_files == 0
-        && app.pending_group_mod_removal.is_none()
+        && app.pending_folder_removal.is_none()
+        && app.pending_folder_rename.is_none()
         && app
             .window_provider_parameters
             .as_ref()
@@ -313,7 +314,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
         ui.separator();
         match &state {
             Consolidation::Recovering(_) => { ui.horizontal(|ui| { ui.spinner(); ui.label("Recovering previous local mod move…"); }); }
-            Consolidation::Scanning(_) => { ui.horizontal(|ui| { ui.spinner(); ui.label("Scanning all profiles and groups…"); }); }
+            Consolidation::Scanning(_) => { ui.horizontal(|ui| { ui.spinner(); ui.label("Scanning all profiles and folders…"); }); }
             Consolidation::Preview(plan) => {
                 ui.label("Move referenced local PAK and ZIP files into your configured mods folder.");
                 ui.add_space(4.0);

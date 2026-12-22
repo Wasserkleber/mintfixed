@@ -39,7 +39,7 @@ pub(super) fn group_picker_button(
     let label = format!(
         "{}    ",
         if selected.is_empty() {
-            "Choose group"
+            "Choose folder"
         } else {
             selected
         }

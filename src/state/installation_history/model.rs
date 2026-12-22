@@ -180,7 +180,7 @@ pub(crate) enum Change {
         from: usize,
         to: usize,
     },
-    // A shared-group edit is diagnostic: reversing it would affect other profiles.
+    // Diagnostic only: this edit has no safe automatic reversal.
     GroupReport {
         summary: String,
         affected_mods: Vec<String>,
@@ -316,8 +316,6 @@ pub(super) struct History {
     pub(super) global_baseline: Option<ProfileBaseline>,
     #[serde(default)]
     pub(super) dll_baselines: std::collections::BTreeMap<String, DllBaseline>,
-    #[serde(default)]
-    pub(super) shared_groups: Option<super::shared_groups::Observations>,
     // Never reused, even after the entry that held an ID is pruned.
     #[serde(default)]
     pub(super) next_id: u64,
@@ -352,7 +350,6 @@ impl Default for History {
             profiles: Default::default(),
             global_baseline: None,
             dll_baselines: Default::default(),
-            shared_groups: None,
             next_id: 1,
         }
     }

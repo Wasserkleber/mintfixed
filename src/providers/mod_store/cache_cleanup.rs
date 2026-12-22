@@ -14,7 +14,7 @@ impl ModStore {
         &self,
         live_specs: &[ModSpecification],
     ) -> Result<usize, ProviderError> {
-        info!("Cache cleanup started: checking referenced mods across profiles and groups");
+        info!("Cache cleanup started: checking referenced mods across profiles and folders");
         let fail = |reason: String| {
             error!("Cache cleanup failed: {reason}");
             ProviderError::CacheCleanupFailed { reason }

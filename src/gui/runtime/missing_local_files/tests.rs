@@ -9,7 +9,6 @@ fn member(path: &str) -> ModConfig {
         description: Some("Preserve this".into()),
         enabled: false,
         required: true,
-        member_id: None,
         priority: 7,
     }
 }
@@ -37,7 +36,7 @@ fn detects_missing_group_and_standalone_paths_but_keeps_settings() {
         .unwrap()
         .mods
         .push(ModOrGroup::Individual(member(&missing)));
-    data.groups.insert(
+    data.get_active_profile_mut().groups.insert(
         "Imported tools".into(),
         ModGroup {
             id: crate::state::new_id(),
@@ -55,17 +54,20 @@ fn detects_missing_group_and_standalone_paths_but_keeps_settings() {
         .unwrap()
         .mods
         .push(ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
             group_name: "Imported tools".into(),
             enabled: false,
-            member_overrides: Default::default(),
         });
     let missing_paths = profile_missing_paths(&data, "default");
     assert_eq!(missing_paths.len(), 2);
     assert!(missing_paths.contains(&missing));
     assert!(missing_paths.contains(&group_missing));
-    assert!(!data.groups["Imported tools"].mods[0].enabled);
-    assert_eq!(data.groups["Imported tools"].mods[0].priority, 7);
+    assert!(!data.get_active_profile().groups["Imported tools"].mods[0].enabled);
+    assert_eq!(
+        data.get_active_profile().groups["Imported tools"].mods[0].priority,
+        7
+    );
 }
 
 #[test]
@@ -75,40 +77,44 @@ fn relocating_imported_group_preserves_ids_settings_and_other_groups() {
         std::env::temp_dir().join(format!("mintfixed-{}.pak", crate::state::new_id()));
     std::fs::write(&replacement, b"test file").unwrap();
     let mut data = Data::default();
-    data.groups.insert(
-        "Imported".into(),
-        ModGroup {
-            id: crate::state::new_id(),
-            tint_color: None,
-            description: None,
-            mods: vec![member(&missing)],
-        },
-    );
-    data.groups.insert(
-        "Other".into(),
-        ModGroup {
-            id: crate::state::new_id(),
-            tint_color: None,
-            description: None,
-            mods: vec![member(&missing)],
-        },
-    );
-    let original_id = data.groups["Imported"].mods[0].id.clone();
+    let group = || ModGroup {
+        mods: vec![member(&missing)],
+        ..Default::default()
+    };
+    let profile = data.get_active_profile_mut();
+    for name in ["Other", "Imported", "Inside"] {
+        crate::state::attach_group(profile, name, group());
+    }
+    // "Inside" was imported as part of "Imported".
+    crate::state::folders::move_folder(&mut profile.mods, 0, Some(1), 0).unwrap();
+    let original_id = data.get_active_profile().groups["Imported"].mods[0]
+        .id
+        .clone();
     let updated = relocate(
         &mut data,
-        &Origin::Group("Imported".into()),
+        &Origin::Group {
+            profile: "default".into(),
+            name: "Imported".into(),
+        },
         &missing,
         &replacement,
     )
     .unwrap();
-    assert_eq!(updated, 1);
-    let relocated = &data.groups["Imported"].mods[0];
+    assert_eq!(updated, 2);
+    assert_eq!(
+        data.get_active_profile().groups["Inside"].mods[0].spec.url,
+        replacement.to_string_lossy()
+    );
+    let relocated = &data.get_active_profile().groups["Imported"].mods[0];
     assert_eq!(relocated.spec.url, replacement.to_string_lossy());
     assert_eq!(relocated.id, original_id);
     assert_eq!(relocated.priority, 7);
     assert!(!relocated.enabled);
     assert!(relocated.required);
-    assert_eq!(data.groups["Other"].mods[0].spec.url, missing);
+    assert_eq!(
+        data.get_active_profile().groups["Other"].mods[0].spec.url,
+        missing
+    );
     std::fs::remove_file(&replacement).unwrap();
 }
 
@@ -124,7 +130,7 @@ fn relocating_profile_updates_only_its_members_and_referenced_groups() {
         .unwrap()
         .mods
         .push(ModOrGroup::Individual(member(&old)));
-    data.groups.insert(
+    data.get_active_profile_mut().groups.insert(
         "Used by import".into(),
         ModGroup {
             id: crate::state::new_id(),
@@ -133,24 +139,28 @@ fn relocating_profile_updates_only_its_members_and_referenced_groups() {
             mods: vec![member(&old)],
         },
     );
-    data.groups.insert(
-        "Unrelated".into(),
-        ModGroup {
-            id: crate::state::new_id(),
-            tint_color: None,
-            description: None,
-            mods: vec![member(&old)],
-        },
-    );
+    data.profiles
+        .entry("Unrelated".into())
+        .or_default()
+        .groups
+        .insert(
+            "Unrelated".into(),
+            ModGroup {
+                id: crate::state::new_id(),
+                tint_color: None,
+                description: None,
+                mods: vec![member(&old)],
+            },
+        );
     data.profiles
         .get_mut("default")
         .unwrap()
         .mods
         .push(ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
             group_name: "Used by import".into(),
             enabled: true,
-            member_overrides: Default::default(),
         });
     let changed = relocate(
         &mut data,
@@ -161,10 +171,17 @@ fn relocating_profile_updates_only_its_members_and_referenced_groups() {
     .unwrap();
     assert_eq!(changed, 2);
     assert_eq!(
-        data.groups["Used by import"].mods[0].spec.url,
+        data.get_active_profile().groups["Used by import"].mods[0]
+            .spec
+            .url,
         replacement.to_string_lossy()
     );
-    assert_eq!(data.groups["Unrelated"].mods[0].spec.url, old);
+    assert_eq!(
+        data.profiles["Unrelated"].groups["Unrelated"].mods[0]
+            .spec
+            .url,
+        old
+    );
     let standalone = match &data.profiles["default"].mods[0] {
         ModOrGroup::Individual(member) => member,
         _ => panic!("expected an individual mod"),
@@ -217,27 +234,21 @@ fn automatic_relocation_preserves_group_members_and_does_not_guess() {
     std::fs::write(&target, b"mod").unwrap();
     let old = r"C:\AnotherPC\Mods\mod.pak";
     let mut data = Data::default();
-    data.groups.insert(
-        "Imported".into(),
-        ModGroup {
-            id: crate::state::new_id(),
-            tint_color: None,
-            description: None,
+    for name in ["Other", "Imported"] {
+        let group = ModGroup {
             mods: vec![member(old)],
-        },
-    );
-    data.groups.insert(
-        "Other".into(),
-        ModGroup {
-            id: crate::state::new_id(),
-            tint_color: None,
-            description: None,
-            mods: vec![member(old)],
-        },
-    );
-    let id = data.groups["Imported"].mods[0].id.clone();
+            ..Default::default()
+        };
+        crate::state::attach_group(data.get_active_profile_mut(), name, group);
+    }
+    let id = data.get_active_profile().groups["Imported"].mods[0]
+        .id
+        .clone();
     let mut notice = Notice {
-        origin: Origin::Group("Imported".into()),
+        origin: Origin::Group {
+            profile: "default".into(),
+            name: "Imported".into(),
+        },
         paths: vec![old.into()],
         error: None,
         scan_error: None,
@@ -250,16 +261,27 @@ fn automatic_relocation_preserves_group_members_and_does_not_guess() {
     assert!(apply_matches(&mut notice, &mut data, &matches));
     assert!(notice.paths.is_empty());
     assert_eq!(
-        data.groups["Imported"].mods[0].spec.url,
+        data.get_active_profile().groups["Imported"].mods[0]
+            .spec
+            .url,
         target.to_string_lossy()
     );
-    assert_eq!(data.groups["Imported"].mods[0].id, id);
-    assert_eq!(data.groups["Imported"].mods[0].priority, 7);
-    assert!(!data.groups["Imported"].mods[0].enabled);
-    assert_eq!(data.groups["Other"].mods[0].spec.url, old);
+    assert_eq!(data.get_active_profile().groups["Imported"].mods[0].id, id);
+    assert_eq!(
+        data.get_active_profile().groups["Imported"].mods[0].priority,
+        7
+    );
+    assert!(!data.get_active_profile().groups["Imported"].mods[0].enabled);
+    assert_eq!(
+        data.get_active_profile().groups["Other"].mods[0].spec.url,
+        old
+    );
 
     let mut ambiguous = Notice {
-        origin: Origin::Group("Other".into()),
+        origin: Origin::Group {
+            profile: "default".into(),
+            name: "Other".into(),
+        },
         paths: vec![old.into()],
         error: None,
         scan_error: None,
@@ -272,7 +294,10 @@ fn automatic_relocation_preserves_group_members_and_does_not_guess() {
     assert!(!apply_matches(&mut ambiguous, &mut data, &duplicates));
     assert_eq!(ambiguous.paths, vec![old]);
     assert_eq!(ambiguous.ambiguous[old], 2);
-    assert_eq!(data.groups["Other"].mods[0].spec.url, old);
+    assert_eq!(
+        data.get_active_profile().groups["Other"].mods[0].spec.url,
+        old
+    );
 }
 
 #[test]

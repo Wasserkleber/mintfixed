@@ -1,5 +1,5 @@
 //! Local mod path classification and missing-file diagnostics without UI dependencies.
-use crate::state::{ModData_v0_1_0 as Data, ModGroup, ModOrGroup};
+use crate::state::{ModConfig, ModData_v0_1_0 as Data, ModOrGroup};
 use std::{collections::BTreeSet, path::Path};
 
 pub(crate) fn looks_like_local_path(value: &str) -> bool {
@@ -28,10 +28,8 @@ pub(crate) fn is_missing_local_path(value: &str) -> bool {
     looks_like_local_path(value) && !Path::new(value).exists()
 }
 
-pub(crate) fn group_missing_paths(group: &ModGroup) -> Vec<String> {
-    group
-        .mods
-        .iter()
+pub(crate) fn missing_paths<'a>(mods: impl IntoIterator<Item = &'a ModConfig>) -> Vec<String> {
+    mods.into_iter()
         .map(|member| member.spec.url.as_str())
         .filter(|path| is_missing_local_path(path))
         .map(str::to_owned)
@@ -53,8 +51,8 @@ pub(crate) fn profile_missing_paths(data: &Data, profile_name: &str) -> Vec<Stri
                 }
             }
             ModOrGroup::Group { group_name, .. } => {
-                if let Some(group) = data.groups.get(group_name) {
-                    missing.extend(group_missing_paths(group));
+                if let Some(group) = profile.groups.get(group_name) {
+                    missing.extend(missing_paths(&group.mods));
                 }
             }
         }

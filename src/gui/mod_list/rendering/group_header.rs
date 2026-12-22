@@ -80,7 +80,7 @@ fn palette_button(
     }
 
     if !ui.memory(|memory| memory.is_popup_open(popup_id)) {
-        return (response.on_hover_text("Group color"), None);
+        return (response.on_hover_text("Folder color"), None);
     }
     if !ui.is_rect_visible(response.rect) {
         ui.memory_mut(|memory| memory.close_popup());
@@ -243,7 +243,7 @@ mod group_palette_interaction_tests {
                                 ui.set_min_width(ui.available_width());
                                 let rows = std::array::from_fn(|index| {
                                     ui.horizontal(|ui| {
-                                        ui.label(format!("Group {index}"));
+                                        ui.label(format!("Folder {index}"));
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
@@ -274,7 +274,7 @@ mod group_palette_interaction_tests {
                 });
             },
         );
-        result.expect("rendered group palettes")
+        result.expect("rendered folder palettes")
     }
 
     fn context() -> egui::Context {

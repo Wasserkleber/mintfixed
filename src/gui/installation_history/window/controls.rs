@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn history_categories_preserve_group_classification() {
         let change = Change::GroupReport {
-            summary: "Added: Group: Test".into(),
+            summary: "Added: Folder: Test".into(),
             affected_mods: vec!["logger.pak (disabled)".into()],
             affected_keys: vec![],
         };

@@ -6,7 +6,6 @@ fn mod_config(name: &str) -> ModConfig {
     ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new(name.to_owned()),
         enabled: true,
         required: false,
@@ -81,15 +80,15 @@ fn sorting_preserves_group_boundaries_and_manual_order() {
     ];
     let before = serde_json::to_value(&mods).unwrap();
     assert_eq!(
-        sorted_mod_indices(None, entries, Some(&sorting(SortBy::Name, false)), |_| None),
+        sorted_mod_indices(entries, Some(&sorting(SortBy::Name, false)), |_| None),
         [0, 2, 1, 3, 4, 6, 5, 7]
     );
     assert_eq!(
-        sorted_mod_indices(None, entries, Some(&sorting(SortBy::Name, true)), |_| None),
+        sorted_mod_indices(entries, Some(&sorting(SortBy::Name, true)), |_| None),
         [0, 1, 2, 3, 4, 5, 6, 7]
     );
     assert_eq!(
-        sorted_mod_indices(None, entries, None, |_| panic!(
+        sorted_mod_indices(entries, None, |_| panic!(
             "Manual order must not query metadata"
         )),
         (0..entries.len()).collect::<Vec<_>>()
@@ -139,11 +138,10 @@ fn all_sort_categories_support_both_directions_and_missing_metadata() {
         for direction in [false, true] {
             let config = sorting(category, direction);
             let calls = std::cell::Cell::new(0);
-            let order =
-                sorted_mod_indices(None, [Some(&zulu), Some(&alpha)], Some(&config), |spec| {
-                    calls.set(calls.get() + 1);
-                    metadata(spec)
-                });
+            let order = sorted_mod_indices([Some(&zulu), Some(&alpha)], Some(&config), |spec| {
+                calls.set(calls.get() + 1);
+                metadata(spec)
+            });
             // The default Enabled direction (true) puts enabled mods first.
             let expected = match (category, direction) {
                 (SortBy::Enabled, true) => [1, 0],
@@ -153,20 +151,16 @@ fn all_sort_categories_support_both_directions_and_missing_metadata() {
             };
             assert_eq!(order, expected, "{category:?}, direction={direction}");
             assert_eq!(calls.get(), 2);
-            let order = sorted_mod_indices(
-                None,
-                [Some(&zulu), None, Some(&alpha)],
-                Some(&config),
-                |_| None,
-            );
+            let order =
+                sorted_mod_indices([Some(&zulu), None, Some(&alpha)], Some(&config), |_| None);
             assert_eq!(order, [0, 1, 2]);
-            assert!(sorted_mod_indices(None, [], Some(&config), |_| None).is_empty());
+            assert!(sorted_mod_indices([], Some(&config), |_| None).is_empty());
             assert_eq!(
-                sorted_mod_indices(None, [None, None], Some(&config), |_| None),
+                sorted_mod_indices([None, None], Some(&config), |_| None),
                 [0, 1]
             );
             assert_eq!(
-                sorted_mod_indices(None, [Some(&alpha), Some(&alpha)], Some(&config), |_| None),
+                sorted_mod_indices([Some(&alpha), Some(&alpha)], Some(&config), |_| None),
                 [0, 1]
             );
         }
@@ -215,7 +209,6 @@ fn adjacent_mods_sort_with_one_missing_metadata() {
         for (direction, expected) in [(false, normal), (true, reversed)] {
             for mods in [[&known, &missing], [&missing, &known]] {
                 let order = sorted_mod_indices(
-                    None,
                     mods.map(Some),
                     Some(&sorting(category, direction)),
                     |spec| (spec.url == known.spec.url).then(|| metadata.clone()),
@@ -255,12 +248,10 @@ fn adjacent_mods_sort_with_both_missing_metadata() {
     ] {
         for (direction, expected) in [(false, normal), (true, reversed)] {
             for mods in [[&alpha, &zulu], [&zulu, &alpha]] {
-                let order = sorted_mod_indices(
-                    None,
-                    mods.map(Some),
-                    Some(&sorting(category, direction)),
-                    |_| None,
-                );
+                let order =
+                    sorted_mod_indices(mods.map(Some), Some(&sorting(category, direction)), |_| {
+                        None
+                    });
                 let sorted_urls: Vec<_> = order
                     .iter()
                     .map(|&index| mods[index].spec.url.as_str())
@@ -376,30 +367,36 @@ fn grouped_profile_renders_every_sort_mode_after_reload() {
         ModOrGroup::Individual(zulu.duplicate()),
         ModOrGroup::Individual(alpha.duplicate()),
         ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
-            member_overrides: Default::default(),
             group_name: "Group".into(),
             enabled: true,
         },
         ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
-            member_overrides: Default::default(),
             group_name: "Empty".into(),
             enabled: false,
         },
     ];
-    test.app.state.mod_data.groups.insert(
-        "Group".into(),
-        ModGroup {
-            tint_color: None,
-            id: crate::state::new_id(),
-            description: None,
-            mods: vec![zulu, alpha],
-        },
-    );
     test.app
         .state
         .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Group".into(),
+            ModGroup {
+                tint_color: None,
+                id: crate::state::new_id(),
+                description: None,
+                mods: vec![zulu, alpha],
+            },
+        );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
         .groups
         .insert("Empty".into(), ModGroup::default());
     test.app.state.mod_data.save().unwrap();
@@ -416,7 +413,7 @@ fn grouped_profile_renders_every_sort_mode_after_reload() {
                 !output.shapes.iter().any(|shape| matches!(
                     &shape.shape, egui::Shape::Text(text) if text.galley.text() == "Empty"
                 )),
-                "Empty groups must not render in sorted mode"
+                "Empty folders must not render in sorted mode"
             );
             assert_eq!(
                 serde_json::to_value(&*test.app.state.mod_data).unwrap(),
@@ -446,22 +443,27 @@ fn sorted_group_toggle_preserves_identical_standalone_entry() {
         .unwrap()
         .mods = vec![
         ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
-            member_overrides: Default::default(),
             group_name: "Group".into(),
             enabled: true,
         },
         ModOrGroup::Individual(alpha.duplicate()),
     ];
-    test.app.state.mod_data.groups.insert(
-        "Group".into(),
-        ModGroup {
-            tint_color: None,
-            id: crate::state::new_id(),
-            description: None,
-            mods: vec![zulu, alpha],
-        },
-    );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Group".into(),
+            ModGroup {
+                tint_color: None,
+                id: crate::state::new_id(),
+                description: None,
+                mods: vec![zulu, alpha],
+            },
+        );
     let second_profile = test.app.state.mod_data.profiles["default"].duplicate();
     test.app
         .state
@@ -483,7 +485,7 @@ fn sorted_group_toggle_preserves_identical_standalone_entry() {
             ))
             .count(),
         0,
-        "An identical standalone entry and group member should not warn"
+        "An identical standalone entry and folder member should not warn"
     );
     // The toggle now paints a rounded rectangular track and a square thumb.
     // Locate the enabled track on zulu's row, not the old circular thumb.
@@ -507,12 +509,17 @@ fn sorted_group_toggle_preserves_identical_standalone_entry() {
                 .abs()
                 .total_cmp(&(b.y - zulu_rect.center().y).abs())
         })
-        .expect("Group member toggle track is rendered");
+        .expect("Folder member toggle track is rendered");
     test.click(toggle_pos);
-    assert!(test.app.state.mod_data.groups["Group"].mods[0].enabled);
-    assert!(test.app.state.mod_data.groups["Group"].mods[1].enabled);
+    assert!(!test.app.state.mod_data.get_active_profile().groups["Group"].mods[0].enabled);
+    assert!(test.app.state.mod_data.get_active_profile().groups["Group"].mods[1].enabled);
     let reloaded = State::init(Dirs::from_path(test.directory.path()).unwrap()).unwrap();
-    assert_eq!(reloaded.mod_data.groups["Group"].mods.len(), 2);
+    assert_eq!(
+        reloaded.mod_data.get_active_profile().groups["Group"]
+            .mods
+            .len(),
+        2
+    );
     for (profile, expected) in [("default", false), ("second", true)] {
         let mut includes_zulu = false;
         reloaded.mod_data.for_each_enabled_mod(profile, |mc| {
@@ -529,8 +536,7 @@ fn flat_sort_crosses_group_boundaries_and_respects_effective_enablement() {
     let alpha = test.local_mod("a-first.pak");
     let mut zulu = test.local_mod("z-last.pak");
     let disabled = test.local_mod("b-disabled.pak");
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut zulu, false);
+    zulu.enabled = false;
     test.app
         .state
         .mod_data
@@ -539,33 +545,43 @@ fn flat_sort_crosses_group_boundaries_and_respects_effective_enablement() {
         .unwrap()
         .mods = vec![
         ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
             group_name: "Tools".into(),
             enabled: true,
-            member_overrides: overrides,
         },
         ModOrGroup::Individual(standalone),
         ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
             group_name: "Off".into(),
             enabled: false,
-            member_overrides: Default::default(),
         },
     ];
-    test.app.state.mod_data.groups.insert(
-        "Tools".into(),
-        ModGroup {
-            mods: vec![zulu, alpha],
-            ..Default::default()
-        },
-    );
-    test.app.state.mod_data.groups.insert(
-        "Off".into(),
-        ModGroup {
-            mods: vec![disabled],
-            ..Default::default()
-        },
-    );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Tools".into(),
+            ModGroup {
+                mods: vec![zulu, alpha],
+                ..Default::default()
+            },
+        );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Off".into(),
+            ModGroup {
+                mods: vec![disabled],
+                ..Default::default()
+            },
+        );
     let before = serde_json::to_value(&*test.app.state.mod_data).unwrap();
     test.app.update_sorting_config(Some(SortBy::Name), false);
     let output = test.frame(vec![]);
@@ -598,26 +614,31 @@ fn flat_sorted_group_badge_is_inline() {
         .unwrap()
         .mods = vec![
         ModOrGroup::Group {
+            parent: None,
             id: crate::state::new_id(),
-            group_name: "Inline group".into(),
+            group_name: "Inline folder".into(),
             enabled: true,
-            member_overrides: Default::default(),
         },
         ModOrGroup::Individual(standalone),
     ];
-    test.app.state.mod_data.groups.insert(
-        "Inline group".into(),
-        ModGroup {
-            mods: vec![member],
-            tint_color: Some("red".into()),
-            ..Default::default()
-        },
-    );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Inline folder".into(),
+            ModGroup {
+                mods: vec![member],
+                tint_color: Some("red".into()),
+                ..Default::default()
+            },
+        );
     let before = serde_json::to_value(&*test.app.state.mod_data).unwrap();
     test.app.update_sorting_config(Some(SortBy::Name), false);
     let output = test.frame(vec![]);
     let name = text_rect(&output, "a-inline.pak");
-    let badge = text_rect(&output, "Inline group");
+    let badge = text_rect(&output, "Inline folder");
     assert!(
         badge.left() >= name.right(),
         "badge must follow the mod name"
@@ -648,18 +669,23 @@ fn flat_sort_restores_collapsed_manual_groups() {
         .get_mut("default")
         .unwrap()
         .mods = vec![ModOrGroup::Group {
+        parent: None,
         id: crate::state::new_id(),
         group_name: "Collapsed".into(),
         enabled: true,
-        member_overrides: Default::default(),
     }];
-    test.app.state.mod_data.groups.insert(
-        "Collapsed".into(),
-        ModGroup {
-            mods: vec![member],
-            ..Default::default()
-        },
-    );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Collapsed".into(),
+            ModGroup {
+                mods: vec![member],
+                ..Default::default()
+            },
+        );
     let before = serde_json::to_value(&*test.app.state.mod_data).unwrap();
     let has_member =
         |output: &egui::FullOutput| {
@@ -690,18 +716,23 @@ fn flat_sort_move_preserves_effective_enabled_state() {
         .get_mut("default")
         .unwrap()
         .mods = vec![ModOrGroup::Group {
+        parent: None,
         id: crate::state::new_id(),
         group_name: "Off".into(),
         enabled: false,
-        member_overrides: Default::default(),
     }];
-    test.app.state.mod_data.groups.insert(
-        "Off".into(),
-        ModGroup {
-            mods: vec![member],
-            ..Default::default()
-        },
-    );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Off".into(),
+            ModGroup {
+                mods: vec![member],
+                ..Default::default()
+            },
+        );
     let second = test.app.state.mod_data.profiles["default"].duplicate();
     test.app
         .state
@@ -719,7 +750,11 @@ fn flat_sort_move_preserves_effective_enabled_state() {
         &test.app.state.store,
     )
     .unwrap();
-    assert!(test.app.state.mod_data.groups["Off"].mods.is_empty());
+    assert!(
+        test.app.state.mod_data.get_active_profile().groups["Off"]
+            .mods
+            .is_empty()
+    );
     assert!(
         matches!(&test.app.state.mod_data.profiles["default"].mods[1], ModOrGroup::Individual(mc) if mc.id == id && !mc.enabled)
     );
@@ -807,15 +842,20 @@ fn dropping_files_on_closed_group_prepends_batch_and_opens_it() {
     let existing = test.local_mod("existing.pak");
     let a = test.local_mod("a.pak").spec;
     let b = test.local_mod("b.pak").spec;
-    test.app.state.mod_data.groups.insert(
-        "Tools".into(),
-        ModGroup {
-            tint_color: None,
-            id: crate::state::new_id(),
-            description: None,
-            mods: vec![existing],
-        },
-    );
+    test.app
+        .state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .insert(
+            "Tools".into(),
+            ModGroup {
+                tint_color: None,
+                id: crate::state::new_id(),
+                description: None,
+                mods: vec![existing],
+            },
+        );
     test.app
         .state
         .mod_data
@@ -823,10 +863,10 @@ fn dropping_files_on_closed_group_prepends_batch_and_opens_it() {
         .get_mut("default")
         .unwrap()
         .mods = vec![ModOrGroup::Group {
+        parent: None,
         id: crate::state::new_id(),
         group_name: "Tools".into(),
         enabled: true,
-        member_overrides: Default::default(),
     }];
     test.frame(vec![]);
     group_controls::add_files(
@@ -836,7 +876,7 @@ fn dropping_files_on_closed_group_prepends_batch_and_opens_it() {
         group_controls::GroupFilePosition::Start,
         Ok(vec![a.clone(), b.clone()]),
     );
-    let mods = &test.app.state.mod_data.groups["Tools"].mods;
+    let mods = &test.app.state.mod_data.get_active_profile().groups["Tools"].mods;
     assert_eq!((&mods[0].spec, &mods[1].spec), (&a, &b));
     assert!(
         test.app
@@ -845,4 +885,161 @@ fn dropping_files_on_closed_group_prepends_batch_and_opens_it() {
     );
     test.frame(vec![]);
     assert!(test.app.groups_to_open.is_empty());
+}
+
+/// "Outer" with one mod and "Inner" with one mod, both at the top level.
+fn two_folders(test: &mut TestApp) {
+    let rows = ["Outer", "Inner"].map(|name| {
+        let member = test.local_mod(&format!("{}.pak", name.to_lowercase()));
+        test.app
+            .state
+            .mod_data
+            .get_active_profile_mut()
+            .groups
+            .insert(
+                name.into(),
+                ModGroup {
+                    mods: vec![member],
+                    ..Default::default()
+                },
+            );
+        ModOrGroup::Group {
+            parent: None,
+            id: crate::state::new_id(),
+            group_name: name.into(),
+            enabled: true,
+        }
+    });
+    let profile = test.app.state.mod_data.profiles.get_mut("default").unwrap();
+    profile.mods = rows.into();
+}
+
+fn row_parent(test: &TestApp, name: &str) -> Option<String> {
+    let rows = &test.app.state.mod_data.profiles["default"].mods;
+    let index = rows.iter().position(
+        |row| matches!(row, ModOrGroup::Group { group_name, .. } if group_name == name),
+    )?;
+    let around = crate::state::folders::parent_index(rows, index)?;
+    match &rows[around] {
+        ModOrGroup::Group { group_name, .. } => Some(group_name.clone()),
+        ModOrGroup::Individual(_) => None,
+    }
+}
+
+fn drag_row(test: &mut TestApp, from: &str, to: impl Fn(egui::Rect) -> egui::Pos2) {
+    let output = test.frame(vec![]);
+    let source = text_rect(&output, from);
+    let rows = &test.app.state.mod_data.profiles["default"].mods;
+    let index = rows
+        .iter()
+        .position(|row| matches!(row, ModOrGroup::Group { group_name, .. } if group_name == from))
+        .unwrap();
+    let drag = Drag::for_folder_move("default", index, rows[index].id());
+    let end = to(text_rect(&output, "Outer"));
+    // Press on the row and carry it, exactly as the grip does.
+    test.frame(vec![
+        egui::Event::PointerMoved(source.center()),
+        egui::Event::PointerButton {
+            pos: source.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    egui::DragAndDrop::set_payload(&test.context, drag);
+    test.frame(vec![egui::Event::PointerMoved(end)]);
+    test.frame(vec![egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    test.frame(vec![]);
+}
+
+#[test]
+fn dragging_a_folder_onto_another_puts_it_inside_and_nested_rows_render() {
+    let mut test = TestApp::new();
+    two_folders(&mut test);
+    drag_row(&mut test, "Inner", |outer| outer.center());
+    assert_eq!(row_parent(&test, "Inner").as_deref(), Some("Outer"));
+    // Opening the inner folder opens the one around it.
+    test.app
+        .groups_to_open
+        .insert(("default".into(), "Inner".into()));
+    let mut output = test.frame(vec![]);
+    for _ in 0..40 {
+        output = test.frame(vec![]);
+    }
+    let outer = text_rect(&output, "Outer");
+    let inner = text_rect(&output, "Inner");
+    let inner_mod = text_rect(&output, "inner.pak");
+    let outer_mod = text_rect(&output, "outer.pak");
+    assert!(outer.top() < inner.top() && inner.top() < inner_mod.top());
+    assert!(inner_mod.top() < outer_mod.top());
+    assert!(outer.left() < inner.left(), "inner folders are indented");
+    let installed: Vec<_> = test
+        .app
+        .state
+        .mod_data
+        .ordered_install_specs("default")
+        .iter()
+        .map(|spec| spec.url.ends_with("inner.pak"))
+        .collect();
+    assert_eq!(installed, [true, false], "installs in the order shown");
+}
+
+#[test]
+fn dragging_a_folder_beside_another_keeps_it_at_the_same_level() {
+    let mut test = TestApp::new();
+    two_folders(&mut test);
+    drag_row(&mut test, "Inner", |outer| {
+        egui::pos2(outer.center().x, outer.top() - 2.0)
+    });
+    assert_eq!(row_parent(&test, "Inner"), None);
+    let rows = &test.app.state.mod_data.profiles["default"].mods;
+    assert!(matches!(&rows[0], ModOrGroup::Group { group_name, .. } if group_name == "Inner"));
+}
+
+#[test]
+fn a_folder_cannot_be_dropped_into_its_own_contents() {
+    let mut test = TestApp::new();
+    two_folders(&mut test);
+    let rows = &mut test
+        .app
+        .state
+        .mod_data
+        .profiles
+        .get_mut("default")
+        .unwrap()
+        .mods;
+    crate::state::folders::move_folder(rows, 1, Some(0), 2).unwrap();
+    let outer = 1;
+    let drag = Drag::for_folder_move("default", outer, rows[outer].id());
+    let result = drag.apply(
+        &mut test.app.state.mod_data,
+        "default",
+        Target {
+            group: Some("Inner".into()),
+            slot: 2,
+        },
+        &test.app.state.store,
+    );
+    assert!(result.is_err());
+    assert_eq!(row_parent(&test, "Inner").as_deref(), Some("Outer"));
+}
+
+#[test]
+fn a_new_folder_inside_another_gets_a_free_name() {
+    let mut test = TestApp::new();
+    two_folders(&mut test);
+    let outer = test.app.state.mod_data.profiles["default"].mods[0]
+        .id()
+        .to_owned();
+    for expected in ["New folder", "New folder (2)"] {
+        let data = test.app.state.mod_data.deref_mut().deref_mut();
+        let name = group_controls::create_folder_inside(data, "default", &outer).unwrap();
+        assert_eq!(name, expected);
+        assert_eq!(row_parent(&test, expected).as_deref(), Some("Outer"));
+    }
 }

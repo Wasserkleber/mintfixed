@@ -38,8 +38,8 @@ fn summary_row(ui: &mut egui::Ui, summary: &str) {
 /// version change in a hover tooltip.
 fn preview_change_row(ui: &mut egui::Ui, kind: &str, detail: &str) {
     // Rows sit under their group heading, so the group needs no suffix here.
-    let plain = if detail == "Group attachment" {
-        "whole group".to_owned()
+    let plain = if detail == "Whole folder" {
+        "whole folder".to_owned()
     } else {
         super::details::preview_detail(detail, None)
     };
@@ -70,7 +70,7 @@ fn preview_changes(ui: &mut egui::Ui, preview: &installation_history::RestorePre
             let color = crate::gui::mod_list_style::group_header_text_color(ui, tint)
                 .unwrap_or_else(|| ui.visuals().text_color());
             ui.label(
-                egui::RichText::new(format!("(group) {group}"))
+                egui::RichText::new(format!("(folder) {group}"))
                     .strong()
                     .color(color),
             );
@@ -309,12 +309,6 @@ impl HistoryWindow {
             if read_only > 0 {
                 ui.weak(format!("{read_only} read-only changes can't be reverted."));
             }
-            if actions.iter().any(|action| action.edits_shared_group()) {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Shared group changes also affect other profiles.",
-                );
-            }
             egui::ScrollArea::vertical()
                 .id_salt("batch-undo-changes")
                 .max_height(240.0)
@@ -376,12 +370,6 @@ impl HistoryWindow {
                     ui.set_max_width(380.0);
                     ui.heading("Revert this change?");
                     summary_row(ui, &action.summary);
-                    if action.edits_shared_group() {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            "This also updates other profiles using the shared group.",
-                        );
-                    }
                     // All actions on one line.
                     let (cancel, confirm, recover) = ui
                         .horizontal(|ui| {

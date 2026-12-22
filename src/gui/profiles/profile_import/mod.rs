@@ -1,4 +1,4 @@
-//! Import full profiles from "Copy profile with groups (JSON)".
+//! Import full profiles from "Copy profile with folders (JSON)".
 //! Keep profile restoration independent from the Groups manager.
 
 use crate::packages::{
@@ -57,7 +57,7 @@ pub(in crate::gui) fn ui_inline(
                             missing,
                         );
                         success = Some(format!(
-                            "Imported profile \"{name}\" with its groups and bundled files."
+                            "Imported profile \"{name}\" with its folders and bundled files."
                         ));
                         editor = ImportEditor::default();
                         ui.memory_mut(|mem| mem.close_popup());
@@ -79,7 +79,7 @@ pub(in crate::gui) fn ui_inline(
     }
     // profile-import-file-first-like-groups
     ui.label("Import a profile JSON or a portable ZIP with local mod files.");
-    ui.label("Imported profiles include their groups; existing profiles are not overwritten.");
+    ui.label("Imported profiles include their folders; existing profiles are not overwritten.");
     if ui
         .add_enabled(
             editor.job.is_none(),
@@ -150,7 +150,7 @@ pub(in crate::gui) fn ui_inline(
         ui.label("Imported profile name:");
         ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("New profile name"));
         // Use the effective name, including the exported name when the field is blank.
-        // This is the same inline conflict warning used by Group Management.
+        // This is the same inline conflict warning used by Folder Settings.
         let typed_name = editor.name.trim();
         let exported_name = if typed_name.is_empty() {
             parse_profile(&editor.json)
@@ -233,7 +233,7 @@ pub(in crate::gui) fn ui_inline(
                                         missing,
                                     );
                                     success = Some(format!(
-                                        "Imported profile \"{name}\" with its groups."
+                                        "Imported profile \"{name}\" with its folders."
                                     ));
                                     editor = ImportEditor::default();
                                     ui.memory_mut(|mem| mem.close_popup());

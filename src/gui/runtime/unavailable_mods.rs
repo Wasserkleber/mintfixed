@@ -7,7 +7,7 @@ use crate::state::{ModData_v0_1_0, ModOrGroup};
 pub(in crate::gui) struct Location {
     pub label: String,
     pub name: String,
-    pub target: Option<Target>,
+    pub target: Target,
     pub spec: ModSpecification,
     cached_download: Option<bool>,
 }
@@ -38,7 +38,7 @@ impl Target {
             let group = match (entry, &self.group_entry_id) {
                 (ModOrGroup::Individual(member), None) if member.id == self.mod_id => None,
                 (ModOrGroup::Group { id, group_name, .. }, Some(wanted)) if id == wanted => {
-                    let group = data.groups.get(group_name)?;
+                    let group = profile.groups.get(group_name)?;
                     if !group.mods.iter().any(|m| m.id == self.mod_id) {
                         return None;
                     }
@@ -57,14 +57,13 @@ impl Target {
     }
 }
 
-/// Keep every saved occurrence, including disabled members and unused groups.
+/// Keep every saved occurrence, including disabled mods.
 pub(in crate::gui) fn entries(
     data: &ModData_v0_1_0,
     mut unavailable: impl FnMut(&ModSpecification) -> bool,
     mut name: impl FnMut(&ModSpecification) -> String,
 ) -> Vec<Location> {
     let mut locations = Vec::new();
-    let mut used_groups = BTreeSet::new();
     for (profile_name, profile) in &data.profiles {
         for entry in &profile.mods {
             match entry {
@@ -78,16 +77,15 @@ pub(in crate::gui) fn entries(
                             "{} — profile {:?}\n  {}",
                             mod_name, profile_name, member.spec.url
                         ),
-                        target: Some(Target {
+                        target: Target {
                             profile_id: profile.id.clone(),
                             group_entry_id: None,
                             mod_id: member.id.clone(),
-                        }),
+                        },
                     });
                 }
                 ModOrGroup::Group { id, group_name, .. } => {
-                    used_groups.insert(group_name.as_str());
-                    if let Some(group) = data.groups.get(group_name) {
+                    if let Some(group) = profile.groups.get(group_name) {
                         for member in &group.mods {
                             if unavailable(&member.spec) {
                                 let mod_name = name(&member.spec);
@@ -96,39 +94,20 @@ pub(in crate::gui) fn entries(
                                     spec: member.spec.clone(),
                                     cached_download: None,
                                     label: format!(
-                                        "{} — profile {:?}, group {:?}\n  {}",
+                                        "{} — profile {:?}, folder {:?}\n  {}",
                                         mod_name, profile_name, group_name, member.spec.url
                                     ),
-                                    target: Some(Target {
+                                    target: Target {
                                         profile_id: profile.id.clone(),
                                         group_entry_id: Some(id.clone()),
                                         mod_id: member.id.clone(),
-                                    }),
+                                    },
                                 });
                             }
                         }
                     }
                 }
                 _ => {}
-            }
-        }
-    }
-    for (group_name, group) in &data.groups {
-        if !used_groups.contains(group_name.as_str()) {
-            for member in &group.mods {
-                if unavailable(&member.spec) {
-                    let mod_name = name(&member.spec);
-                    locations.push(Location {
-                        name: mod_name.clone(),
-                        spec: member.spec.clone(),
-                        cached_download: None,
-                        label: format!(
-                            "{} — group {:?} (not used by any profile)\n  {}",
-                            mod_name, group_name, member.spec.url
-                        ),
-                        target: None,
-                    });
-                }
             }
         }
     }
@@ -142,14 +121,9 @@ pub(in crate::gui) fn merge_locations(current: &mut Vec<Location>, earlier: Vec<
     let identity = |location: &Location| {
         (
             location.spec.clone(),
-            location.target.as_ref().map(|target| {
-                (
-                    target.profile_id.clone(),
-                    target.group_entry_id.clone(),
-                    target.mod_id.clone(),
-                )
-            }),
-            location.target.is_none().then(|| location.label.clone()),
+            location.target.profile_id.clone(),
+            location.target.group_entry_id.clone(),
+            location.target.mod_id.clone(),
         )
     };
     let mut seen: BTreeSet<_> = current.iter().map(identity).collect();
@@ -162,10 +136,10 @@ pub(in crate::gui) fn merge_locations(current: &mut Vec<Location>, earlier: Vec<
 
 pub(in crate::gui) fn describe(locations: &[Location]) -> String {
     if locations.is_empty() {
-        "Unavailable entries remain in the cache, but none are referenced by saved profiles or groups.".into()
+        "Unavailable entries remain in the cache, but none are referenced by saved profiles or folders.".into()
     } else {
         format!(
-            "Unavailable mods in saved profiles and groups:\n\n{}",
+            "Unavailable mods in saved profiles and folders:\n\n{}",
             locations
                 .iter()
                 .map(|entry| entry.label.as_str())
@@ -208,7 +182,7 @@ impl Overview {
 
     pub fn description(&self) -> String {
         if self.entries.is_empty() {
-            "No unavailable mods are referenced by saved profiles or groups.".into()
+            "No unavailable mods are referenced by saved profiles or folders.".into()
         } else {
             describe(&self.entries)
         }
@@ -216,7 +190,6 @@ impl Overview {
 }
 
 /// Only enabled occurrences in the selected profile can block this install.
-/// Check each group occurrence's overrides without mutating shared members.
 pub(in crate::gui) fn install_blockers(
     data: &ModData_v0_1_0,
     profile_name: &str,
@@ -232,7 +205,7 @@ pub(in crate::gui) fn install_blockers(
             return;
         }
         let group_label = group
-            .map(|(_, name)| format!(", group {name:?}"))
+            .map(|(_, name)| format!(", folder {name:?}"))
             .unwrap_or_default();
         let mod_name = name(&member.spec);
         result.push(Location {
@@ -243,25 +216,21 @@ pub(in crate::gui) fn install_blockers(
                 "{} — profile {:?}{}\n  {}",
                 mod_name, profile_name, group_label, member.spec.url
             ),
-            target: Some(Target {
+            target: Target {
                 profile_id: profile.id.clone(),
                 group_entry_id: group.map(|(id, _)| id.to_owned()),
                 mod_id: member.id.clone(),
-            }),
+            },
         });
     };
-    for entry in &profile.mods {
+    let active = crate::state::folders::active_rows(&profile.mods);
+    for (entry, active) in profile.mods.iter().zip(active) {
         match entry {
             ModOrGroup::Individual(member) if member.enabled => add(member, None),
-            ModOrGroup::Group {
-                id,
-                group_name,
-                enabled: true,
-                member_overrides,
-            } => {
-                if let Some(group) = data.groups.get(group_name) {
+            ModOrGroup::Group { id, group_name, .. } if active => {
+                if let Some(group) = profile.groups.get(group_name) {
                     for member in &group.mods {
-                        if member_overrides.enabled(member) {
+                        if member.enabled {
                             add(member, Some((id, group_name)));
                         }
                     }
@@ -356,9 +325,8 @@ impl Location {
         &self,
         occurrences: &BTreeSet<(Option<String>, String)>,
     ) -> bool {
-        self.target.as_ref().is_some_and(|target| {
-            occurrences.contains(&(target.group_entry_id.clone(), target.mod_id.clone()))
-        })
+        let target = &self.target;
+        occurrences.contains(&(target.group_entry_id.clone(), target.mod_id.clone()))
     }
 
     pub fn diagnostic_availability(&self, installed: bool) -> DiagnosticAvailability {
@@ -367,9 +335,7 @@ impl Location {
     }
 
     pub fn belongs_to_profile(&self, profile_id: &str) -> bool {
-        self.target
-            .as_ref()
-            .is_some_and(|target| target.profile_id == profile_id)
+        self.target.profile_id == profile_id
     }
 
     pub fn cache_status(&self) -> &'static str {
@@ -417,26 +383,25 @@ pub(in crate::gui) fn copy_details(details: &str, locations: &[Location]) -> Str
 }
 
 /// Resolve stable target IDs again when the button is clicked. Never pin a row
-/// whose version changed after Diagnostics was drawn. A shared group is edited once.
+/// whose version changed after Diagnostics was drawn.
 pub(in crate::gui) fn pin_cached_target(
     data: &mut ModData_v0_1_0,
     location: &Location,
     pinned: ModSpecification,
 ) -> bool {
-    let Some(target) = location
-        .target
-        .as_ref()
-        .and_then(|target| target.resolve(data))
-    else {
+    let Some(target) = location.target.resolve(data) else {
         return false;
     };
     let member = if let Some(group) = target.group {
-        data.groups.get_mut(&group).and_then(|group| {
-            group
-                .mods
-                .iter_mut()
-                .find(|member| member.id == target.mod_id)
-        })
+        let profile = data.profiles.get_mut(&target.profile);
+        profile
+            .and_then(|profile| profile.groups.get_mut(&group))
+            .and_then(|group| {
+                group
+                    .mods
+                    .iter_mut()
+                    .find(|member| member.id == target.mod_id)
+            })
     } else {
         data.profiles.get_mut(&target.profile).and_then(|profile| {
             profile.mods.iter_mut().find_map(|entry| match entry {

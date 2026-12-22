@@ -14,7 +14,7 @@ pub(super) fn poll_package_jobs(
             export_editor.job = None;
             match result {
                 Ok(path) => {
-                    let message = format!("Exported group package to {}", path.display());
+                    let message = format!("Exported folder package to {}", path.display());
                     crate::gui::reveal_export::remember(ui.ctx(), "group", &path);
                     export_editor.success = Some(message.clone());
                     export_editor.error = None;
@@ -36,11 +36,10 @@ pub(super) fn poll_package_jobs(
         if let Some(result) = completed {
             import_editor.job = None;
             match result {
-                Ok((name, group)) => {
+                Ok((name, tree)) => {
                     import_editor.pending = Some(PendingGroupImport {
                         suggested_name: Some(name.clone()),
-                        group,
-                        group_enabled: import_editor.pending.as_ref().and_then(|p| p.group_enabled),
+                        tree,
                     });
                     import_editor.bundle_path = None;
                     *requested_import_name = Some(name);

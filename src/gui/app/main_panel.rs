@@ -229,7 +229,7 @@ impl App {
         if profile_toolbar_changed || group_changed {
             Drag::clear_history_selection(ui.ctx());
             if let Err(error) = self.state.mod_data.save() {
-                tracing::warn!(%error, "Could not save profile or group change");
+                tracing::warn!(%error, "Could not save profile or folder change");
                 save_error = Some(error);
             }
             self.edit_history
@@ -263,8 +263,8 @@ impl App {
                 .unwrap_or_default();
 
             let sort_tooltip = |category: Option<SortBy>| match category {
-                None => "Show the saved mod order and groups. Drag mods to reorder or move them between groups.",
-                Some(SortBy::Enabled) => "Sort by effective enabled state, including disabled parent groups. Click again to reverse the order.",
+                None => "Show the saved mod order and folders. Drag mods to reorder or move them between folders.",
+                Some(SortBy::Enabled) => "Sort by effective enabled state, including disabled parent folders. Click again to reverse the order.",
                 Some(SortBy::Name) => "Sort alphabetically by mod name. Click again to reverse the order.",
                 Some(SortBy::Priority) => "Sort by load priority. Higher priority wins asset conflicts. Click again to reverse the order.",
                 Some(SortBy::Provider) => "Sort by mod source, such as mod.io, local files or HTTP links. Click again to reverse the order.",

@@ -51,9 +51,9 @@ pub(crate) fn all_specs(data: &Data) -> Vec<ModSpecification> {
                 specs.insert(mc.spec.clone());
             }
         }
-    }
-    for group in data.groups.values() {
-        specs.extend(group.mods.iter().map(|mc| mc.spec.clone()));
+        for group in profile.groups.values() {
+            specs.extend(group.mods.iter().map(|mc| mc.spec.clone()));
+        }
     }
     specs.extend(data.bitfix_scripts.iter().map(|mc| mc.spec.clone()));
     specs.into_iter().collect()
@@ -183,23 +183,18 @@ fn enabled_members(data: &Data, profile: &str) -> Vec<EnabledMember> {
     let Some(profile) = data.profiles.get(profile) else {
         return result;
     };
-    for item in &profile.mods {
+    let active = crate::state::folders::active_rows(&profile.mods);
+    for (item, active) in profile.mods.iter().zip(active) {
         match item {
             ModOrGroup::Individual(mc) if mc.enabled => result.push(EnabledMember {
                 group_entry_id: String::new(),
                 mod_id: mc.id.clone(),
                 spec: mc.spec.clone(),
             }),
-            ModOrGroup::Group {
-                id,
-                group_name,
-                enabled,
-                member_overrides,
-                ..
-            } if *enabled => {
-                if let Some(group) = data.groups.get(group_name) {
+            ModOrGroup::Group { id, group_name, .. } if active => {
+                if let Some(group) = profile.groups.get(group_name) {
                     for mc in &group.mods {
-                        if member_overrides.enabled(mc) {
+                        if mc.enabled {
                             result.push(EnabledMember {
                                 group_entry_id: id.clone(),
                                 mod_id: mc.id.clone(),
@@ -228,7 +223,7 @@ impl VersionConflict {
     }
 }
 
-/// Resolve only the exact current conflict. Never turn off a whole shared group,
+/// Resolve only the exact current conflict. Never turn off a whole folder,
 /// mutate another profile's enablement, or change the selected versions/URLs.
 pub(crate) fn disable_older_version_entries(
     data: &mut Data,
@@ -267,7 +262,8 @@ pub(crate) fn disable_older_version_entries(
         return 0;
     };
     let mut changed = 0;
-    for entry in &mut profile.mods {
+    let active = crate::state::folders::active_rows(&profile.mods);
+    for (entry, active) in profile.mods.iter_mut().zip(active) {
         match entry {
             ModOrGroup::Individual(member)
                 if member.enabled && targets.contains(&(String::new(), member.id.clone())) =>
@@ -275,19 +271,11 @@ pub(crate) fn disable_older_version_entries(
                 member.enabled = false;
                 changed += 1;
             }
-            ModOrGroup::Group {
-                id,
-                group_name,
-                enabled,
-                member_overrides,
-                ..
-            } if *enabled => {
-                if let Some(group) = data.groups.get_mut(group_name) {
+            ModOrGroup::Group { id, group_name, .. } if active => {
+                if let Some(group) = profile.groups.get_mut(group_name) {
                     for member in &mut group.mods {
-                        if member_overrides.enabled(member)
-                            && targets.contains(&(id.clone(), member.id.clone()))
-                        {
-                            member_overrides.set(member, false);
+                        if member.enabled && targets.contains(&(id.clone(), member.id.clone())) {
+                            member.enabled = false;
                             changed += 1;
                         }
                     }
@@ -371,8 +359,7 @@ pub(crate) fn overridden_pak_fixes(
     result
 }
 
-/// Put an overridden fix one priority above its mod. A fix in a shared group
-/// changes for every profile using that group, like any priority edit there.
+/// Put an overridden fix one priority above its mod.
 pub(crate) fn repair_pak_fix_priority(
     data: &mut Data,
     profile: &str,
@@ -384,28 +371,22 @@ pub(crate) fn repair_pak_fix_priority(
     let Some(selected) = data.profiles.get_mut(profile) else {
         return false;
     };
-    let mut group_names = Vec::new();
-    for item in &mut selected.mods {
-        match item {
-            ModOrGroup::Individual(mc) if mc.id == fix.fix_id => {
-                mc.priority = priority;
-                return true;
-            }
-            ModOrGroup::Group { group_name, .. } => group_names.push(group_name.clone()),
-            ModOrGroup::Individual(_) => {}
-        }
-    }
-    for name in group_names {
-        if let Some(mc) = data
-            .groups
-            .get_mut(&name)
-            .and_then(|group| group.mods.iter_mut().find(|mc| mc.id == fix.fix_id))
-        {
-            mc.priority = priority;
-            return true;
-        }
-    }
-    false
+    selected
+        .mods
+        .iter_mut()
+        .filter_map(|item| match item {
+            ModOrGroup::Individual(mc) => Some(mc),
+            ModOrGroup::Group { .. } => None,
+        })
+        .chain(
+            selected
+                .groups
+                .values_mut()
+                .flat_map(|group| &mut group.mods),
+        )
+        .find(|mc| mc.id == fix.fix_id)
+        .map(|mc| mc.priority = priority)
+        .is_some()
 }
 
 #[derive(Default)]
@@ -496,23 +477,15 @@ impl ProfileIssues {
                     }
                 }
             };
-        for (index, item) in data.profiles[profile].mods.iter().enumerate() {
+        let rows = &data.profiles[profile].mods;
+        let active = crate::state::folders::active_rows(rows);
+        for (index, item) in rows.iter().enumerate() {
             match item {
                 ModOrGroup::Individual(mc) => visit(&mc.spec, None, index, mc.enabled),
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                } => {
-                    if let Some(group) = data.groups.get(group_name) {
+                ModOrGroup::Group { group_name, .. } => {
+                    if let Some(group) = data.profiles[profile].groups.get(group_name) {
                         for (i, mc) in group.mods.iter().enumerate() {
-                            visit(
-                                &mc.spec,
-                                Some(group_name),
-                                i,
-                                *enabled && member_overrides.enabled(mc),
-                            );
+                            visit(&mc.spec, Some(group_name), i, active[index] && mc.enabled);
                         }
                     }
                 }

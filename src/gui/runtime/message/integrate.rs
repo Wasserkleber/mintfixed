@@ -732,7 +732,7 @@ mod download_collection_tests {
             },
             crate::state::InstallEntry {
                 spec: infos[1].spec.clone(),
-                location: "profile test, group Utilities, mod 2".into(),
+                location: "profile test, folder Utilities, mod 2".into(),
             },
         ];
         let error = IntegrationError::ArchiveErrors {
@@ -757,7 +757,7 @@ mod download_collection_tests {
             "first.zip",
             "second.zip",
             "profile test, standalone row 1",
-            "profile test, group Utilities, mod 2",
+            "profile test, folder Utilities, mod 2",
             "Failure 1:",
             "Failure 2:",
             "Caused by:",

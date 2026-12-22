@@ -38,8 +38,8 @@ fn history_transitions_use_plain_text() {
 #[test]
 fn history_display_preserves_classification_and_colons() {
     assert_eq!(
-        summary_display("Disabled: A: B (group test)"),
-        ("Disabled", "A: B (group test)".to_owned())
+        summary_display("Disabled: A: B (folder test)"),
+        ("Disabled", "A: B (folder test)".to_owned())
     );
     assert_eq!(
         summary_display("Source/version: old → new"),

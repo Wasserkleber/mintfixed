@@ -279,10 +279,10 @@ fn warning(ui: &mut Ui, title: &str) {
 struct Row {
     id: String,
     path: String,
-    /// Its own switch in this profile: the mod's, or for a group member this profile's override.
+    /// Its own switch in this profile.
     enabled: bool,
-    /// A shared group's member: the group's name, its entry id in this profile, and whether this
-    /// profile enables the group. Effective enablement needs both switches on.
+    /// For a DLL in a folder: the folder's name, its entry id in this profile, and whether this
+    /// profile enables the folder. Effective enablement needs both switches on.
     group: Option<(String, String, bool)>,
     trust: Trust,
     sha: Option<String>,
@@ -330,8 +330,8 @@ fn native_input_specs(input: &str) -> Result<Vec<ModSpecification>, &'static str
 struct NativeDllRows;
 type NativeDllDrag = reorder_rows::RowDrag<NativeDllRows>;
 
-// Reorder only the standalone DLL slots. PAKs and shared-group entries retain
-// their exact positions; never mutate a shared group from this tab.
+// Reorder only the standalone DLL slots. PAKs and DLLs in folders retain
+// their exact positions; never reorder a folder from this tab.
 fn move_native_dll_slots<T>(items: &mut [T], slots: &[usize], from: usize, slot: usize) -> bool {
     if from >= slots.len()
         || slot > slots.len()
@@ -850,18 +850,14 @@ impl App {
         let Some(profile) = data.profiles.get(&data.active_profile) else {
             return rows;
         };
-        for item in &profile.mods {
+        let active = crate::state::folders::active_rows(&profile.mods);
+        for (item, active) in profile.mods.iter().zip(active) {
             match item {
                 crate::state::ModOrGroup::Individual(mc) => push(mc, mc.enabled, None),
-                crate::state::ModOrGroup::Group {
-                    id,
-                    group_name,
-                    enabled,
-                    member_overrides,
-                } => {
-                    for mc in data.groups.get(group_name).iter().flat_map(|g| &g.mods) {
-                        let group = (group_name.clone(), id.clone(), *enabled);
-                        push(mc, member_overrides.enabled(mc), Some(group));
+                crate::state::ModOrGroup::Group { id, group_name, .. } => {
+                    for mc in profile.groups.get(group_name).iter().flat_map(|g| &g.mods) {
+                        let group = (group_name.clone(), id.clone(), active);
+                        push(mc, mc.enabled, Some(group));
                     }
                 }
             }
@@ -1297,9 +1293,9 @@ impl App {
                                                 .on_hover_text("A UE4SS mod: it runs on the UE4SS library, which Mintfixed starts for it.");
                                         }
                                         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                                            reorder_rows::drag_handle::<NativeDllRows>(ui, &key, row_origin, can_reorder && row.group.is_none(), "Clear search and finish active operations to reorder standalone DLLs. Shared-group members retain their group order.");
+                                            reorder_rows::drag_handle::<NativeDllRows>(ui, &key, row_origin, can_reorder && row.group.is_none(), "Clear search and finish active operations to reorder standalone DLLs. DLLs in folders keep their folder order.");
                                             let remove_hint = match &row.group {
-                                                Some((group, ..)) => format!("Remove from shared group {group}: from EVERY profile that uses it (asks first)"),
+                                                Some((group, ..)) => format!("Remove from folder {group}"),
                                                 None => "Remove from this profile".to_owned(),
                                             };
                                             let response = ui.add_enabled_ui(!busy, |ui| {
@@ -1310,11 +1306,7 @@ impl App {
                                                 remove = Some((row.id.clone(), row.group.as_ref().map(|g| g.0.clone()), row.path.clone()));
                                             }
                                             let mut enabled = row.enabled;
-                                            let toggle_hint = if row.group.is_some() {
-                                                "Enable or disable this group member in this profile only"
-                                            } else {
-                                                "Enable or disable this DLL in this profile"
-                                            };
+                                            let toggle_hint = "Enable or disable this DLL in this profile";
                                             if ui.add_enabled_ui(!busy, |ui| {
                                                 ui.add(toggle_switch(&mut enabled)).on_hover_text(toggle_hint).changed()
                                             }).inner {
@@ -1341,7 +1333,7 @@ impl App {
                                                 }).job;
                                                 if let Some((group, _, group_on)) = &row.group {
                                                     let group_color = if *group_on {
-                                                        let tint = self.state.mod_data.groups.get(group).and_then(|g| g.tint_color.as_deref());
+                                                        let tint = self.state.mod_data.get_active_profile().groups.get(group).and_then(|g| g.tint_color.as_deref());
                                                         mod_list_style::group_header_text_color(ui, tint).unwrap_or_else(|| ui.visuals().weak_text_color())
                                                     } else {
                                                         ui.visuals().weak_text_color()
@@ -1516,8 +1508,7 @@ impl App {
         }
     }
 
-    /// A DLL's switch in the active profile. For a shared group's member that is this profile's
-    /// member override, as on the Mods tab: never the group's own entry, which every profile shares.
+    /// A DLL's switch in the active profile.
     fn native_set_enabled(&mut self, id: &str, group_entry: Option<&str>, enabled: bool) {
         let mut changed_name = None;
         let active = self.state.mod_data.active_profile.clone();
@@ -1536,16 +1527,15 @@ impl App {
                     crate::state::ModOrGroup::Group {
                         id: entry,
                         group_name,
-                        member_overrides,
                         ..
                     } if group_entry == Some(entry.as_str()) => {
-                        if let Some(mc) = data
+                        if let Some(mc) = profile
                             .groups
                             .get_mut(group_name)
                             .and_then(|g| g.mods.iter_mut().find(|mc| mc.id == id))
-                            && member_overrides.enabled(mc) != enabled
+                            && mc.enabled != enabled
                         {
-                            member_overrides.set(mc, enabled);
+                            mc.enabled = enabled;
                             changed_name = Some(file_name(&mc.spec.url).to_owned());
                         }
                     }
@@ -1561,16 +1551,17 @@ impl App {
         }
     }
 
-    /// Remove a DLL as its row's button says: from this profile, or (a shared group's member)
-    /// through the Mods tab's own confirmation, which says every profile using the group loses it.
+    /// Remove a DLL from the active profile, or from its folder there.
     fn native_remove(&mut self, id: String, group: Option<String>, path: &str) {
         match group {
             Some(group_name) => {
-                self.pending_group_mod_removal = Some(PendingGroupModRemoval {
+                let removal = FolderModRemoval {
+                    profile: self.state.mod_data.active_profile.clone(),
                     group_name,
                     mod_id: id,
                     mod_name: file_name(path).to_owned(),
-                });
+                };
+                self.remove_folder_mod(removal);
             }
             None => {
                 let active = self.state.mod_data.active_profile.clone();
@@ -1687,7 +1678,6 @@ mod tests {
         ModConfig {
             id: id.into(),
             description: None,
-            member_id: None,
             spec: ModSpecification::new(format!("C:/m/{id}.dll")),
             enabled: true,
             required: false,
@@ -1695,8 +1685,8 @@ mod tests {
         }
     }
 
-    /// Profiles P and Q both use shared group G (member `g`); P also has its own `own`.
-    fn shared(app: &mut App) {
+    /// Profiles P and Q each have a folder G with mod `g`; P also has its own `own`.
+    fn two_profiles(app: &mut App) {
         let data = app.state.mod_data.deref_mut().deref_mut();
         let group = ModGroup {
             id: "group".into(),
@@ -1704,7 +1694,6 @@ mod tests {
             tint_color: None,
             mods: vec![dll("g")],
         };
-        data.groups.insert("G".into(), group);
         let entry = |id: &str| -> ModOrGroup {
             serde_json::from_value(
                 serde_json::json!({"id": id, "group_name": "G", "enabled": true}),
@@ -1719,9 +1708,10 @@ mod tests {
             ("Q", vec![entry("q-entry")]),
         ] {
             let profile = data.profiles.entry(name.into()).or_insert_with(|| {
-                serde_json::from_value(serde_json::json!({"mods": []})).unwrap()
+                serde_json::from_value(serde_json::json!({"mods": [], "folders": {}})).unwrap()
             });
             profile.mods = mods;
+            profile.groups.insert("G".into(), group.clone());
         }
         data.active_profile = "P".into();
     }
@@ -1758,7 +1748,7 @@ mod tests {
     }
 
     #[test]
-    fn native_search_matches_paths_and_shared_groups() {
+    fn native_search_matches_paths_and_folders() {
         let row = Row {
             id: "test".into(),
             path: "Example/SomeMod.dll".into(),
@@ -1777,7 +1767,7 @@ mod tests {
     #[test]
     fn master_switch_preserves_profile_and_trust() {
         let (_dir, mut app) = app();
-        shared(&mut app);
+        two_profiles(&mut app);
         app.state.config.drg_pak_path = None;
         app.state.config.native_mods_enabled = true;
         app.state
@@ -1801,17 +1791,17 @@ mod tests {
 
     #[test]
     fn dll_drag_reorders_only_eligible_slots() {
-        let mut items = ["a.dll", "ordinary.pak", "b.dll", "shared group", "c.dll"];
+        let mut items = ["a.dll", "ordinary.pak", "b.dll", "shared folder", "c.dll"];
         let slots = [0, 2, 4];
         assert!(move_native_dll_slots(&mut items, &slots, 0, 3));
         assert_eq!(
             items,
-            ["b.dll", "ordinary.pak", "c.dll", "shared group", "a.dll"]
+            ["b.dll", "ordinary.pak", "c.dll", "shared folder", "a.dll"]
         );
         assert!(move_native_dll_slots(&mut items, &slots, 2, 0));
         assert_eq!(
             items,
-            ["a.dll", "ordinary.pak", "b.dll", "shared group", "c.dll"]
+            ["a.dll", "ordinary.pak", "b.dll", "shared folder", "c.dll"]
         );
         assert!(!move_native_dll_slots(&mut items, &slots, 1, 2));
         assert!(!move_native_dll_slots(&mut items, &slots, 3, 0));
@@ -1819,9 +1809,9 @@ mod tests {
     }
 
     #[test]
-    fn dll_drag_leaves_shared_groups_and_other_profiles_unchanged() {
+    fn dll_drag_leaves_folders_and_other_profiles_unchanged() {
         let (_dir, mut app) = app();
-        shared(&mut app);
+        two_profiles(&mut app);
         app.state
             .mod_data
             .profiles
@@ -1930,13 +1920,13 @@ mod tests {
     #[test]
     fn a_group_member_switch_changes_this_profile_only() {
         let (_dir, mut app) = app();
-        shared(&mut app);
+        two_profiles(&mut app);
         app.native_set_enabled("g", Some("p-entry"), false);
         assert_eq!(enabled_in(&app, "P"), ["own"]);
         assert_eq!(
             enabled_in(&app, "Q"),
             ["g"],
-            "the shared group itself is unchanged"
+            "the other profile is unchanged"
         );
         app.native_set_enabled("own", None, false);
         assert!(enabled_in(&app, "P").is_empty());
@@ -1945,16 +1935,11 @@ mod tests {
     #[test]
     fn removal_is_what_the_button_says() {
         let (_dir, mut app) = app();
-        shared(&mut app);
+        two_profiles(&mut app);
         app.native_remove("own".into(), None, "C:/m/own.dll");
         assert_eq!(enabled_in(&app, "P"), ["g"]);
-        // A shared member is not removed silently: the shared-group confirmation opens.
         app.native_remove("g".into(), Some("G".into()), "C:/m/g.dll");
+        assert!(enabled_in(&app, "P").is_empty());
         assert_eq!(enabled_in(&app, "Q"), ["g"]);
-        assert!(
-            app.pending_group_mod_removal
-                .as_ref()
-                .is_some_and(|p| p.group_name == "G" && p.mod_id == "g")
-        );
     }
 }

@@ -56,16 +56,15 @@ pub(super) enum Edit {
         before: String,
         after: String,
     },
-    // Put a shared group's member list back as it was before a membership
-    // edit. Applies only while the group is still exactly as it was after
-    // that edit (`after` is its member-list digest); affects every profile
-    // using the group.
+    // Put a folder's mod list back as it was before a membership edit. Applies
+    // only while the folder is still exactly as it was after that edit
+    // (`after` is its mod-list digest).
     GroupMembers {
         group: String,
         before: Value,
         after: [u8; 32],
     },
-    // Undo one member of a shared group edit: take back an added member
+    // Undo one member of a folder edit: take back an added member
     // (`restore` is None), or put a removed member back with its recorded
     // settings next to its old neighbours.
     GroupMember {
@@ -74,6 +73,19 @@ pub(super) enum Edit {
         spec_key: String,
         restore: Option<(Value, Position)>,
     },
+    // Bring a deleted folder back with everything that was inside it.
+    // The folder itself is last, after the folders inside it.
+    RestoreFolder {
+        profile: String,
+        folders: Vec<DeletedFolder>,
+        position: Position,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DeletedFolder {
+    pub(super) row: Value,
+    pub(super) definition: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,10 +203,15 @@ pub(super) fn set_rows(
         }
         Scope::Profile(id) => {
             let name = profile_name(data, id)?;
-            data.profiles
+            let rows: Vec<ModOrGroup> =
+                serde_json::from_value(Value::Array(rows)).map_err(|e| e.to_string())?;
+            // The folder a restored row was in may be gone, or its order may have changed.
+            let profile = data
+                .profiles
                 .get_mut(&name)
-                .ok_or("Original profile no longer exists")?
-                .mods = serde_json::from_value(Value::Array(rows)).map_err(|e| e.to_string())?;
+                .ok_or("Original profile no longer exists")?;
+            profile.mods = rows;
+            profile.tidy();
             data.validate_profile_references(&name)
                 .map_err(|e| e.to_string())?;
         }
@@ -202,7 +219,7 @@ pub(super) fn set_rows(
     Ok(())
 }
 
-/// Restore or remove one member of a shared group.
+/// Restore or remove one mod of a folder in the active profile.
 fn apply_group_member_edit(
     data: &mut ModData_v0_1_0,
     group: &str,
@@ -210,33 +227,36 @@ fn apply_group_member_edit(
     spec_key: &str,
     restore: &Option<(Value, Position)>,
 ) -> Result<(), String> {
-    let mut matching = data.groups.values_mut().filter(|g| g.id == group);
-    let current = matching
-        .next()
-        .ok_or("Original shared group no longer exists")?;
+    let mut matching = data
+        .try_get_active_profile_mut()
+        .ok_or("Active profile is missing")?
+        .groups
+        .values_mut()
+        .filter(|g| g.id == group);
+    let current = matching.next().ok_or("Original folder no longer exists")?;
     if matching.next().is_some() {
-        return Err("Duplicate shared group identity".into());
+        return Err("Duplicate folder identity".into());
     }
     let Value::Array(mut rows) =
         serde_json::to_value(&current.mods).map_err(|error| error.to_string())?
     else {
-        return Err("Invalid group member list".into());
+        return Err("Invalid folder member list".into());
     };
     let index = unique_index(&rows, member)?;
     match restore {
         None => {
-            let index = index.ok_or("Group member is no longer in the group")?;
+            let index = index.ok_or("Folder member is no longer in the folder")?;
             if row_spec(&rows[index]).map(config_key).as_deref() != Some(spec_key) {
-                return Err("Group member changed again".into());
+                return Err("Folder member changed again".into());
             }
             rows.remove(index);
         }
         Some((value, position)) => {
             if index.is_some() {
-                return Err("Group member is already back in the group".into());
+                return Err("Folder member is already back in the folder".into());
             }
             if !row_spec(value).is_some_and(safe_spec) {
-                return Err("Historical group member has an unsafe source".into());
+                return Err("Historical folder member has an unsafe source".into());
             }
             // Next to its old neighbours; at the end if both are gone.
             let at = insertion_index(&rows, position).unwrap_or(rows.len());
@@ -247,33 +267,97 @@ fn apply_group_member_edit(
     Ok(())
 }
 
-/// Put back the whole member list of a shared group.
+/// Bring back a deleted folder and the folders inside it.
+fn apply_restore_folder(
+    data: &mut ModData_v0_1_0,
+    profile_id: &str,
+    folders: &[DeletedFolder],
+    position: &Position,
+) -> Result<(), String> {
+    let scope = Scope::Profile(profile_id.to_owned());
+    let name = profile_name(data, profile_id)?;
+    if data.active_profile != name {
+        return Err("Switch to the original profile first".into());
+    }
+    let mut rows = current_rows(data, &scope)?;
+    let profile = data
+        .profiles
+        .get_mut(&name)
+        .ok_or("Original profile no longer exists")?;
+    // Mods moved elsewhere since then stay where they are now.
+    let present: std::collections::HashSet<String> = profile
+        .groups
+        .values()
+        .flat_map(|group| &group.mods)
+        .chain(profile.mods.iter().filter_map(|row| match row {
+            ModOrGroup::Individual(mc) => Some(mc),
+            ModOrGroup::Group { .. } => None,
+        }))
+        .map(|mc| mc.id.clone())
+        .collect();
+    let mut restored = Vec::new();
+    for folder in folders {
+        let mut group: crate::state::ModGroup =
+            serde_json::from_value(folder.definition.clone()).map_err(|error| error.to_string())?;
+        let id = row_id(&folder.row).ok_or("Invalid folder restoration data")?;
+        if rows.iter().any(|row| row_id(row) == Some(id))
+            || profile
+                .groups
+                .values()
+                .any(|current| current.id == group.id)
+        {
+            return Err("The folder is already back".into());
+        }
+        if group.mods.iter().any(|mc| !safe_spec(&mc.spec.url)) {
+            return Err("Historical folder contains an unsafe source".into());
+        }
+        group.mods.retain(|mc| !present.contains(&mc.id));
+        let mut row = folder.row.clone();
+        let original = row
+            .get("group_name")
+            .and_then(Value::as_str)
+            .ok_or("Invalid folder restoration data")?;
+        let free = available_group_name(original, |name| profile.groups.contains_key(name));
+        row["group_name"] = Value::from(free.clone());
+        profile.groups.insert(free, group);
+        restored.push(row);
+    }
+    // Next to its old neighbours; at the end if both are gone.
+    let at = insertion_index(&rows, position).unwrap_or(rows.len());
+    rows.splice(at..at, restored);
+    set_rows(data, &scope, rows)
+}
+
+/// Put back the whole mod list of a folder in the active profile.
 fn apply_group_members_edit(
     data: &mut ModData_v0_1_0,
     group: &str,
     before: &Value,
     after: &[u8; 32],
 ) -> Result<(), String> {
-    let mut matching = data.groups.values_mut().filter(|g| g.id == group);
-    let current = matching
-        .next()
-        .ok_or("Original shared group no longer exists")?;
+    let mut matching = data
+        .try_get_active_profile_mut()
+        .ok_or("Active profile is missing")?
+        .groups
+        .values_mut()
+        .filter(|g| g.id == group);
+    let current = matching.next().ok_or("Original folder no longer exists")?;
     if matching.next().is_some() {
-        return Err("Duplicate shared group identity".into());
+        return Err("Duplicate folder identity".into());
     }
     if &group_mods_digest(current)? != after {
-        return Err("Group changed again; select a newer history entry".into());
+        return Err("Folder changed again; select a newer history entry".into());
     }
     let mods: Vec<crate::state::ModConfig> =
         serde_json::from_value(before.clone()).map_err(|error| error.to_string())?;
     if mods.iter().any(|mc| !safe_spec(&mc.spec.url)) {
-        return Err("Historical group contains an unsafe source".into());
+        return Err("Historical folder contains an unsafe source".into());
     }
     current.mods = mods;
     Ok(())
 }
 
-/// Restore one member override of a group attachment in a profile.
+/// Restore the switch of one mod in a folder.
 fn apply_member_edit(
     data: &mut ModData_v0_1_0,
     profile: &str,
@@ -288,46 +372,38 @@ fn apply_member_edit(
         .profiles
         .get_mut(&name)
         .ok_or("Original profile no longer exists")?;
-    let mut attachments = profile
-        .mods
-        .iter_mut()
-        .filter(|item| matches!(&**item, ModOrGroup::Group { id, .. } if id == &after.attachment));
-    let item = attachments
+    let active = crate::state::folders::active_rows(&profile.mods);
+    let mut attachments = profile.mods.iter_mut().zip(active).filter(
+        |(item, _)| matches!(&**item, ModOrGroup::Group { id, .. } if id == &after.attachment),
+    );
+    let (item, active) = attachments
         .next()
-        .ok_or("Group attachment no longer exists")?;
+        .ok_or("Folder attachment no longer exists")?;
     if attachments.next().is_some() {
-        return Err("Duplicate group attachment identity".into());
+        return Err("Duplicate folder attachment identity".into());
     }
-    let ModOrGroup::Group {
-        group_name,
-        enabled,
-        member_overrides,
-        ..
-    } = item
-    else {
-        return Err("Group attachment changed".into());
+    let ModOrGroup::Group { group_name, .. } = item else {
+        return Err("Folder attachment changed".into());
     };
-    if !*enabled {
-        return Err("Group is now disabled; enable it first".into());
+    if !active {
+        return Err("Folder is now disabled; enable it first".into());
     }
-    let group = data
+    let group = profile
         .groups
         .get_mut(group_name)
-        .ok_or("Original group no longer exists")?;
+        .ok_or("Original folder no longer exists")?;
     if group.id != after.group {
-        return Err("Group was replaced".into());
+        return Err("Folder was replaced".into());
     }
     let mut members = group.mods.iter_mut().filter(|mc| mc.id == after.id);
-    let member = members.next().ok_or("Group member no longer exists")?;
+    let member = members.next().ok_or("Folder member no longer exists")?;
     if members.next().is_some()
         || config_key(&member.spec.url) != after.spec_key
-        || member_overrides.enabled(member) != after.enabled
+        || member.enabled != after.enabled
     {
-        return Err("Group member changed again".into());
+        return Err("Folder member changed again".into());
     }
-    // This sets the profile's member override; it never changes the
-    // shared member's enabled flag in other profiles.
-    member_overrides.set(member, before.enabled);
+    member.enabled = before.enabled;
     Ok(())
 }
 
@@ -352,20 +428,20 @@ fn apply_group_version_edit(
         .filter(|(_, row)| matches!(row, ModOrGroup::Group { id, .. } if id == attachment));
     let (_, row) = matching
         .next()
-        .ok_or("Original group attachment is missing")?;
+        .ok_or("Original folder attachment is missing")?;
     if matching.next().is_some() {
-        return Err("Duplicate group attachment identity".into());
+        return Err("Duplicate folder attachment identity".into());
     }
     let ModOrGroup::Group { group_name, .. } = row else {
-        return Err("Group attachment changed".into());
+        return Err("Folder attachment changed".into());
     };
-    let mut copy = data
+    let mut copy = data.profiles[&name]
         .groups
         .get(group_name)
-        .ok_or("Original group is missing")?
+        .ok_or("Original folder is missing")?
         .clone();
     if copy.id != group {
-        return Err("Original group was replaced".into());
+        return Err("Original folder was replaced".into());
     }
     let mut members = copy.mods.iter_mut().filter(|mc| mc.id == member);
     let mc = members.next().ok_or("Original member is missing")?;
@@ -376,10 +452,15 @@ fn apply_group_version_edit(
         || config_key(before) != config_key(after)
         || modio_identity(after).is_some_and(|id| Some(id) != modio_identity(before))
     {
-        return Err("Group member changed again".into());
+        return Err("Folder member changed again".into());
     }
     mc.spec = crate::providers::ModSpecification::new(before.to_owned());
-    data.groups.insert(group_name.clone(), copy);
+    let group_name = group_name.clone();
+    data.profiles
+        .get_mut(&name)
+        .ok_or("Original profile no longer exists")?
+        .groups
+        .insert(group_name, copy);
     Ok(())
 }
 
@@ -396,6 +477,11 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             before,
             after,
         } => return apply_group_members_edit(data, group, before, after),
+        Edit::RestoreFolder {
+            profile,
+            folders,
+            position,
+        } => return apply_restore_folder(data, profile, folders, position),
         Edit::Member {
             profile,
             before,
@@ -427,24 +513,23 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
     let index = unique_index(&rows, &target.id)?;
     if let Some(group_id) = &target.group_id {
         let mut matching = data
+            .get_active_profile()
             .groups
             .iter()
             .filter(|(_, group)| &group.id == group_id);
-        let (group_name, _) = matching
-            .next()
-            .ok_or("Original shared group no longer exists")?;
+        let (group_name, _) = matching.next().ok_or("Original folder no longer exists")?;
         if matching.next().is_some() {
-            return Err("Duplicate shared group identity".into());
+            return Err("Duplicate folder identity".into());
         }
         // A restore has no current attachment. All other operations must still
-        // refer to the original shared group (including after a group rename).
+        // refer to the original folder (including after a rename).
         if !matches!(edit, Edit::Restore { .. })
             && index
                 .and_then(|i| rows[i].get("group_name"))
                 .and_then(Value::as_str)
                 != Some(group_name.as_str())
         {
-            return Err("Original group attachment was replaced".into());
+            return Err("Original folder attachment was replaced".into());
         }
     }
     match edit {
@@ -494,36 +579,12 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
             }) {
                 return Err("A matching mod already exists in this list".into());
             }
-            let mut value = value.clone();
-            if let Some(group_id) = &target.group_id {
-                let (name, group) = data
-                    .groups
-                    .iter()
-                    .find(|(_, group)| &group.id == group_id)
-                    .ok_or("Original shared group no longer exists")?;
-                if !matches!(target.scope, Scope::Profile(_))
-                    || row_spec(&value).is_some()
-                    || value.get("group_name").and_then(Value::as_str).is_none()
-                    || rows.iter().any(|row| {
-                        row.get("group_name").and_then(Value::as_str) == Some(name.as_str())
-                    })
-                {
-                    return Err("Group attachment already exists or is invalid".into());
-                }
-                if let Some(overrides) = value.get("member_overrides").and_then(Value::as_object)
-                    && overrides.keys().any(|id| {
-                        !group
-                            .mods
-                            .iter()
-                            .any(|mc| mc.member_id.as_ref() == Some(id))
-                    })
-                {
-                    return Err("Group members changed; restore the attachment manually".into());
-                }
-                value["group_name"] = Value::from(name.clone());
+            // Removing a folder removes its mods too; only a snapshot can bring both back.
+            if target.group_id.is_some() {
+                return Err("A removed folder can't be restored on its own; use Go back".into());
             }
             let i = insertion_index(&rows, position)?;
-            rows.insert(i, value);
+            rows.insert(i, value.clone());
         }
         Edit::Delete { expected, .. } => {
             let i = index.ok_or("Entry was already removed")?;
@@ -531,6 +592,20 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
                 return Err("Added entry was edited afterwards; cannot safely remove it".into());
             }
             rows.remove(i);
+            // Folders put inside it since then move up to where it was, off if it was off.
+            let outer = expected.get("parent").cloned();
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                if row.get("parent").and_then(Value::as_str) != Some(target.id.as_str()) {
+                    continue;
+                }
+                match &outer {
+                    Some(outer) => row.insert("parent".into(), outer.clone()),
+                    None => row.remove("parent"),
+                };
+                if field(expected, "enabled") == false {
+                    row.insert("enabled".into(), Value::from(false));
+                }
+            }
         }
         Edit::Move { before, after, .. } => {
             let i = index.ok_or("Moved entry no longer exists")?;
@@ -551,6 +626,10 @@ pub(super) fn apply_edit(data: &mut ModData_v0_1_0, edit: &Edit) -> Result<(), S
 }
 
 impl RevertAction {
+    pub(in crate::state::installation_history) fn restores_folder(&self) -> bool {
+        matches!(self.edit, Edit::RestoreFolder { .. })
+    }
+
     pub(in crate::state::installation_history) fn changed_id(&self) -> Option<&str> {
         match &self.edit {
             Edit::Field { target, .. }
@@ -560,6 +639,7 @@ impl RevertAction {
             Edit::Member { after, .. } => Some(&after.id),
             Edit::GroupVersion { member, .. } => Some(member),
             Edit::GroupMembers { group, .. } => Some(group),
+            Edit::RestoreFolder { folders, .. } => row_id(&folders.last()?.row),
             Edit::GroupMember { member, .. } => Some(member),
         }
     }
@@ -669,13 +749,6 @@ impl RevertAction {
         ))
     }
 
-    pub(crate) fn edits_shared_group(&self) -> bool {
-        matches!(
-            &self.edit,
-            Edit::GroupVersion { .. } | Edit::GroupMembers { .. } | Edit::GroupMember { .. }
-        )
-    }
-
     pub(in crate::state::installation_history) fn apply_to(
         &self,
         state: &State,
@@ -729,7 +802,7 @@ impl RevertAction {
         if let Some(expected) = &self.group_digest {
             let target = match &self.edit {
                 Edit::Restore { target, .. } | Edit::Delete { target, .. } => target,
-                _ => return Err("Invalid group restoration data".into()),
+                _ => return Err("Invalid folder restoration data".into()),
             };
             validate_group_digest(data, target, expected)?;
         }

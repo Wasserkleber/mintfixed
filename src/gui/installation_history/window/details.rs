@@ -144,8 +144,8 @@ impl HistoryWindow {
                         // the same step (or the reverse) reads as a move.
                         let moved = moves.row(change_index);
                         let (label, colour_kind, detail) = match &moved {
-                            Some((group, true)) => ("Moved", "Moved", format!("{} (into group {group})", compact_history_detail(&detail))),
-                            Some((group, false)) => ("Moved", "Moved", format!("{} (out of group {group})", compact_history_detail(&detail))),
+                            Some((group, true)) => ("Moved", "Moved", format!("{} (into folder {group})", compact_history_detail(&detail))),
+                            Some((group, false)) => ("Moved", "Moved", format!("{} (out of folder {group})", compact_history_detail(&detail))),
                             None => (kind, kind, detail),
                         };
                         let affected = group_affected_mods(change);
@@ -399,7 +399,7 @@ fn kind_and_detail(
                     }
                     let (shown, versions) = split_versions(detail);
                     let shown = shown
-                        .strip_prefix("Group: ")
+                        .strip_prefix("Folder: ")
                         .map_or(shown.clone(), str::to_owned);
                     let text = egui::RichText::new(compact_history_detail(&shown))
                         .size(font_size)
@@ -431,7 +431,7 @@ fn row_metrics(ui: &egui::Ui) -> (f32, f32) {
 }
 
 /// What going back would do, as instructions ("Disable X"), so it never reads
-/// like the past-tense changes above it. Groups use the same "(group …)"
+/// like the past-tense changes above it. Folders use the same "(folder …)"
 /// suffix as the change list instead of tinted header rows.
 fn preview_rows(ui: &mut egui::Ui, preview: &installation_history::RestorePreview) {
     for (index, change) in preview.changes.iter().enumerate() {
@@ -515,7 +515,7 @@ pub(super) struct Versions {
 
 /// Split a version change out of a row's text: the name to show, and the
 /// versions for the tooltip. Handles recorded updates ("<old> to <new>",
-/// optionally "(group X)") and restore previews ("Name (version: A to B)").
+/// optionally "(folder X)") and restore previews ("Name (version: A to B)").
 pub(super) fn split_versions(detail: &str) -> (String, Option<Versions>) {
     let file = |file: Option<String>| {
         file.map_or_else(|| "Latest".to_owned(), |file| format!("file {file}"))
@@ -536,8 +536,8 @@ pub(super) fn split_versions(detail: &str) -> (String, Option<Versions>) {
             );
         }
     }
-    // Recorded update: "<old source> to <new source>", maybe "(group X)".
-    let (body, suffix) = match detail.rfind(" (group ") {
+    // Recorded update: "<old source> to <new source>", maybe "(folder X)".
+    let (body, suffix) = match detail.rfind(" (folder ") {
         Some(start) if detail.ends_with(')') => (&detail[..start], &detail[start..]),
         _ => (detail, ""),
     };
@@ -582,7 +582,7 @@ pub(super) fn version_tooltip(response: egui::Response, versions: &Versions) {
     });
 }
 
-/// What kind of mod a row is about: "DLL", "PAK", "LUA" (Bitfix) or "GROUP".
+/// What kind of mod a row is about: "DLL", "PAK", "LUA" (Bitfix) or "FOLDER".
 /// Rows with no mod at all get no tag. mod.io mods are PAKs.
 fn type_tag(kind: &str, detail: &str) -> Option<&'static str> {
     if kind.starts_with("Bitfix") || kind == "Lua" {
@@ -596,11 +596,11 @@ fn type_tag(kind: &str, detail: &str) -> Option<&'static str> {
     if name.is_empty() {
         return None;
     }
-    if name.starts_with("whole group")
-        || name.starts_with("group:")
-        || name.starts_with("shared group")
+    if ["whole folder", "folder contents", "folder:"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
     {
-        return Some("GROUP");
+        return Some("FOLDER");
     }
     // "A to B" names the same mod twice; the last one decides.
     let name = name.rsplit(" to ").next().unwrap_or(name);
@@ -706,9 +706,9 @@ fn member_row(
 /// member of the same name (into the group), or the reverse (out of it).
 #[derive(Default)]
 struct Moves {
-    // profile row index -> (group name, into the group)
+    // profile row index -> (folder name, into the group)
     rows: std::collections::BTreeMap<usize, (String, bool)>,
-    // (group change index, member name) that are the other half of a move
+    // (folder change index, member name) that are the other half of a move
     members: std::collections::BTreeSet<(usize, String)>,
 }
 
@@ -726,7 +726,7 @@ impl Moves {
 
 fn find_moves(changes: &[Change]) -> Moves {
     use std::collections::BTreeMap;
-    // name -> (group change index, group name), for members added / removed
+    // name -> (folder change index, group name), for members added / removed
     let mut added = BTreeMap::<String, (usize, String)>::new();
     let mut removed = BTreeMap::<String, (usize, String)>::new();
     for (index, change) in changes.iter().enumerate() {
@@ -734,7 +734,7 @@ fn find_moves(changes: &[Change]) -> Moves {
             continue;
         };
         let (_, detail) = change_display(change);
-        let Some(group) = detail.strip_prefix("Group: ") else {
+        let Some(group) = detail.strip_prefix("Folder: ") else {
             continue;
         };
         for entry in mods {
@@ -797,12 +797,12 @@ fn tag_colors(tag: &str, dark: bool) -> (egui::Color32, egui::Color32, egui::Col
             C::from_rgb(96, 56, 141),
         ),
         // GROUP: gold
-        ("GROUP", true) => (
+        ("FOLDER", true) => (
             C::from_rgb(57, 51, 28),
             C::from_rgb(104, 93, 50),
             C::from_rgb(222, 206, 136),
         ),
-        ("GROUP", false) => (
+        ("FOLDER", false) => (
             C::from_rgb(249, 244, 222),
             C::from_rgb(196, 180, 110),
             C::from_rgb(112, 92, 20),
@@ -826,7 +826,7 @@ fn tag_colors(tag: &str, dark: bool) -> (egui::Color32, egui::Color32, egui::Col
 fn type_tag_cell(ui: &mut egui::Ui, tag: Option<&str>, row_height: f32) {
     // Same font and shape as the mod list's "Update available" badge.
     let font = egui::FontId::proportional(11.0);
-    let widest = ["PAK", "DLL", "LUA", "GROUP"]
+    let widest = ["PAK", "DLL", "LUA", "FOLDER"]
         .iter()
         .map(|text| {
             ui.painter()
@@ -893,17 +893,17 @@ fn preview_verb(kind: &str) -> &str {
 /// Plain-language preview detail: the group as a suffix, without the
 /// internal "profile override: A to B" wording.
 pub(super) fn preview_detail(detail: &str, group: Option<&str>) -> String {
-    if detail == "Group attachment"
+    if detail == "Whole folder"
         && let Some(group) = group
     {
-        return format!("whole group {group}");
+        return format!("whole folder {group}");
     }
     let name = match detail.find(" (profile override: ") {
         Some(start) if detail.ends_with(')') => &detail[..start],
         _ => detail,
     };
     match group {
-        Some(group) => format!("{name} (group {group})"),
+        Some(group) => format!("{name} (folder {group})"),
         None => name.to_owned(),
     }
 }
@@ -1027,10 +1027,10 @@ fn group_count(
     affected_id: egui::Id,
 ) {
     let (singular, plural, explanation) = match kind {
-        "Deleted" => ("member", "members", "Former group members"),
+        "Deleted" => ("mod", "mods", "Mods that were in the folder"),
         "Updated" | "Edited" => ("change", "changes", "Recorded membership changes"),
-        "Added" | "Removed" => ("member", "members", "Recorded group members"),
-        _ => ("mod", "mods", "Affected group mods"),
+        "Added" | "Removed" => ("mod", "mods", "Mods in the folder"),
+        _ => ("mod", "mods", "Affected mods in the folder"),
     };
     let count = format!(
         "{} {}",
@@ -1070,9 +1070,9 @@ mod preview_wording_tests {
             })
         );
         let (name, versions) = split_versions(
-            "https://mod.io/g/drg/m/rebindable-perks#2/10 to https://mod.io/g/drg/m/rebindable-perks#2/11 (group misc)",
+            "https://mod.io/g/drg/m/rebindable-perks#2/10 to https://mod.io/g/drg/m/rebindable-perks#2/11 (folder misc)",
         );
-        assert_eq!(name, "Rebindable Perks (group misc)");
+        assert_eq!(name, "Rebindable Perks (folder misc)");
         assert!(versions.is_some());
         let (name, versions) = split_versions("A (version: Latest to Pinned (file 3))");
         assert_eq!(name, "A");
@@ -1091,7 +1091,7 @@ mod preview_wording_tests {
         let changes = vec![
             Change::RemovedFromList("https://mod.io/g/drg/m/color-spectrum#1/2".into()),
             Change::GroupReport {
-                summary: "Updated: Group: visual (color)".into(),
+                summary: "Updated: Folder: visual (color)".into(),
                 affected_mods: vec![
                     "Removed: whitegoo.pak".into(),
                     "Added: https://mod.io/g/drg/m/color-spectrum#1/2".into(),
@@ -1109,7 +1109,7 @@ mod preview_wording_tests {
     fn type_tags_tell_dll_pak_and_bitfix_apart() {
         assert_eq!(type_tag("Add", "UI_Test_14_HitMarker.dll"), Some("DLL"));
         assert_eq!(
-            type_tag("Add", "PerkUnlocker_P.pak (group cheats)"),
+            type_tag("Add", "PerkUnlocker_P.pak (folder cheats)"),
             Some("PAK")
         );
         assert_eq!(type_tag("Remove", "Veteran Depositor Range"), Some("PAK"));
@@ -1127,8 +1127,11 @@ mod preview_wording_tests {
             Some("LUA")
         );
         assert_eq!(type_tag("Added", "my_patch.lua"), Some("LUA"));
-        assert_eq!(type_tag("Disable", "whole group cheats"), Some("GROUP"));
-        assert_eq!(type_tag("Deleted", "Group: Important mods"), Some("GROUP"));
+        assert_eq!(type_tag("Disable", "whole folder cheats"), Some("FOLDER"));
+        assert_eq!(
+            type_tag("Deleted", "Folder: Important mods"),
+            Some("FOLDER")
+        );
         assert_eq!(type_tag("", ""), None);
     }
 
@@ -1162,19 +1165,19 @@ mod preview_wording_tests {
             "Veteran Depositor Range"
         );
         assert_eq!(
-            preview_detail("Group attachment", Some("Mod Management")),
-            "whole group Mod Management"
+            preview_detail("Whole folder", Some("Mod Management")),
+            "whole folder Mod Management"
         );
         assert_eq!(
             preview_detail(
                 "Elytras Mod Manager (profile override: Group default to Disabled)",
                 Some("important mods"),
             ),
-            "Elytras Mod Manager (group important mods)"
+            "Elytras Mod Manager (folder important mods)"
         );
         assert_eq!(
             preview_detail("A (version: Latest to Pinned (file 3))", Some("g")),
-            "A (version: Latest to Pinned (file 3)) (group g)"
+            "A (version: Latest to Pinned (file 3)) (folder g)"
         );
     }
 }

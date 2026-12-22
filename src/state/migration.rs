@@ -1,17 +1,21 @@
 //! Version dispatch happens before deserialization: unknown versions must never
 //! fall through an untagged legacy parser and then be overwritten on startup.
-use super::validation::{invalid, validate_ids, validate_links};
+use super::validation::{invalid, validate_ids, validate_links, validate_shared_ids};
 use super::*;
 use serde_json::Value;
 use std::{io::Write, path::Path};
 
-const VERSION: &str = "0.3.0";
+const VERSION: &str = "0.5.0";
+/// Stable IDs, but groups (0.3.0) or folders (0.4.0) shared between profiles.
+const SHARED_VERSIONS: [&str; 2] = ["0.3.0", "0.4.0"];
 
 pub(super) fn decode(bytes: &[u8]) -> Result<(VersionAnnotatedModData, bool), StateError> {
-    let value: Value = serde_json::from_slice(bytes).context(ModDataDeserializationFailedSnafu)?;
-    let version = value.get("version");
+    let mut value: Value =
+        serde_json::from_slice(bytes).context(ModDataDeserializationFailedSnafu)?;
+    let version = value.get("version").cloned();
+    let version = version.as_ref();
     let current = version.and_then(Value::as_str) == Some(VERSION);
-    let data: ModData_v0_1_0 = match version {
+    let mut data: ModData_v0_1_0 = match version {
         None | Some(Value::String(_))
             if version.is_none() || version.and_then(Value::as_str) == Some("0.0.0") =>
         {
@@ -20,6 +24,12 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(VersionAnnotatedModData, bool), St
             legacy.into()
         }
         Some(Value::String(v)) if v == "0.1.0" || v == "0.2.0" => {
+            split_shared_folders(&mut value)?;
+            serde_json::from_value(value).context(ModDataDeserializationFailedSnafu)?
+        }
+        Some(Value::String(v)) if SHARED_VERSIONS.contains(&v.as_str()) => {
+            validate_shared_ids(&value)?;
+            split_shared_folders(&mut value)?;
             serde_json::from_value(value).context(ModDataDeserializationFailedSnafu)?
         }
         Some(Value::String(v)) if v == VERSION => {
@@ -34,22 +44,134 @@ pub(super) fn decode(bytes: &[u8]) -> Result<(VersionAnnotatedModData, bool), St
         }
     };
     validate_links(&data)?;
+    // Repair nesting a hand edit may have broken.
+    for profile in data.profiles.values_mut() {
+        profile.tidy();
+    }
     validate_ids(&serde_json::to_value(&data).context(CfgSerializationFailedSnafu)?)?;
-    Ok((VersionAnnotatedModData::V0_3_0(data), !current))
+    Ok((VersionAnnotatedModData::V0_5_0(data), !current))
+}
+
+/// The folders one profile uses, copied out of `shared` with the profile's switches applied.
+fn own_folders(
+    profile: &mut Value,
+    shared: &serde_json::Map<String, Value>,
+) -> Result<serde_json::Map<String, Value>, StateError> {
+    let mut own = serde_json::Map::new();
+    let rows = profile.get_mut("mods").and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten().filter_map(Value::as_object_mut) {
+        let Some(name) = row.get("group_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = name.to_owned();
+        let mut folder = shared
+            .get(&name)
+            .ok_or_else(|| invalid(format!("missing shared folder: {name}")))?
+            .clone();
+        let overrides = row.remove("member_overrides");
+        let attached_before = own.contains_key(&name);
+        let mods = folder.get_mut("mods").and_then(Value::as_array_mut);
+        for member in mods.into_iter().flatten().filter_map(Value::as_object_mut) {
+            let switch = member
+                .get("member_id")
+                .and_then(Value::as_str)
+                .and_then(|id| overrides.as_ref()?.get(id)?.as_bool());
+            if let Some(enabled) = switch {
+                member.insert("enabled".into(), enabled.into());
+            }
+            if attached_before {
+                member.remove("id");
+            }
+        }
+        let mut own_name = name.clone();
+        if attached_before {
+            // The same folder twice in one profile becomes two folders.
+            if let Some(folder) = folder.as_object_mut() {
+                folder.remove("id");
+            }
+            own_name = (2..)
+                .map(|n| format!("{name} ({n})"))
+                .find(|name| !own.contains_key(name) && !shared.contains_key(name))
+                .expect("unbounded names");
+            row.insert("group_name".into(), own_name.clone().into());
+        }
+        own.insert(own_name, folder);
+    }
+    Ok(own)
+}
+
+/// The same for a profile file exported before 0.5.0, whose folders are already its own.
+/// Anything malformed is left for the import's own validation to report.
+pub(crate) fn own_exported_folders(profile: &mut Value) {
+    if let Some(shared) = profile.get("groups").and_then(Value::as_object).cloned()
+        && let Ok(own) = own_folders(profile, &shared)
+        && let Some(profile) = profile.as_object_mut()
+    {
+        let mut folders = shared;
+        folders.extend(own);
+        profile.insert("groups".into(), Value::Object(folders));
+    }
+}
+
+/// Until 0.5.0 a folder was shared by every profile that attached it, and a profile could only
+/// override which of its mods are on. Give each profile its own copy with those switches applied,
+/// so every profile keeps installing exactly the same mods. Folders no profile uses are dropped;
+/// they stay in the migration backup.
+///
+/// Copies keep their IDs, which only have to be unique within a profile, so each profile's
+/// recorded history still finds its folders.
+fn split_shared_folders(value: &mut Value) -> Result<(), StateError> {
+    let shared = value
+        .as_object_mut()
+        .and_then(|root| root.remove("folders").or_else(|| root.remove("groups")));
+    let shared = match shared {
+        Some(Value::Object(shared)) => shared,
+        None => return Err(invalid("missing folders")),
+        Some(_) => return Err(invalid("invalid folders")),
+    };
+    let mut unused: std::collections::BTreeSet<_> = shared.keys().cloned().collect();
+    let profiles = value.get_mut("profiles").and_then(Value::as_object_mut);
+    for profile in profiles.into_iter().flat_map(|all| all.values_mut()) {
+        let own = own_folders(profile, &shared)?;
+        for row in profile
+            .get("mods")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = row.get("group_name").and_then(Value::as_str) {
+                unused.remove(name);
+            }
+        }
+        if let Some(profile) = profile.as_object_mut() {
+            profile.insert("folders".into(), Value::Object(own));
+        }
+    }
+    if !unused.is_empty() {
+        tracing::info!(folders = ?unused, "Folders used by no profile were left out; they remain in the backup");
+    }
+    Ok(())
+}
+
+/// Test data written the old way, with folders beside the profiles.
+#[cfg(test)]
+pub(crate) fn from_shared(mut value: Value) -> ModData_v0_1_0 {
+    split_shared_folders(&mut value).unwrap();
+    serde_json::from_value(value).unwrap()
 }
 
 /// Preserve the original migration backup and every distinct legacy revision.
 /// Reuse byte-identical backups on retries; never overwrite an existing backup.
-fn backup(source: &Path, bytes: &[u8]) -> Result<(), StateError> {
+pub(super) fn backup(source: &Path, bytes: &[u8]) -> Result<(), StateError> {
     let name = source
         .file_name()
         .ok_or_else(|| invalid("missing source filename"))?;
     for revision in 0..=9999 {
         let mut backup_name = name.to_os_string();
         if revision == 0 {
-            backup_name.push(".pre-0.3.0.bak");
+            backup_name.push(".pre-0.5.0.bak");
         } else {
-            backup_name.push(format!(".pre-0.3.0.{revision}.bak"));
+            backup_name.push(format!(".pre-0.5.0.{revision}.bak"));
         }
         let path = source.with_file_name(backup_name);
         match fs::OpenOptions::new()
@@ -125,6 +247,7 @@ impl From<ModData_v0_0_0> for ModData_v0_1_0 {
                     .into_iter()
                     .map(ModOrGroup::Individual)
                     .collect(),
+                groups: BTreeMap::new(),
             };
             new_profiles.push((name, new_profile));
         }
@@ -132,7 +255,6 @@ impl From<ModData_v0_0_0> for ModData_v0_1_0 {
         Self {
             active_profile: legacy.active_profile,
             profiles: new_profiles.into_iter().collect(),
-            groups: BTreeMap::default(),
             bitfix_scripts: Vec::new(),
         }
     }
@@ -164,6 +286,7 @@ mod tests {
         match value {
             Value::Object(map) => {
                 map.remove("id");
+                map.remove("member_id");
                 for child in map.values_mut() {
                     strip_ids(child);
                 }
@@ -177,6 +300,62 @@ mod tests {
         }
     }
 
+    /// What the shared-folder rules install, worked out from the raw file.
+    fn installed_before(file: &Value, profile: &str) -> Vec<(String, i64)> {
+        let on = |value: &Value| value["enabled"].as_bool().unwrap_or(true);
+        let folders = file.get("folders").unwrap_or(&file["groups"]);
+        let rows = file["profiles"][profile]["mods"].as_array().unwrap();
+        let mut installed = Vec::new();
+        for row in rows {
+            let Some(name) = row["group_name"].as_str() else {
+                if on(row) {
+                    installed.push(row.clone());
+                }
+                continue;
+            };
+            let mut around = Some(row);
+            let mut open = true;
+            while let Some(folder) = around {
+                open &= on(folder);
+                around = rows
+                    .iter()
+                    .find(|other| !folder["parent"].is_null() && other["id"] == folder["parent"]);
+            }
+            for member in folders[name]["mods"].as_array().unwrap() {
+                let switch = member["member_id"]
+                    .as_str()
+                    .and_then(|id| row["member_overrides"][id].as_bool());
+                if open && switch.unwrap_or_else(|| on(member)) {
+                    installed.push(member.clone());
+                }
+            }
+        }
+        let mut installed: Vec<_> = installed
+            .iter()
+            .map(|mc| {
+                let url = mc["spec"]["url"].as_str().unwrap().to_owned();
+                (url, mc["priority"].as_i64().unwrap_or(0))
+            })
+            .collect();
+        installed.sort_by_key(|(_, priority)| std::cmp::Reverse(*priority));
+        installed
+    }
+
+    fn assert_same_installation(before: &Value, after: &ModData_v0_1_0) {
+        for profile in after.profiles.keys() {
+            let expected: Vec<_> = installed_before(before, profile)
+                .into_iter()
+                .map(|(url, _)| url)
+                .collect();
+            let actual: Vec<_> = after
+                .ordered_install_specs(profile)
+                .into_iter()
+                .map(|spec| spec.url)
+                .collect();
+            assert_eq!(actual, expected, "profile {profile}");
+        }
+    }
+
     #[test]
     fn migrate_preserves_order_duplicates_switches_and_reloads_identically() {
         for version in ["0.1.0", "0.2.0"] {
@@ -186,15 +365,20 @@ mod tests {
             fs::write(&path, &bytes).unwrap();
             let data = load(&path, &dir.path().join("profiles.json")).unwrap();
             assert_eq!(
-                fs::read(dir.path().join("mod_data.json.pre-0.3.0.bak")).unwrap(),
+                fs::read(dir.path().join("mod_data.json.pre-0.5.0.bak")).unwrap(),
                 bytes
             );
-            let original: ModData_v0_1_0 = serde_json::from_slice(&bytes).unwrap();
-            let mut expected = serde_json::to_value(original).unwrap();
-            let mut actual = serde_json::to_value(data.deref()).unwrap();
-            strip_ids(&mut expected);
-            strip_ids(&mut actual);
-            assert_eq!(actual, expected);
+            assert_same_installation(&serde_json::from_slice(&bytes).unwrap(), &data);
+            // Attached twice in profile A, so it became two folders there.
+            assert_eq!(data.profiles["A"].groups.len(), 2);
+            let folder = &data.profiles["A"].groups["Tools"];
+            assert_eq!(folder.description.as_deref(), Some("Tools help"));
+            assert_eq!(
+                (folder.mods[0].priority, folder.mods[0].required),
+                (7, true)
+            );
+            assert!(!folder.mods[0].enabled);
+            assert!(data.profiles["B"].groups["Tools"].mods[0].enabled);
             let saved = fs::read(&path).unwrap();
             assert_eq!(
                 serde_json::from_slice::<Value>(&saved).unwrap()["version"],
@@ -230,7 +414,7 @@ mod tests {
             assert_eq!(data.profiles["p"].mods.len(), 1);
             assert_eq!(fs::read(&legacy).unwrap(), bytes);
             assert_eq!(
-                fs::read(dir.path().join("profiles.json.pre-0.3.0.bak")).unwrap(),
+                fs::read(dir.path().join("profiles.json.pre-0.5.0.bak")).unwrap(),
                 bytes
             );
             assert!(path.exists());
@@ -249,9 +433,9 @@ mod tests {
         let mut duplicate = good.clone();
         duplicate["profiles"]["B"]["id"] = duplicate["profiles"]["A"]["id"].clone();
         let mut bad_id = good.clone();
-        bad_id["groups"]["Tools"]["id"] = json!("broken");
+        bad_id["profiles"]["A"]["folders"]["Tools"]["id"] = json!("broken");
         let mut dangling = good.clone();
-        dangling["groups"] = json!({});
+        dangling["profiles"]["A"]["folders"] = json!({});
         let mut invalid_version = good;
         invalid_version["version"] = json!(null);
         for bytes in [
@@ -268,7 +452,7 @@ mod tests {
             fs::write(&path, &bytes).unwrap();
             assert!(load(&path, &dir.path().join("profiles.json")).is_err());
             assert_eq!(fs::read(&path).unwrap(), bytes);
-            assert!(!dir.path().join("mod_data.json.pre-0.3.0.bak").exists());
+            assert!(!dir.path().join("mod_data.json.pre-0.5.0.bak").exists());
         }
     }
 
@@ -279,8 +463,8 @@ mod tests {
         let legacy_path = dir.path().join("profiles.json");
         let bytes = old("0.1.0");
         fs::write(&path, &bytes).unwrap();
-        let backup_path = dir.path().join("mod_data.json.pre-0.3.0.bak");
-        let second_backup = dir.path().join("mod_data.json.pre-0.3.0.1.bak");
+        let backup_path = dir.path().join("mod_data.json.pre-0.5.0.bak");
+        let second_backup = dir.path().join("mod_data.json.pre-0.5.0.1.bak");
         fs::write(&backup_path, b"an earlier original").unwrap();
 
         load(&path, &legacy_path).unwrap();
@@ -292,7 +476,7 @@ mod tests {
         load(&path, &legacy_path).unwrap();
         assert_eq!(fs::read(&backup_path).unwrap(), b"an earlier original");
         assert_eq!(fs::read(&second_backup).unwrap(), bytes);
-        assert!(!dir.path().join("mod_data.json.pre-0.3.0.2.bak").exists());
+        assert!(!dir.path().join("mod_data.json.pre-0.5.0.2.bak").exists());
     }
 
     #[test]
@@ -305,7 +489,7 @@ mod tests {
 
         // First beta launch migrates the original 1.3 configuration.
         load(&path, &legacy_path).unwrap();
-        let initial_backup = dir.path().join("mod_data.json.pre-0.3.0.bak");
+        let initial_backup = dir.path().join("mod_data.json.pre-0.5.0.bak");
         assert_eq!(fs::read(&initial_backup).unwrap(), first_legacy);
 
         // Simulate 1.3 rewriting the legacy file with a modified mod switch.
@@ -317,7 +501,7 @@ mod tests {
 
         // Beta must migrate again without replacing the first backup.
         let migrated = load(&path, &legacy_path).unwrap();
-        let second_backup = dir.path().join("mod_data.json.pre-0.3.0.1.bak");
+        let second_backup = dir.path().join("mod_data.json.pre-0.5.0.1.bak");
         assert_eq!(fs::read(&initial_backup).unwrap(), first_legacy);
         assert_eq!(fs::read(&second_backup).unwrap(), second_legacy);
         assert_eq!(
@@ -334,7 +518,7 @@ mod tests {
             serde_json::to_value(&reloaded).unwrap(),
             serde_json::to_value(&migrated).unwrap()
         );
-        assert!(!dir.path().join("mod_data.json.pre-0.3.0.2.bak").exists());
+        assert!(!dir.path().join("mod_data.json.pre-0.5.0.2.bak").exists());
 
         // Yet another distinct 1.3 revision gets its own numbered backup.
         let mut revised_again: Value = serde_json::from_slice(&second_legacy).unwrap();
@@ -346,7 +530,7 @@ mod tests {
         assert_eq!(fs::read(&initial_backup).unwrap(), first_legacy);
         assert_eq!(fs::read(&second_backup).unwrap(), second_legacy);
         assert_eq!(
-            fs::read(dir.path().join("mod_data.json.pre-0.3.0.2.bak")).unwrap(),
+            fs::read(dir.path().join("mod_data.json.pre-0.5.0.2.bak")).unwrap(),
             third_legacy
         );
     }
@@ -361,10 +545,11 @@ mod tests {
             assert_ne!(a.id(), b.id());
         }
         let mut expected = serde_json::to_value(original).unwrap();
-        let mut actual = serde_json::to_value(copy).unwrap();
+        let mut actual = serde_json::to_value(&copy).unwrap();
         strip_ids(&mut expected);
         strip_ids(&mut actual);
         assert_eq!(actual, expected);
+        assert_ne!(copy.groups["Tools"].id, original.groups["Tools"].id);
     }
     #[test]
     fn failed_backup_or_commit_leaves_original_untouched() {
@@ -372,7 +557,7 @@ mod tests {
         let legacy = dir.path().join("profiles.json");
         let bytes = old("0.1.0");
         fs::write(&legacy, &bytes).unwrap();
-        let backup_path = dir.path().join("profiles.json.pre-0.3.0.bak");
+        let backup_path = dir.path().join("profiles.json.pre-0.5.0.bak");
         fs::create_dir(&backup_path).unwrap();
         let path = dir.path().join("mod_data.json");
         assert!(load(&path, &legacy).is_err());
@@ -401,8 +586,128 @@ mod tests {
         );
         assert!(
             !dir.path()
-                .join("config/mod_data.json.pre-0.3.0.bak")
+                .join("config/mod_data.json.pre-0.5.0.bak")
                 .exists()
+        );
+    }
+
+    /// Two profiles sharing folders with different switches and one nested folder, as 0.4.0
+    /// wrote it, or the flat groups of 0.3.0.
+    fn shared_file(version: &str) -> Vec<u8> {
+        let id = |n: u32| format!("{n:032x}");
+        let mut file = json!({
+            "version": version, "active_profile": "A",
+            "profiles": {
+                "A": {"id": id(1), "mods": [
+                    {"id": id(2), "group_name": "Tools", "enabled": true, "parent": id(4),
+                        "member_overrides": {"m": false}},
+                    {"id": id(4), "group_name": "Outer", "enabled": true},
+                    {"id": id(3), "spec": {"url": "loose"}, "required": false, "enabled": true}
+                ]},
+                "B": {"id": id(10), "mods": [
+                    {"id": id(11), "group_name": "Tools", "enabled": true, "parent": id(12),
+                        "member_overrides": {"n": true}},
+                    {"id": id(12), "group_name": "Outer", "enabled": false},
+                    {"id": id(13), "group_name": "Own", "enabled": true}
+                ]},
+                "C": {"id": id(14), "mods": [
+                    {"id": id(15), "group_name": "Tools", "enabled": true,
+                        "member_overrides": {"n": true}}
+                ]}
+            },
+            "folders": {
+                "Tools": {"id": id(5), "tint_color": "red", "mods": [
+                    {"id": id(6), "spec": {"url": "a"}, "required": false, "enabled": true, "member_id": "m"},
+                    {"id": id(7), "spec": {"url": "b"}, "required": false, "enabled": true, "priority": 3},
+                    {"id": id(16), "spec": {"url": "n"}, "required": false, "enabled": false, "member_id": "n"}
+                ]},
+                "Outer": {"id": id(8), "mods": [
+                    {"id": id(9), "spec": {"url": "c"}, "required": false, "enabled": true}
+                ]},
+                "Own": {"id": id(17), "mods": [
+                    {"id": id(18), "spec": {"url": "d"}, "required": false, "enabled": true}
+                ]},
+                "Unused": {"id": id(19), "mods": []}
+            },
+            "bitfix_scripts": []
+        });
+        if version == "0.3.0" {
+            let folders = file.as_object_mut().unwrap().remove("folders").unwrap();
+            file["groups"] = folders;
+            for profile in file["profiles"].as_object_mut().unwrap().values_mut() {
+                for row in profile["mods"].as_array_mut().unwrap() {
+                    row.as_object_mut().unwrap().remove("parent");
+                }
+            }
+        }
+        serde_json::to_vec_pretty(&file).unwrap()
+    }
+
+    fn groups_file() -> Vec<u8> {
+        shared_file("0.3.0")
+    }
+
+    #[test]
+    fn every_profile_gets_its_own_folders_and_installs_the_same_mods() {
+        for version in SHARED_VERSIONS {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("mintfixed-mod_data.json");
+            let bytes = shared_file(version);
+            fs::write(&path, &bytes).unwrap();
+            let data = load_existing(&path).unwrap();
+            let backup = dir.path().join("mintfixed-mod_data.json.pre-0.5.0.bak");
+            assert_eq!(fs::read(&backup).unwrap(), bytes);
+            assert_same_installation(&serde_json::from_slice(&bytes).unwrap(), &data);
+            let names = |profile: &str| {
+                let groups = &data.profiles[profile].groups;
+                groups.keys().cloned().collect::<Vec<_>>()
+            };
+            assert_eq!(names("A"), ["Outer", "Tools"]);
+            assert_eq!(names("B"), ["Outer", "Own", "Tools"]);
+            assert_eq!(names("C"), ["Tools"]);
+            let tools = &data.profiles["A"].groups["Tools"];
+            assert_eq!(tools.tint_color.as_deref(), Some("red"));
+            // Kept, so the recorded history of each profile still finds its folders.
+            assert_eq!(tools.id, data.profiles["B"].groups["Tools"].id);
+            let nested = version == "0.4.0";
+            let rows = &data.profiles["A"].mods;
+            assert_eq!(folders::is_inside(rows, 0, 1), nested);
+
+            // Later starts neither convert nor back up again.
+            let saved = fs::read(&path).unwrap();
+            load_existing(&path).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), saved);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+            // The backup itself can still be loaded.
+            assert!(decode(&fs::read(&backup).unwrap()).unwrap().1);
+        }
+    }
+
+    #[test]
+    fn groups_are_not_converted_when_the_backup_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mintfixed-mod_data.json");
+        let bytes = groups_file();
+        fs::write(&path, &bytes).unwrap();
+        fs::create_dir(dir.path().join("mintfixed-mod_data.json.pre-0.5.0.bak")).unwrap();
+        assert!(load_existing(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn first_start_from_a_shared_file_keeps_a_backup_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = crate::Dirs::from_path(dir.path()).unwrap();
+        let shared = dirs.config_dir.join("mod_data.json");
+        let bytes = groups_file();
+        fs::write(&shared, &bytes).unwrap();
+        let config_dir = dirs.config_dir.clone();
+        let state = State::init(dirs).unwrap();
+        assert_eq!(state.mod_data.get_active_profile().groups.len(), 2);
+        assert_ne!(fs::read(&shared).unwrap(), bytes);
+        assert_eq!(
+            fs::read(config_dir.join("mod_data.json.pre-0.5.0.bak")).unwrap(),
+            bytes
         );
     }
 }

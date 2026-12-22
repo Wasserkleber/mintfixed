@@ -58,7 +58,7 @@ impl CacheVersionCapture {
                 match row {
                     ModOrGroup::Individual(mc) => add(mc, None),
                     ModOrGroup::Group { id, group_name, .. } => {
-                        if let Some(group) = state.mod_data.groups.get(group_name) {
+                        if let Some(group) = profile.groups.get(group_name) {
                             for mc in &group.mods {
                                 add(mc, Some((id.clone(), group.id.clone(), group_name.clone())));
                             }
@@ -126,7 +126,7 @@ impl CacheVersionCapture {
                     };
                     let mut action = candidate(
                         Kind::Updated,
-                        format!("Updated: {old} to {new} (group {name})"),
+                        format!("Updated: {old} to {new} (folder {name})"),
                         edit,
                     )
                     .action;
@@ -190,7 +190,7 @@ mod tests {
         let Change::Reversible(group_action) = &changes[&profile_key("two")][0].0 else {
             panic!("expected group cache revert");
         };
-        assert!(group_action.edits_shared_group());
+        assert!(matches!(group_action.edit, Edit::GroupVersion { .. }));
         assert!(matches!(
             changes[&profile_key("three")][0].0,
             Change::Updated { .. }

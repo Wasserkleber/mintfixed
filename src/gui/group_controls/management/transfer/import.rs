@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_import(
     ui: &mut Ui,
     data: &Data,
@@ -8,8 +9,9 @@ pub(super) fn show_import(
     configured_mod_folder: Option<&std::path::Path>,
     requested_import: &mut Option<PathBuf>,
     requested_import_name: &mut Option<String>,
+    popup: egui::Id,
 ) {
-    let import_section = egui::CollapsingHeader::new("Import groups")
+    let import_section = egui::CollapsingHeader::new("Import folders")
     .id_salt("import-groups-section")
     .show(ui, |ui| {
         if let Some(message) = &import_editor.success {
@@ -18,14 +20,14 @@ pub(super) fn show_import(
         if let Some(error) = &import_editor.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
-        ui.label("Import a JSON/TXT group or a portable ZIP with local mod files.");
-        ui.label("Imported groups are added to the active profile; existing groups are never overwritten.");
+        ui.label("Import a JSON/TXT folder or a portable ZIP with local mod files.");
+        ui.label("Imported folders are added to the active profile; existing folders are never overwritten.");
         if files_pending {
             ui.label("Wait for dropped files to finish before importing.");
         }
         if ui.add_enabled(!files_pending, crate::gui::mint_text_button("Choose file to import...")).clicked() {
             *requested_import = rfd::FileDialog::new()
-                .add_filter("Group exports, mod lists and packages", &["json", "txt", "zip"])
+                .add_filter("Folder exports, mod lists and packages", &["json", "txt", "zip"])
                 .pick_file();
         }
         if import_editor.job.is_some() {
@@ -41,18 +43,23 @@ if import_editor.bundle_path.is_some()
 if let Some(pending) = &import_editor.pending {
 
                 if let Some(suggested) = &pending.suggested_name {
-                    ui.label(format!("Group in file: {suggested}"));
+                    ui.label(format!("Folder in file: {suggested}"));
             } else {
-                ui.label("This file has no group name. Please enter one.");
+                ui.label("This file has no folder name. Please enter one.");
+            }
+            match pending.tree.inside.len() {
+                0 => {}
+                1 => { ui.label("Includes 1 folder inside it."); }
+                n => { ui.label(format!("Includes {n} folders inside it.")); }
             }
             ui.add_space(6.0);
             ui.add(egui::TextEdit::singleline(&mut import_editor.name)
-                .hint_text("New group name"));
+                .hint_text("New folder name"));
             let candidate = import_editor.name.trim().to_owned();
-            if !candidate.is_empty() && data.groups.contains_key(candidate.as_str()) {
+            if !candidate.is_empty() && data.get_active_profile().groups.contains_key(candidate.as_str()) {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "A group with that name already exists.",
+                    "A folder with that name already exists.",
                 );
             }
             ui.horizontal(|ui| {
@@ -64,8 +71,8 @@ if let Some(pending) = &import_editor.pending {
                 }
                 if ui.add_enabled(
                     !files_pending && import_editor.job.is_none() && !candidate.is_empty()
-                        && !data.groups.contains_key(candidate.as_str()),
-                    crate::gui::mint_text_button("Import group"),
+                        && !data.get_active_profile().groups.contains_key(candidate.as_str()),
+                    crate::gui::mint_text_button("Import folder"),
                 ).clicked() {
                     *requested_import_name = Some(candidate);
                 }
@@ -80,4 +87,11 @@ if let Some(pending) = &import_editor.pending {
         import_editor.success = None;
         import_editor.error = None;
     }
+    let bottom = import_section
+        .body_response
+        .as_ref()
+        .map_or(import_section.header_response.rect.bottom(), |r| {
+            r.rect.bottom()
+        });
+    crate::gui::management_popup::record_content_end(ui, popup, bottom);
 }

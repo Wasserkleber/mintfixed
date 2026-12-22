@@ -6,8 +6,8 @@ use serde::Deserialize;
 
 use crate::providers::{ModSpecification, modio};
 use crate::state::{
-    MemberOverrides, ModConfig, ModData_v0_1_0 as ModData, ModGroup, ModOrGroup,
-    ModProfile_v0_1_0 as ModProfile, default_true,
+    ModConfig, ModData_v0_1_0 as ModData, ModGroup, ModOrGroup, ModProfile_v0_1_0 as ModProfile,
+    default_true,
 };
 
 const EMBEDDED_PRESET: &str = include_str!("../../assets/config/preinstall.json");
@@ -85,7 +85,6 @@ fn config(
         id: crate::state::new_id(),
         spec: ModSpecification::new(url),
         description: clean_description(description),
-        member_id: None,
         required,
         enabled,
         priority,
@@ -128,14 +127,16 @@ fn apply_json(raw: &str, data: &mut ModData) -> Result<bool, String> {
                 name, color, mods, ..
             } => {
                 if name.trim().is_empty() || !seen_groups.insert(name.clone()) {
-                    return Err(format!("invalid or duplicate preset group: {name:?}"));
+                    return Err(format!("invalid or duplicate preset folder: {name:?}"));
                 }
                 if let Some(color) = color
                     && !crate::state::group_palette::COLOR_OPTIONS
                         .iter()
                         .any(|(key, _)| *key == color.as_str())
                 {
-                    return Err(format!("invalid preset group color {color:?} for {name:?}"));
+                    return Err(format!(
+                        "invalid preset folder color {color:?} for {name:?}"
+                    ));
                 }
                 for m in mods {
                     validate_mod(&m.url, &mut seen_mods)?;
@@ -145,7 +146,6 @@ fn apply_json(raw: &str, data: &mut ModData) -> Result<bool, String> {
     }
 
     let mut profile = ModProfile::default();
-    let mut groups = std::collections::BTreeMap::new();
     for item in preset.items {
         match item {
             PresetItem::Mod {
@@ -170,7 +170,7 @@ fn apply_json(raw: &str, data: &mut ModData) -> Result<bool, String> {
                 enabled,
                 mods,
             } => {
-                groups.insert(
+                profile.groups.insert(
                     name.clone(),
                     ModGroup {
                         tint_color: color,
@@ -185,10 +185,10 @@ fn apply_json(raw: &str, data: &mut ModData) -> Result<bool, String> {
                     },
                 );
                 profile.mods.push(ModOrGroup::Group {
+                    parent: None,
                     id: crate::state::new_id(),
                     group_name: name,
                     enabled,
-                    member_overrides: MemberOverrides::default(),
                 });
             }
         }
@@ -196,7 +196,6 @@ fn apply_json(raw: &str, data: &mut ModData) -> Result<bool, String> {
     data.active_profile = preset.profile.clone();
     data.profiles.clear();
     data.profiles.insert(preset.profile, profile);
-    data.groups = groups;
     Ok(!data.ordered_install_specs(&data.active_profile).is_empty())
 }
 
@@ -224,8 +223,8 @@ mod tests {
         assert!(has_enabled);
         assert_eq!(data.active_profile, "Starter");
         assert_eq!(data.profiles["Starter"].mods.len(), 2);
-        assert_eq!(data.groups["Tools"].mods.len(), 2);
-        assert!(!data.groups["Tools"].mods[1].enabled);
+        assert_eq!(data.get_active_profile().groups["Tools"].mods.len(), 2);
+        assert!(!data.get_active_profile().groups["Tools"].mods[1].enabled);
         let installed = data.ordered_install_specs("Starter");
         assert_eq!(installed.len(), 2);
         assert_eq!(installed[0].url, "https://mod.io/g/drg/m/tool-one");
@@ -252,7 +251,7 @@ mod tests {
         assert!(!had_enabled_mods);
         assert_eq!(data.active_profile, "default");
         assert!(data.profiles["default"].mods.is_empty());
-        assert!(!data.groups.contains_key("Utilities"));
+        assert!(!data.get_active_profile().groups.contains_key("Utilities"));
     }
 
     #[test]
@@ -275,11 +274,15 @@ mod tests {
         };
         assert_eq!(single.description.as_deref(), Some("Standalone help"));
         assert_eq!(
-            restored.groups["Utilities"].description.as_deref(),
+            restored.get_active_profile().groups["Utilities"]
+                .description
+                .as_deref(),
             Some("Utilities help")
         );
         assert_eq!(
-            restored.groups["Utilities"].mods[0].description.as_deref(),
+            restored.get_active_profile().groups["Utilities"].mods[0]
+                .description
+                .as_deref(),
             Some("Group member help")
         );
     }
@@ -313,11 +316,21 @@ mod tests {
         let restored: ModData =
             serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
         assert_eq!(
-            restored.groups["Colored"].tint_color.as_deref(),
+            restored.get_active_profile().groups["Colored"]
+                .tint_color
+                .as_deref(),
             Some("teal")
         );
-        assert!(restored.groups["Neutral"].tint_color.is_none());
-        assert!(restored.groups["Explicit neutral"].tint_color.is_none());
+        assert!(
+            restored.get_active_profile().groups["Neutral"]
+                .tint_color
+                .is_none()
+        );
+        assert!(
+            restored.get_active_profile().groups["Explicit neutral"]
+                .tint_color
+                .is_none()
+        );
     }
 
     #[test]
@@ -332,7 +345,7 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(data.profiles["default"].mods.is_empty());
-        assert!(!data.groups.contains_key("Invalid"));
+        assert!(!data.get_active_profile().groups.contains_key("Invalid"));
     }
 
     #[test]
@@ -350,7 +363,6 @@ mod tests {
     fn empty_preset_preserves_initial_state() {
         let mut data = ModData::default();
         assert!(!apply_json(r#"{"items":[]}"#, &mut data).unwrap());
-        assert!(data.groups.contains_key("default"));
     }
 
     #[test]

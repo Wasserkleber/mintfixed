@@ -5,7 +5,6 @@ fn mod_config(name: &str) -> ModConfig {
     ModConfig {
         id: crate::state::new_id(),
         description: None,
-        member_id: None,
         spec: ModSpecification::new(name.to_owned()),
         enabled: true,
         required: false,
@@ -18,17 +17,17 @@ fn unavailable_details_include_all_saved_locations() {
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
+    let mut shared = std::collections::BTreeMap::<String, ModGroup>::new();
     let mut deleted = mod_config("deleted-url");
     deleted.enabled = false;
-    data.groups.insert(
+    shared.insert(
         "Shared".into(),
         ModGroup {
             mods: vec![deleted.clone(), mod_config("available-url")],
             ..Default::default()
         },
     );
-    data.groups.insert(
+    shared.insert(
         "Unused".into(),
         ModGroup {
             mods: vec![deleted.clone()],
@@ -40,10 +39,10 @@ fn unavailable_details_include_all_saved_locations() {
             profile.into(),
             ModProfile_v0_1_0 {
                 mods: vec![ModOrGroup::Group {
+                    parent: None,
                     id: crate::state::new_id(),
                     group_name: "Shared".into(),
                     enabled: false,
-                    member_overrides: Default::default(),
                 }],
                 ..Default::default()
             },
@@ -54,16 +53,16 @@ fn unavailable_details_include_all_saved_locations() {
         .unwrap()
         .mods
         .push(ModOrGroup::Individual(deleted));
+    data = data.with_folders(shared);
     let details = unavailable_mods::locations(
         &data,
         |spec| spec.url == "deleted-url",
         |_| "Deleted mod".into(),
     );
     assert!(details.contains("Deleted mod — profile \"A\"\n"));
-    assert!(details.contains("profile \"A\", group \"Shared\""));
-    assert!(details.contains("profile \"B\", group \"Shared\""));
-    assert!(details.contains("group \"Unused\" (not used by any profile)"));
-    assert_eq!(details.matches("  deleted-url").count(), 4);
+    assert!(details.contains("profile \"A\", folder \"Shared\""));
+    assert!(details.contains("profile \"B\", folder \"Shared\""));
+    assert_eq!(details.matches("  deleted-url").count(), 3);
     assert!(!details.contains("available-url"));
 }
 
@@ -72,7 +71,6 @@ fn unavailable_details_support_url_names_and_unreferenced_cache_entries() {
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
     data.profiles.insert(
         "A".into(),
         ModProfile_v0_1_0 {
@@ -91,10 +89,10 @@ fn unavailable_details_navigation_survives_renames_and_rejects_removed_entries()
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
+    let mut shared = std::collections::BTreeMap::<String, ModGroup>::new();
     let mut member = mod_config("deleted-url");
     member.enabled = false;
-    data.groups.insert(
+    shared.insert(
         "Shared".into(),
         ModGroup {
             mods: vec![member.clone()],
@@ -106,37 +104,43 @@ fn unavailable_details_navigation_survives_renames_and_rejects_removed_entries()
             name.into(),
             ModProfile_v0_1_0 {
                 mods: vec![ModOrGroup::Group {
+                    parent: None,
                     id: crate::state::new_id(),
                     group_name: "Shared".into(),
                     enabled: false,
-                    member_overrides: Default::default(),
                 }],
                 ..Default::default()
             },
         );
     }
+    data = data.with_folders(shared);
     let entries = unavailable_mods::entries(&data, |_| true, |_| "Deleted".into());
-    let target = entries[1].target.as_ref().unwrap();
+    let target = &entries[1].target;
     assert_eq!(target.resolve(&data).unwrap().profile, "B");
     let profile = data.profiles.remove("B").unwrap();
     data.profiles.insert("Renamed".into(), profile);
-    let group = data.groups.remove("Shared").unwrap();
-    data.groups.insert("Renamed group".into(), group);
-    for profile in data.profiles.values_mut() {
-        if let ModOrGroup::Group { group_name, .. } = &mut profile.mods[0] {
-            *group_name = "Renamed group".into();
-        }
+    let renamed = data.profiles.get_mut("Renamed").unwrap();
+    let group = renamed.groups.remove("Shared").unwrap();
+    renamed.groups.insert("Renamed folder".into(), group);
+    if let ModOrGroup::Group { group_name, .. } = &mut renamed.mods[0] {
+        *group_name = "Renamed folder".into();
     }
     let resolved = target.resolve(&data).unwrap();
     assert_eq!(resolved.profile, "Renamed");
-    assert_eq!(resolved.group.as_deref(), Some("Renamed group"));
+    assert_eq!(resolved.group.as_deref(), Some("Renamed folder"));
     assert_eq!(resolved.mod_id, member.id);
-    assert!(!data.groups["Renamed group"].mods[0].enabled);
-    data.groups.get_mut("Renamed group").unwrap().mods.clear();
+    assert!(!data.profiles["Renamed"].groups["Renamed folder"].mods[0].enabled);
+    data.profiles
+        .get_mut("Renamed")
+        .and_then(|profile| profile.groups.get_mut("Renamed folder"))
+        .unwrap()
+        .mods
+        .clear();
     assert!(target.resolve(&data).is_none());
     // A new mod with the same URL must not become the old target.
-    data.groups
-        .get_mut("Renamed group")
+    data.profiles
+        .get_mut("Renamed")
+        .and_then(|profile| profile.groups.get_mut("Renamed folder"))
         .unwrap()
         .mods
         .push(mod_config("deleted-url"));
@@ -148,7 +152,7 @@ fn unavailable_details_navigation_distinguishes_duplicate_urls_and_unused_groups
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
+    let mut shared = std::collections::BTreeMap::<String, ModGroup>::new();
     let first = mod_config("same-url");
     let second = mod_config("same-url");
     data.profiles.insert(
@@ -161,13 +165,14 @@ fn unavailable_details_navigation_distinguishes_duplicate_urls_and_unused_groups
             ..Default::default()
         },
     );
-    data.groups.insert(
+    shared.insert(
         "Unused".into(),
         ModGroup {
             mods: vec![first.clone()],
             ..Default::default()
         },
     );
+    data = data.with_folders(shared);
     let entries = unavailable_mods::entries(&data, |_| true, |_| "Same — profile name".into());
     assert!(
         entries
@@ -179,11 +184,10 @@ fn unavailable_details_navigation_distinguishes_duplicate_urls_and_unused_groups
             .iter()
             .all(|entry| entry.label.starts_with("Same — profile name — "))
     );
-    let targets: Vec<_> = entries.iter().filter_map(|e| e.target.as_ref()).collect();
+    let targets: Vec<_> = entries.iter().map(|e| &e.target).collect();
     assert_eq!(targets.len(), 2);
     assert_eq!(targets[0].resolve(&data).unwrap().mod_id, first.id);
     assert_eq!(targets[1].resolve(&data).unwrap().mod_id, second.id);
-    assert_eq!(entries.iter().filter(|e| e.target.is_none()).count(), 1);
     data.profiles.clear();
     assert!(targets[0].resolve(&data).is_none());
 }
@@ -193,7 +197,6 @@ fn unavailable_overview_refreshes_after_recovery_and_saved_edits() {
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
     data.profiles.insert(
         "A".into(),
         ModProfile_v0_1_0 {
@@ -231,24 +234,23 @@ fn unavailable_overview_refreshes_after_recovery_and_saved_edits() {
 
 #[test]
 fn unavailable_preflight_respects_profile_selection_and_group_overrides() {
-    use crate::state::{MemberOverrides, ModData_v0_1_0, ModProfile_v0_1_0};
+    use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
+    let mut shared = std::collections::BTreeMap::<String, ModGroup>::new();
     let mut disabled = mod_config("disabled");
     disabled.enabled = false;
     let mut enabled = mod_config("enabled");
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut disabled, true);
-    overrides.set(&mut enabled, false);
-    data.groups.insert(
+    disabled.enabled = true;
+    enabled.enabled = false;
+    shared.insert(
         "Shared".into(),
         ModGroup {
             mods: vec![disabled.clone(), enabled.clone()],
             ..Default::default()
         },
     );
-    data.groups.insert(
+    shared.insert(
         "Unused".into(),
         ModGroup {
             mods: vec![mod_config("unused")],
@@ -259,15 +261,18 @@ fn unavailable_preflight_respects_profile_selection_and_group_overrides() {
         "Active".into(),
         ModProfile_v0_1_0 {
             mods: vec![
-                ModOrGroup::Individual(disabled.clone()),
+                ModOrGroup::Individual(ModConfig {
+                    enabled: false,
+                    ..disabled.clone()
+                }),
                 ModOrGroup::Individual(mod_config("cached")),
                 ModOrGroup::Individual(mod_config("healthy")),
                 ModOrGroup::Individual(mod_config("missing")),
                 ModOrGroup::Group {
+                    parent: None,
                     id: crate::state::new_id(),
                     group_name: "Shared".into(),
                     enabled: true,
-                    member_overrides: overrides,
                 },
             ],
             ..Default::default()
@@ -280,6 +285,7 @@ fn unavailable_preflight_respects_profile_selection_and_group_overrides() {
             ..Default::default()
         },
     );
+    data = data.with_folders(shared);
     let blockers = unavailable_mods::install_blockers(
         &data,
         "Active",
@@ -289,10 +295,10 @@ fn unavailable_preflight_respects_profile_selection_and_group_overrides() {
     assert_eq!(blockers.len(), 2);
     assert!(blockers.iter().all(|entry| entry.name == entry.spec.url));
     assert!(blockers[0].label.starts_with("missing"));
-    let target = blockers[1].target.as_ref().unwrap().resolve(&data).unwrap();
+    let target = blockers[1].target.resolve(&data).unwrap();
     assert_eq!(target.group.as_deref(), Some("Shared"));
     assert_eq!(target.mod_id, disabled.id);
-    assert!(!data.groups["Shared"].mods[0].enabled);
+    assert!(!data.profiles["Active"].groups["Shared"].mods[1].enabled);
     if let ModOrGroup::Group { enabled, .. } = &mut data.profiles.get_mut("Active").unwrap().mods[4]
     {
         *enabled = false;
@@ -311,7 +317,6 @@ fn unavailable_download_status_checks_listed_versions_and_refreshes_on_request()
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
     let first = mod_config("https://mod.io/g/drg/m/example#7/41");
     let second = mod_config("https://mod.io/g/drg/m/example#7/42");
     data.profiles.insert(
@@ -324,10 +329,10 @@ fn unavailable_download_status_checks_listed_versions_and_refreshes_on_request()
             ..Default::default()
         },
     );
-    data.groups.insert(
-        "Unused".into(),
-        ModGroup {
-            mods: vec![first.clone()],
+    data.profiles.insert(
+        "B".into(),
+        ModProfile_v0_1_0 {
+            mods: vec![ModOrGroup::Individual(first.clone())],
             ..Default::default()
         },
     );
@@ -362,7 +367,6 @@ fn keep_cached_version_pins_only_the_selected_occurrence_and_rejects_stale_rows(
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
     let url = "https://mod.io/g/drg/m/example#7";
     let first = mod_config(url);
     let second = mod_config(url);
@@ -379,16 +383,7 @@ fn keep_cached_version_pins_only_the_selected_occurrence_and_rejects_stale_rows(
     let locations = unavailable_mods::entries(&data, |_| true, |_| "Example".into());
     let location = locations
         .iter()
-        .find(|location| {
-            location
-                .target
-                .as_ref()
-                .unwrap()
-                .resolve(&data)
-                .unwrap()
-                .mod_id
-                == first.id
-        })
+        .find(|location| location.target.resolve(&data).unwrap().mod_id == first.id)
         .unwrap();
     let pinned = ModSpecification::new(format!("{url}/42"));
     assert!(unavailable_mods::pin_cached_target(
@@ -418,7 +413,6 @@ fn merged_cache_install_locations_preserve_newer_occurrences() {
     use crate::state::{ModData_v0_1_0, ModProfile_v0_1_0};
     let mut data = ModData_v0_1_0::default();
     data.profiles.clear();
-    data.groups.clear();
     data.profiles.insert(
         "A".into(),
         ModProfile_v0_1_0 {

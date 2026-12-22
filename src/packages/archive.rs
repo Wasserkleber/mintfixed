@@ -58,13 +58,13 @@ pub(crate) fn bounded_text(
     if bytes.len() as u64 > max {
         return Err(kind
             .message(
-                "Group metadata exceeds the allowed size",
+                "Folder metadata exceeds the allowed size",
                 "Oversized profile ZIP metadata",
             )
             .into());
     }
     String::from_utf8(bytes).map_err(|e| match kind {
-        ArchiveKind::Group => format!("Group metadata is not UTF-8: {e}"),
+        ArchiveKind::Group => format!("Folder metadata is not UTF-8: {e}"),
         ArchiveKind::Profile => format!("Invalid UTF-8 in profile ZIP: {e}"),
     })
 }
@@ -93,7 +93,7 @@ pub(crate) fn validate_entries<R: Read + Seek>(
             || name.contains(':')
         {
             return Err(match kind {
-                ArchiveKind::Group => format!("Unsafe path in group ZIP: {name}"),
+                ArchiveKind::Group => format!("Unsafe path in folder ZIP: {name}"),
                 ArchiveKind::Profile => format!("Unsafe entry in profile ZIP: {name}"),
             });
         }
@@ -103,7 +103,7 @@ pub(crate) fn validate_entries<R: Read + Seek>(
         {
             return Err(kind
                 .message(
-                    "Symbolic links are not allowed in group packages",
+                    "Symbolic links are not allowed in folder packages",
                     "Symlinks are not allowed in portable profile ZIPs",
                 )
                 .into());

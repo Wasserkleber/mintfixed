@@ -5,7 +5,6 @@ fn test_mod(url: &str, priority: i32, enabled: bool) -> ModConfig {
         id: new_id(),
         spec: ModSpecification::new(url.to_owned()),
         description: None,
-        member_id: None,
         required: false,
         enabled,
         priority,
@@ -38,10 +37,10 @@ fn dangling_group_never_builds_partial_installation() {
     data.profiles.get_mut("default").unwrap().mods = vec![
         ModOrGroup::Individual(test_mod("good.pak", 10, true)),
         ModOrGroup::Group {
+            parent: None,
             id: new_id(),
             group_name: "deleted".into(),
             enabled: true,
-            member_overrides: MemberOverrides::default(),
         },
     ];
     assert!(matches!(data.try_ordered_install_entries("default"),
@@ -70,11 +69,12 @@ fn cli_and_gui_selection_consistent_with_overrides_bitfix_and_stable_priority() 
         ],
         ..Default::default()
     };
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut shared.mods[0], false);
-    overrides.set(&mut shared.mods[1], true);
-    data.groups.insert("shared".into(), shared);
-    data.groups.insert(
+    shared.mods[0].enabled = false;
+    shared.mods[1].enabled = true;
+    data.get_active_profile_mut()
+        .groups
+        .insert("shared".into(), shared);
+    data.get_active_profile_mut().groups.insert(
         "disabled".into(),
         ModGroup {
             mods: vec![test_mod("disabled-group.pak", 500, true)],
@@ -84,17 +84,17 @@ fn cli_and_gui_selection_consistent_with_overrides_bitfix_and_stable_priority() 
     data.profiles.get_mut("default").unwrap().mods = vec![
         ModOrGroup::Individual(test_mod("solo-first.pak", 8, true)),
         ModOrGroup::Group {
+            parent: None,
             id: new_id(),
             group_name: "shared".into(),
             enabled: true,
-            member_overrides: overrides,
         },
         ModOrGroup::Individual(test_mod("solo-last.pak", 8, true)),
         ModOrGroup::Group {
+            parent: None,
             id: new_id(),
             group_name: "disabled".into(),
             enabled: false,
-            member_overrides: MemberOverrides::default(),
         },
         ModOrGroup::Individual(test_mod("legacy.lua", 1000, true)),
         ModOrGroup::Individual(test_mod("disabled.pak", 1000, false)),
@@ -129,7 +129,7 @@ fn cli_and_gui_selection_consistent_with_overrides_bitfix_and_stable_priority() 
     );
     assert_eq!(
         cli[2].location,
-        r#"profile "default", group "shared" (row 2), mod #2"#
+        r#"profile "default", folder "shared" (row 2), mod #2"#
     );
     let specs = data.ordered_install_specs("default");
     let spec_urls: Vec<_> = specs.iter().map(|s| s.url.as_str()).collect();

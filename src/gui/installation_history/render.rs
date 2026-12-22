@@ -21,7 +21,7 @@ pub(super) fn summary_display(summary: &str) -> (&str, String) {
             ) =>
         {
             // A group's member list changing is an edit, not a mod update.
-            let kind = if kind == "Updated" && detail.starts_with("Group: ") {
+            let kind = if kind == "Updated" && detail.starts_with("Folder: ") {
                 "Edited"
             } else {
                 kind
@@ -287,8 +287,12 @@ mod compact_history_detail_tests {
     fn history_compact_label_preserves_local_names_and_group_details() {
         assert_eq!(compact_history_detail("DRGLibFix_P.pak"), "DRGLibFix_P.pak");
         assert_eq!(
-            compact_history_detail("Group: important mods"),
-            "Group: important mods"
+            compact_history_detail("Folder: important mods"),
+            "Folder: important mods"
+        );
+        assert_eq!(
+            compact_history_detail("A: B (folder visual (hud))"),
+            "A: B (folder visual (hud))"
         );
         assert_eq!(
             compact_history_detail("https://mod.io/g/drg/m/unified-ui#3813360/5688789"),

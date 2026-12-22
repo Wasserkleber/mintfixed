@@ -404,7 +404,7 @@ impl App {
                 match entry {
                     ModOrGroup::Individual(member) => collect_member(None, member),
                     ModOrGroup::Group { id, group_name, .. } => {
-                        if let Some(group) = self.state.mod_data.groups.get(group_name) {
+                        if let Some(group) = data.groups.get(group_name) {
                             for member in &group.mods {
                                 collect_member(Some(id), member);
                             }

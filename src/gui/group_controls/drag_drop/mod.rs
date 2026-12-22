@@ -16,7 +16,7 @@ pub(in crate::gui) use external_file::{external_file_drag, update_external_file_
 pub(in crate::gui) use file_drop::{GroupDestination, add_files, drop_files};
 pub(in crate::gui) use file_position::GroupFilePosition;
 pub(in crate::gui) use model::{Drag, Target};
-pub(in crate::gui) use row_target::row_target;
+pub(in crate::gui) use row_target::{insertion_target, row_target};
 
 use model::{DRAG_PAINT_ANCHOR_ID, DragPaintAnchor, drag_paint_translation};
 

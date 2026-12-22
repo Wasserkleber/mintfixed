@@ -1,7 +1,7 @@
 use super::*;
 use crate::mod_identity::ProfileIssues;
 use crate::providers::{ModResolution, ModStore};
-use crate::state::{MemberOverrides, ModConfig, ModGroup, ModProfile_v0_1_0};
+use crate::state::{ModConfig, ModGroup, ModProfile_v0_1_0};
 use crate::state::{ModData_v0_1_0 as Data, ModOrGroup};
 use serde_json::json;
 
@@ -20,7 +20,7 @@ fn info(provider: &'static str, name: &str, url: &str) -> ModInfo {
 }
 
 fn profile() -> Data {
-    serde_json::from_value(json!({
+    crate::state::from_shared(json!({
         "active_profile": "My profile",
         "profiles": {
             "My profile": {"mods": [
@@ -34,7 +34,7 @@ fn profile() -> Data {
             "Utilities":{"mods":[{"spec":{"url":"new"},"required":false,"enabled":false,"member_id":"member","priority":10}]},
             "Inactive":{"mods":[{"spec":{"url":"disabled"},"required":false,"enabled":true}]}
         }
-    })).unwrap()
+    }))
 }
 
 fn resolved() -> HashMap<ModSpecification, ModInfo> {
@@ -73,7 +73,7 @@ fn conflict_reports_name_profile_locations_and_both_resolved_files() {
         "File 11",
         "profile \"My profile\"",
         "standalone row 1",
-        "group \"Utilities\" (row 2), mod #1",
+        "folder \"Utilities\" (row 2), mod #1",
     ] {
         assert!(error.contains(expected), "{error}");
     }
@@ -95,15 +95,19 @@ fn disabled_parent_or_member_override_does_not_block_installation() {
             .len(),
         1
     );
-    if let ModOrGroup::Group {
-        enabled,
-        member_overrides,
-        ..
-    } = &mut data.profiles.get_mut("My profile").unwrap().mods[1]
+    if let ModOrGroup::Group { enabled, .. } =
+        &mut data.profiles.get_mut("My profile").unwrap().mods[1]
     {
         *enabled = true;
-        member_overrides.forget("member"); // shared member defaults to disabled
     }
+    data.profiles
+        .get_mut("My profile")
+        .unwrap()
+        .groups
+        .get_mut("Utilities")
+        .unwrap()
+        .mods[0]
+        .enabled = false;
     assert_eq!(
         installation_inputs(&data.ordered_install_entries("My profile"), &resolved())
             .unwrap()
@@ -125,8 +129,8 @@ fn group_to_group_conflict_includes_both_reference_locations() {
         .unwrap_err()
         .to_string();
     for expected in [
-        "group \"Utilities\" (row 1)",
-        "group \"Inactive\" (row 2)",
+        "folder \"Utilities\" (row 1)",
+        "folder \"Inactive\" (row 2)",
         "File 11",
         "File 12",
     ] {
@@ -149,14 +153,25 @@ fn latest_and_pin_resolving_to_same_file_install_once_in_stable_priority_order()
     let selected = installation_inputs(&entries, &resolved).unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].spec, resolved[&entries[0].spec].spec);
-    data.groups.get_mut("Utilities").unwrap().mods[0].priority = 0;
+    data.get_active_profile_mut()
+        .groups
+        .get_mut("Utilities")
+        .unwrap()
+        .mods[0]
+        .priority = 0;
     let tied = data.ordered_install_entries("My profile");
     assert_eq!(
         tied.iter().map(|e| e.spec.url.as_str()).collect::<Vec<_>>(),
         ["old", "new"]
     );
-    let group = data.groups.remove("Utilities").unwrap();
-    data.groups.insert("Renamed".into(), group);
+    let group = data
+        .get_active_profile_mut()
+        .groups
+        .remove("Utilities")
+        .unwrap();
+    data.get_active_profile_mut()
+        .groups
+        .insert("Renamed".into(), group);
     assert!(entries[0].location.contains("Utilities")); // install-time snapshot
 }
 
@@ -310,7 +325,6 @@ fn member(url: &str) -> ModConfig {
         description: None,
         spec: spec(url),
         required: false,
-        member_id: None,
         enabled: true,
         priority: 0,
     }
@@ -329,45 +343,46 @@ fn enabled_version_errors_disabled_groups_do_not_warn_or_block_and_shared_member
         profiles: BTreeMap::from([(
             "p".into(),
             ModProfile_v0_1_0 {
+                groups: Default::default(),
                 id: crate::state::new_id(),
                 mods: vec![
                     ModOrGroup::Individual(member(a)),
                     ModOrGroup::Group {
+                        parent: None,
                         id: crate::state::new_id(),
                         group_name: "same".into(),
                         enabled: true,
-                        member_overrides: MemberOverrides::default(),
                     },
                     ModOrGroup::Group {
+                        parent: None,
                         id: crate::state::new_id(),
                         group_name: "other".into(),
                         enabled: false,
-                        member_overrides: MemberOverrides::default(),
                     },
                 ],
             },
         )]),
-        groups: BTreeMap::from([
-            (
-                "same".into(),
-                ModGroup {
-                    tint_color: None,
-                    id: crate::state::new_id(),
-                    description: None,
-                    mods: vec![member(a)],
-                },
-            ),
-            (
-                "other".into(),
-                ModGroup {
-                    tint_color: None,
-                    id: crate::state::new_id(),
-                    description: None,
-                    mods: vec![member(b), member(b)],
-                },
-            ),
-        ]),
-    };
+    }
+    .with_folders(BTreeMap::from([
+        (
+            "same".into(),
+            ModGroup {
+                tint_color: None,
+                id: crate::state::new_id(),
+                description: None,
+                mods: vec![member(a)],
+            },
+        ),
+        (
+            "other".into(),
+            ModGroup {
+                tint_color: None,
+                id: crate::state::new_id(),
+                description: None,
+                mods: vec![member(b), member(b)],
+            },
+        ),
+    ]));
     let issues = ProfileIssues::collect(&data, "p", &store);
     assert!(issues.version_conflicts.is_empty());
     assert!(issues.version_conflicts.is_empty());
@@ -467,11 +482,11 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
         },
         InstallEntry {
             spec: b.clone(),
-            location: "profile P, group Tools, mod #2".into(),
+            location: "profile P, folder Tools, mod #2".into(),
         },
         InstallEntry {
             spec: b.clone(),
-            location: "profile P, group Other, mod #1".into(),
+            location: "profile P, folder Other, mod #1".into(),
         },
     ];
     let resolved = HashMap::from([
@@ -513,7 +528,7 @@ fn summary_retains_skipped_occurrences_and_saved_locations() {
     };
     assert_eq!(report.summary(), "Installed 1 mod. Skipped 2 duplicates.");
     assert!(report.details().contains("Speedometer"));
-    assert!(report.details().contains("group Tools"));
+    assert!(report.details().contains("folder Tools"));
 }
 
 #[test]
@@ -528,11 +543,11 @@ fn content_duplicates_extend_report_without_double_counting_resolved_duplicates(
         },
         InstallEntry {
             spec: spec("one"),
-            location: "group A, mod #1".into(),
+            location: "folder A, mod #1".into(),
         },
         InstallEntry {
             spec: spec("two"),
-            location: "group B, mod #1".into(),
+            location: "folder B, mod #1".into(),
         },
     ];
     let resolved = HashMap::from([
@@ -551,7 +566,7 @@ fn content_duplicates_extend_report_without_double_counting_resolved_duplicates(
     assert_eq!(unique.len(), 1);
     assert_eq!(skipped.len(), 2);
     assert_eq!(skipped[1].name, "Mirror");
-    assert_eq!(skipped[1].location, "group B, mod #1");
+    assert_eq!(skipped[1].location, "folder B, mod #1");
     assert_eq!(skipped[1].reason, "identical local/HTTP file contents");
 }
 

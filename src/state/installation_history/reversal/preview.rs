@@ -1,6 +1,6 @@
 //! Read-only, detailed comparison of a simulated snapshot restoration.
 use super::*;
-use crate::state::{MemberOverrides, ModConfig, ModGroup};
+use crate::state::{ModConfig, ModGroup};
 use std::collections::BTreeSet;
 
 type Preview = super::super::model::RestorePreview;
@@ -78,10 +78,22 @@ fn row_identity(row: &ModOrGroup) -> &str {
     }
 }
 
+/// Where a folder sits, by the name of the folder around it.
+fn location(rows: &[ModOrGroup], row: &ModOrGroup) -> String {
+    rows.iter()
+        .position(|other| std::ptr::eq(other, row))
+        .and_then(|index| crate::state::folders::parent_index(rows, index))
+        .and_then(|index| match &rows[index] {
+            ModOrGroup::Group { group_name, .. } => Some(format!("\"{group_name}\"")),
+            ModOrGroup::Individual(_) => None,
+        })
+        .unwrap_or_else(|| "the top level".to_owned())
+}
+
 fn row_label(row: &ModOrGroup) -> String {
     match row {
         ModOrGroup::Individual(mc) => mod_label(&mc.spec.url),
-        ModOrGroup::Group { group_name, .. } => format!("Group: {group_name}"),
+        ModOrGroup::Group { group_name, .. } => format!("Folder: {group_name}"),
     }
 }
 
@@ -118,7 +130,7 @@ fn order_changes(
 
 fn group_changes(out: &mut Preview, name: &str, old: Option<&ModGroup>, new: &ModGroup) {
     let Some(old) = old else {
-        push(out, Some(name), "Added", "Shared group definition".into());
+        push(out, Some(name), "Added", "Folder contents".into());
         for mc in &new.mods {
             push(out, Some(name), "Added", mod_label(&mc.spec.url));
         }
@@ -149,58 +161,6 @@ fn group_changes(out: &mut Preview, name: &str, old: Option<&ModGroup>, new: &Mo
     order_changes(out, Some(name), &a, &b);
 }
 
-fn override_value(overrides: &serde_json::Value, member: &ModConfig) -> Option<bool> {
-    member
-        .member_id
-        .as_ref()
-        .and_then(|id| overrides.get(id))
-        .and_then(serde_json::Value::as_bool)
-}
-
-fn override_changes(
-    out: &mut Preview,
-    name: &str,
-    old: &ModGroup,
-    new: &ModGroup,
-    before: &MemberOverrides,
-    after: &MemberOverrides,
-) {
-    let a = serde_json::to_value(before).expect("serializable member overrides");
-    let b = serde_json::to_value(after).expect("serializable member overrides");
-    let setting = |value| match value {
-        Some(true) => "Enabled",
-        Some(false) => "Disabled",
-        None => "Group default",
-    };
-    for mc in &new.mods {
-        let Some(previous) = old.mods.iter().find(|other| other.id == mc.id) else {
-            continue;
-        };
-        let old_value = override_value(&a, previous);
-        let new_value = override_value(&b, mc);
-        if old_value != new_value {
-            let kind = if before.enabled(previous) == after.enabled(mc) {
-                "Updated"
-            } else if after.enabled(mc) {
-                "Enabled"
-            } else {
-                "Disabled"
-            };
-            push(
-                out,
-                Some(name),
-                kind,
-                format!(
-                    "{} (profile override: {} to {})",
-                    mod_label(&mc.spec.url),
-                    setting(old_value),
-                    setting(new_value)
-                ),
-            );
-        }
-    }
-}
-
 pub(super) fn compare(before: &ModData_v0_1_0, after: &ModData_v0_1_0) -> Preview {
     let mut result = Preview::default();
     let old = &before.get_active_profile().mods;
@@ -227,42 +187,41 @@ pub(super) fn compare(before: &ModData_v0_1_0, after: &ModData_v0_1_0) -> Previe
                     ModOrGroup::Group {
                         group_name: a,
                         enabled: old_enabled,
-                        member_overrides: old_overrides,
                         ..
                     },
                     ModOrGroup::Group {
                         group_name: b,
                         enabled: new_enabled,
-                        member_overrides: new_overrides,
                         ..
                     },
                 ) => {
-                    let old_group = &before.groups[a];
-                    let new_group = &after.groups[b];
+                    let old_group = &before.get_active_profile().groups[a];
+                    let new_group = &after.get_active_profile().groups[b];
                     if old_group.id != new_group.id {
                         push(
                             &mut result,
                             None,
                             "Updated",
-                            format!("Group: {a} to {b} (attachment)"),
+                            format!("Folder: {a} to {b} (attachment)"),
                         );
                     } else {
+                        let (from, to) = (location(old, previous), location(new, row));
+                        if from != to {
+                            push(
+                                &mut result,
+                                Some(b),
+                                "Moved",
+                                format!("Folder: from {from} to {to}"),
+                            );
+                        }
                         if old_enabled != new_enabled {
                             push(
                                 &mut result,
                                 Some(b),
                                 if *new_enabled { "Enabled" } else { "Disabled" },
-                                "Group attachment".into(),
+                                "Whole folder".into(),
                             );
                         }
-                        override_changes(
-                            &mut result,
-                            b,
-                            old_group,
-                            new_group,
-                            old_overrides,
-                            new_overrides,
-                        );
                     }
                 }
                 _ => {
@@ -274,12 +233,16 @@ pub(super) fn compare(before: &ModData_v0_1_0, after: &ModData_v0_1_0) -> Previe
             push(&mut result, None, "Added", row_label(row));
         }
         if let ModOrGroup::Group { group_name, .. } = row {
-            let group = &after.groups[group_name];
+            let group = &after.get_active_profile().groups[group_name];
             if compared.insert(&group.id) {
                 if let Some(tint) = &group.tint_color {
                     result.group_tints.insert(group_name.clone(), tint.clone());
                 }
-                let previous = before.groups.values().find(|old| old.id == group.id);
+                let previous = before
+                    .get_active_profile()
+                    .groups
+                    .values()
+                    .find(|old| old.id == group.id);
                 group_changes(&mut result, group_name, previous, group);
             }
         }

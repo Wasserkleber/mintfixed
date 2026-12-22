@@ -19,8 +19,8 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 
 ### Mod management
 
-- Collapsible, reusable mod groups with custom colors and individual or group-wide toggles.
-- Profile and group management, including import, export, and duplication.
+- Collapsible, nested mod folders with custom colors and individual or folder-wide toggles.
+- Profile and folder management, including import, export, and duplication.
 - Portable ZIP bundles with support for local mod files.
 - Drag-and-drop ordering, multi-selection, undo/redo, search, and sorting.
 - Bulk local mod import and configurable storage locations.

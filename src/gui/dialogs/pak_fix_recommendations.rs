@@ -391,28 +391,24 @@ fn entries<'a>(
 ) -> Vec<(Option<&'a str>, &'a ModConfig)> {
     let mut result = Vec::new();
     if let Some(profile) = data.profiles.get(name) {
-        for item in &profile.mods {
+        let active = crate::state::folders::active_rows(&profile.mods);
+        for (item, active) in profile.mods.iter().zip(active) {
             match item {
                 ModOrGroup::Individual(mc) => {
                     if !enabled_only || mc.enabled {
                         result.push((None, mc));
                     }
                 }
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                } => {
-                    if enabled_only && !enabled {
+                ModOrGroup::Group { group_name, .. } => {
+                    if enabled_only && !active {
                         continue;
                     }
-                    if let Some(group) = data.groups.get(group_name) {
+                    if let Some(group) = profile.groups.get(group_name) {
                         result.extend(
                             group
                                 .mods
                                 .iter()
-                                .filter(|mc| !enabled_only || member_overrides.enabled(mc))
+                                .filter(|mc| !enabled_only || mc.enabled)
                                 .map(|mc| (Some(group_name.as_str()), mc)),
                         );
                     }
@@ -532,7 +528,6 @@ fn patch_config(original: &ModConfig, local_spec: &ModSpecification) -> Result<M
         spec: local_spec.clone(),
         description: None,
         required: false,
-        member_id: None,
         enabled: original.enabled,
         priority,
     })
@@ -549,64 +544,39 @@ fn apply(
     if item.update && fix_version(rule, &item.source, identities) != Some(FixVersion::Previous) {
         return Err("The previous fix is no longer recognized; refusing to update it.".into());
     }
-    // A shared group is referenced by multiple profiles. Refuse to introduce
-    // a duplicate in any of those profiles, not merely the displayed one.
-    for name in data.profiles.keys() {
-        let affected = name == profile_name || item.group.as_ref().is_some_and(|group| {
-            data.profiles[name].mods.iter().any(|entry| matches!(entry, ModOrGroup::Group { group_name, .. } if group_name == group))
-        });
-        if affected
-            && entries(data, name, false).iter().any(|(group, mc)| {
-                let target = item.update
-                    && *group == item.group.as_deref()
-                    && mc.id == item.mod_id
-                    && mc.spec == item.source;
-                !target
-                    && (fix_version(rule, &mc.spec, identities).is_some()
-                        || unverified_named_fix(rule, &mc.spec, identities))
-            })
-        {
-            return Err(format!(
-                "{} is already present in profile {name}",
-                rule.replacement_name
-            ));
-        }
+    if entries(data, profile_name, false)
+        .iter()
+        .any(|(group, mc)| {
+            let target = item.update
+                && *group == item.group.as_deref()
+                && mc.id == item.mod_id
+                && mc.spec == item.source;
+            !target
+                && (fix_version(rule, &mc.spec, identities).is_some()
+                    || unverified_named_fix(rule, &mc.spec, identities))
+        })
+    {
+        return Err(format!(
+            "{} is already present in profile {profile_name}",
+            rule.replacement_name
+        ));
     }
     if let Some(group_name) = &item.group {
-        if !data.profiles.get(profile_name).is_some_and(|profile| profile.mods.iter().any(|entry| matches!(entry, ModOrGroup::Group { group_name: name, .. } if name == group_name))) {
-            return Err("The original group is no longer in this profile.".into());
-        }
         let group = data
-            .groups
-            .get_mut(group_name)
-            .ok_or("The original group no longer exists.")?;
+            .profiles
+            .get_mut(profile_name)
+            .and_then(|profile| profile.groups.get_mut(group_name))
+            .ok_or("The original folder no longer exists.")?;
         let index = group
             .mods
             .iter()
             .position(|mc| mc.id == item.mod_id && mc.spec == item.source)
             .ok_or("The original mod changed or was removed.")?;
         if item.update || rule.action == PakFixAction::Replace {
-            // Keep the stable ID, member overrides, priority and user metadata.
+            // Keep the stable ID, switch, priority and user metadata.
             group.mods[index].spec = local_spec.clone();
         } else {
-            let original = group.mods[index].clone();
-            let mut patch = patch_config(&original, local_spec)?;
-            // Preserve effective member enabled state in every reference to the
-            // shared group, without changing existing overrides.
-            for profile in data.profiles.values_mut() {
-                for entry in &mut profile.mods {
-                    if let ModOrGroup::Group {
-                        group_name: name,
-                        member_overrides,
-                        ..
-                    } = entry
-                        && name == group_name
-                    {
-                        let enabled = member_overrides.enabled(&original);
-                        member_overrides.set(&mut patch, enabled);
-                    }
-                }
-            }
+            let patch = patch_config(&group.mods[index], local_spec)?;
             group.mods.insert(index, patch);
         }
     } else {
@@ -1702,7 +1672,6 @@ mod tests {
             ),
             description: Some("user note".into()),
             required: true,
-            member_id: None,
             enabled: true,
             priority: 7,
         };
@@ -1728,22 +1697,22 @@ mod tests {
         disabled_group_member.id = "group-member".into();
         let mut overridden_on = original.clone();
         overridden_on.id = "overridden-on".into();
-        let mut overrides = MemberOverrides::default();
-        overrides.set(&mut disabled_group_member, false);
-        overrides.set(&mut overridden_on, true);
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        disabled_group_member.enabled = false;
+        overridden_on.enabled = true;
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .extend([disabled_group_member, overridden_on]);
         data.profiles.get_mut("default").unwrap().mods.extend([
             ModOrGroup::Individual(original),
             ModOrGroup::Individual(active),
             ModOrGroup::Group {
+                parent: None,
                 id: crate::state::new_id(),
                 group_name: "default".into(),
                 enabled: true,
-                member_overrides: overrides,
             },
         ]);
         let ids = |data: &ModData, enabled_only| {
@@ -1788,52 +1757,32 @@ mod tests {
         assert!(apply(&mut data, "default", &item).is_err());
     }
 
-    #[test]
-    fn shared_group_patch_preserves_order_and_effective_overrides() {
-        let (mut original, item) = recommendation(Some("default"), "Enemy Radar Fix");
+    fn with_folder(mods: Vec<ModConfig>) -> ModData {
         let mut data = ModData::default();
-        let mut overrides = MemberOverrides::default();
-        overrides.set(&mut original, false);
-        data.groups
-            .get_mut("default")
-            .unwrap()
-            .mods
-            .push(original.clone());
-        data.profiles
-            .get_mut("default")
-            .unwrap()
-            .mods
-            .push(ModOrGroup::Group {
-                id: crate::state::new_id(),
-                group_name: "default".into(),
-                enabled: true,
-                member_overrides: overrides,
-            });
-        let mut second = ModProfile::default();
-        second.mods.push(ModOrGroup::Group {
-            id: crate::state::new_id(),
-            group_name: "default".into(),
-            enabled: true,
-            member_overrides: MemberOverrides::default(),
-        });
+        let group = crate::state::ModGroup {
+            mods,
+            ..Default::default()
+        };
+        crate::state::attach_group(data.get_active_profile_mut(), "default", group);
+        data
+    }
+
+    #[test]
+    fn folder_patch_preserves_order_and_switch_and_only_its_profile() {
+        let (mut original, item) = recommendation(Some("default"), "Enemy Radar Fix");
+        original.enabled = false;
+        let mut data = with_folder(vec![original.clone()]);
+        let second = data.get_active_profile().duplicate();
         data.profiles.insert("second".into(), second);
         apply(&mut data, "default", &item).unwrap();
-        let mods = &data.groups["default"].mods;
+        let mods = &data.profiles["default"].groups["default"].mods;
         assert_eq!(mods.len(), 2);
         assert_eq!(mods[0].spec.url, local_fix(item.rule).url);
         assert_eq!(mods[0].priority, original.priority + 1);
         assert_eq!(mods[1].priority, original.priority);
         assert_eq!(mods[1].id, original.id);
-        for (name, expected) in [("default", false), ("second", true)] {
-            let ModOrGroup::Group {
-                member_overrides, ..
-            } = &data.profiles[name].mods[0]
-            else {
-                panic!()
-            };
-            assert_eq!(member_overrides.enabled(&mods[0]), expected);
-            assert_eq!(member_overrides.enabled(&mods[1]), expected);
-        }
+        assert!(!mods[0].enabled && !mods[1].enabled);
+        assert_eq!(data.profiles["second"].groups["default"].mods.len(), 1);
     }
 
     #[test]
@@ -1878,28 +1827,13 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_in_another_profile_blocks_shared_group_mutation() {
+    fn a_fix_already_in_the_profile_blocks_adding_it_to_a_folder() {
         let (original, item) = recommendation(Some("default"), "Enemy Radar Fix");
-        let mut data = ModData::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
-            .mods
-            .push(original.clone());
-        let group = || ModOrGroup::Group {
-            id: crate::state::new_id(),
-            group_name: "default".into(),
-            enabled: true,
-            member_overrides: MemberOverrides::default(),
-        };
-        data.profiles.get_mut("default").unwrap().mods.push(group());
-        let mut second = ModProfile::default();
-        second.mods.push(group());
-        second.mods.push(ModOrGroup::Individual(
-            patch_config(&original, &local_fix(item.rule)).unwrap(),
-        ));
-        data.profiles.insert("second".into(), second);
+        let mut data = with_folder(vec![original.clone()]);
+        let fix = patch_config(&original, &local_fix(item.rule)).unwrap();
+        let mods = &mut data.get_active_profile_mut().mods;
+        mods.push(ModOrGroup::Individual(fix));
         assert!(apply(&mut data, "default", &item).is_err());
-        assert_eq!(data.groups["default"].mods.len(), 1);
+        assert_eq!(data.get_active_profile().groups["default"].mods.len(), 1);
     }
 }

@@ -1,7 +1,7 @@
 //! Large-profile regression and opt-in scaling coverage for the cached
 //! dependency-warning code. All fixtures are synthetic and offline.
 use super::*;
-use crate::state::{MemberOverrides, ModConfig, ModGroup, ModProfile_v0_1_0};
+use crate::state::{ModConfig, ModGroup, ModProfile_v0_1_0};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
@@ -15,7 +15,6 @@ fn member(id: impl Into<String>, url: impl Into<String>, enabled: bool) -> ModCo
         description: None,
         spec: spec(url),
         required: false,
-        member_id: None,
         enabled,
         priority: 0,
     }
@@ -25,10 +24,10 @@ fn standalone_data(count: usize) -> Data {
     Data {
         active_profile: "big".into(),
         bitfix_scripts: Vec::new(),
-        groups: BTreeMap::new(),
         profiles: BTreeMap::from([(
             "big".into(),
             ModProfile_v0_1_0 {
+                groups: Default::default(),
                 id: "profile-big".into(),
                 mods: (0..count)
                     .map(|i| {
@@ -119,9 +118,8 @@ fn pending_metadata_only_counts_effectively_enabled_members() {
             true,
         ),
     ];
-    let mut overrides = MemberOverrides::default();
-    overrides.set(&mut shared[1], false);
-    data.groups.insert(
+    shared[1].enabled = false;
+    data.get_active_profile_mut().groups.insert(
         "Shared".into(),
         ModGroup {
             id: "shared-definition".into(),
@@ -138,16 +136,16 @@ fn pending_metadata_only_counts_effectively_enabled_members() {
             false,
         )),
         ModOrGroup::Group {
+            parent: None,
             id: "active-group".into(),
             group_name: "Shared".into(),
             enabled: true,
-            member_overrides: overrides,
         },
         ModOrGroup::Group {
+            parent: None,
             id: "inactive-group".into(),
             group_name: "Shared".into(),
             enabled: false,
-            member_overrides: Default::default(),
         },
     ];
 
@@ -193,10 +191,10 @@ fn pending_metadata_only_counts_effectively_enabled_members() {
 
 #[test]
 fn large_profile_6000_standalone_and_shared_group_entries() {
-    // 6,000 standalone rows, four instances of the same 80-member group:
-    // one disabled, one with 20 member overrides, two fully enabled.
+    // 6,000 standalone rows, four folders with the same 80 mods:
+    // one disabled, one with 20 mods off, two fully enabled.
     let mut data = standalone_data(6000);
-    let mut shared: Vec<_> = (0..80)
+    let shared: Vec<_> = (0..80)
         .map(|i| {
             member(
                 format!("shared-{i}"),
@@ -205,19 +203,6 @@ fn large_profile_6000_standalone_and_shared_group_entries() {
             )
         })
         .collect();
-    let mut partial = MemberOverrides::default();
-    for mc in shared.iter_mut().take(20) {
-        partial.set(mc, false);
-    }
-    data.groups.insert(
-        "Shared".into(),
-        ModGroup {
-            id: "shared-definition".into(),
-            description: None,
-            tint_color: None,
-            mods: shared,
-        },
-    );
     let profile = data.profiles.get_mut("big").unwrap();
     // Duplicate an enabled entry to exercise the cached duplicate warnings.
     profile.mods.push(ModOrGroup::Individual(member(
@@ -225,17 +210,28 @@ fn large_profile_6000_standalone_and_shared_group_entries() {
         "synthetic://profile/1.pak",
         true,
     )));
-    for (id, enabled, member_overrides) in [
-        ("first", true, MemberOverrides::default()),
-        ("partial", true, partial),
-        ("off", false, MemberOverrides::default()),
-        ("second", true, MemberOverrides::default()),
+    for (id, enabled) in [
+        ("first", true),
+        ("partial", true),
+        ("off", false),
+        ("second", true),
     ] {
+        let mut mods = shared.clone();
+        if id == "partial" {
+            mods.iter_mut().take(20).for_each(|mc| mc.enabled = false);
+        }
+        profile.groups.insert(
+            id.into(),
+            ModGroup {
+                mods,
+                ..Default::default()
+            },
+        );
         profile.mods.push(ModOrGroup::Group {
+            parent: None,
             id: id.into(),
-            group_name: "Shared".into(),
+            group_name: id.into(),
             enabled,
-            member_overrides,
         });
     }
 

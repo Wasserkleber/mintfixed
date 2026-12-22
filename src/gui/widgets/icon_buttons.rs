@@ -35,16 +35,6 @@ fn with_stable_compact_geometry(
     response
 }
 
-/// Detach a group from the profile: the group and its mods are kept, unlike a delete.
-pub(in crate::gui) fn detach_button(ui: &mut Ui) -> egui::Response {
-    removal_button(
-        ui,
-        egui::include_image!("../../../assets/icons/detach.svg"),
-        18.0,
-        14.0,
-    )
-}
-
 fn delete_button_sized(ui: &mut Ui, height: f32, icon_size: f32) -> egui::Response {
     removal_button(
         ui,

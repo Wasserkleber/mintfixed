@@ -111,15 +111,16 @@ fn supported(url: &str) -> bool {
 }
 
 fn members(data: &Data) -> impl Iterator<Item = &super::ModConfig> {
-    data.profiles
-        .values()
-        .flat_map(|profile| {
-            profile.mods.iter().filter_map(|item| match item {
+    data.profiles.values().flat_map(|profile| {
+        profile
+            .mods
+            .iter()
+            .filter_map(|item| match item {
                 ModOrGroup::Individual(m) => Some(m),
                 ModOrGroup::Group { .. } => None,
             })
-        })
-        .chain(data.groups.values().flat_map(|group| group.mods.iter()))
+            .chain(profile.groups.values().flat_map(|group| group.mods.iter()))
+    })
 }
 
 fn for_each_member_mut(data: &mut Data, mut visit: impl FnMut(&mut super::ModConfig)) {
@@ -129,10 +130,8 @@ fn for_each_member_mut(data: &mut Data, mut visit: impl FnMut(&mut super::ModCon
                 visit(m);
             }
         }
-    }
-    for group in data.groups.values_mut() {
-        for m in &mut group.mods {
-            visit(m);
+        for group in profile.groups.values_mut() {
+            group.mods.iter_mut().for_each(&mut visit);
         }
     }
 }
@@ -421,18 +420,7 @@ impl Journal {
                 m.spec.url.clone_from(destination);
             }
         };
-        for profile in data.profiles.values_mut() {
-            for item in &mut profile.mods {
-                if let ModOrGroup::Individual(m) = item {
-                    update(m);
-                }
-            }
-        }
-        for group in data.groups.values_mut() {
-            for m in &mut group.mods {
-                update(m);
-            }
-        }
+        for_each_member_mut(data, update);
     }
 }
 
@@ -674,7 +662,6 @@ mod tests {
             spec: ModSpecification::new(path.to_string_lossy().into_owned()),
             description: Some("keep".into()),
             required: false,
-            member_id: None,
             enabled: false,
             priority: 7,
         }
@@ -694,9 +681,10 @@ mod tests {
             .unwrap()
             .mods
             .push(ModOrGroup::Individual(member(&source)));
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source));
         let plan = plan(&data, &dest, &root.path().join("cache")).unwrap();
@@ -722,7 +710,10 @@ mod tests {
         assert_eq!(m.id, "stable");
         assert!(!m.enabled);
         assert_eq!(m.priority, 7);
-        assert_eq!(m.spec.url, data.groups["default"].mods[0].spec.url);
+        assert_eq!(
+            m.spec.url,
+            data.get_active_profile().groups["default"].mods[0].spec.url
+        );
         finish(&journal, &data, root.path(), &root.path().join("cache")).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(dest.join("a.pak")).unwrap(), b"other");
@@ -743,9 +734,10 @@ mod tests {
         fs::write(&a, b"a").unwrap();
         fs::write(&b, b"b").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .extend([member(&a), member(&b)]);
         let preview = plan(&data, &dest, &root.path().join("cache")).unwrap();
@@ -767,9 +759,10 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         fs::write(&source, b"source").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source));
         let p = plan(&data, &dest, &root.path().join("cache")).unwrap();
@@ -794,14 +787,16 @@ mod tests {
         fs::create_dir(&cache).unwrap();
         fs::write(&source, b"source").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source));
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&root.path().join("missing.zip")));
         data.bitfix_scripts
@@ -830,7 +825,7 @@ mod tests {
         );
         assert!(data.bitfix_scripts[0].spec.url.ends_with("patch.lua"));
         assert!(
-            data.groups["default"].mods[1]
+            data.get_active_profile().groups["default"].mods[1]
                 .spec
                 .url
                 .ends_with("missing.zip")
@@ -845,9 +840,10 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         fs::write(&source, b"source").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source));
         let mut journal = prepare(
@@ -859,7 +855,12 @@ mod tests {
         journal.apply(&mut data);
         journal.stage = Stage::Committed;
         write_atomic(&root.path().join(JOURNAL), &journal).unwrap();
-        data.groups.get_mut("default").unwrap().mods.clear();
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
+            .mods
+            .clear();
         assert!(matches!(
             recover(&data, root.path(), &root.path().join("cache")).unwrap(),
             FinishOutcome::Complete(_)
@@ -877,9 +878,10 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         fs::write(&source, b"source").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source));
         let journal = prepare(
@@ -889,7 +891,10 @@ mod tests {
         )
         .unwrap();
         journal.apply(&mut data);
-        let url = data.groups["default"].mods[0].spec.url.clone();
+        let url = data.get_active_profile().groups["default"].mods[0]
+            .spec
+            .url
+            .clone();
         fs::write(dest.join("a.pak"), b"external edit").unwrap();
         let outcome = finish(&journal, &data, root.path(), &root.path().join("cache")).unwrap();
         let FinishOutcome::Repair { replacements, .. } = outcome else {
@@ -906,10 +911,21 @@ mod tests {
         let mut unrelated = member(&dest.join("a.pak"));
         unrelated.id = "later".into();
         unrelated.spec.url.clone_from(&url);
-        data.groups.get_mut("default").unwrap().mods.push(unrelated);
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
+            .mods
+            .push(unrelated);
         apply_repairs(&mut data, &replacements);
-        assert_eq!(data.groups["default"].mods[0].spec.url, original);
-        assert_eq!(data.groups["default"].mods[1].spec.url, url);
+        assert_eq!(
+            data.get_active_profile().groups["default"].mods[0].spec.url,
+            original
+        );
+        assert_eq!(
+            data.get_active_profile().groups["default"].mods[1].spec.url,
+            url
+        );
         assert!(source.exists());
         assert_eq!(fs::read(dest.join("a.pak")).unwrap(), b"external edit");
         assert!(journal_pending(root.path()));
@@ -923,9 +939,10 @@ mod tests {
         fs::create_dir(&dest).unwrap();
         fs::write(&source, b"source").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .push(member(&source));
         let mut journal = prepare(
@@ -956,9 +973,10 @@ mod tests {
         fs::write(&first, b"first").unwrap();
         fs::write(&second, b"second").unwrap();
         let mut data = Data::default();
-        data.groups
-            .get_mut("default")
-            .unwrap()
+        data.get_active_profile_mut()
+            .groups
+            .entry("default".into())
+            .or_default()
             .mods
             .extend([member(&first), member(&second)]);
         let plan = plan(&data, &dest, &root.path().join("cache")).unwrap();

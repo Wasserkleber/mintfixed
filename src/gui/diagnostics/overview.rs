@@ -77,8 +77,7 @@ struct ActiveDiagnosticScope {
     groups: BTreeSet<String>,
     paths: BTreeSet<String>,
     only_enabled: bool,
-    // Error rows refer to physical group members; unavailable rows refer to
-    // exact profile occurrences (the same group can be attached more than once).
+    // Error rows name the folder; unavailable rows name its row in the profile.
     members: BTreeSet<(Option<String>, String)>,
     occurrences: BTreeSet<(Option<String>, String)>,
 }
@@ -111,7 +110,8 @@ impl ActiveDiagnosticScope {
             return scope;
         };
         scope.profile_id = Some(active.id.clone());
-        for entry in &active.mods {
+        let switched_on = crate::state::folders::active_rows(&active.mods);
+        for (entry, switched_on) in active.mods.iter().zip(switched_on) {
             match entry {
                 ModOrGroup::Individual(member)
                     if (show_disabled || member.enabled) && eligible(&member.spec) =>
@@ -120,19 +120,11 @@ impl ActiveDiagnosticScope {
                     scope.members.insert((None, member.id.clone()));
                     scope.occurrences.insert((None, member.id.clone()));
                 }
-                ModOrGroup::Group {
-                    id,
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                } if show_disabled || *enabled => {
+                ModOrGroup::Group { id, group_name, .. } if show_disabled || switched_on => {
                     scope.groups.insert(group_name.clone());
-                    if let Some(group) = data.groups.get(group_name) {
+                    if let Some(group) = active.groups.get(group_name) {
                         for member in &group.mods {
-                            if (show_disabled || member_overrides.enabled(member))
-                                && eligible(&member.spec)
-                            {
+                            if (show_disabled || member.enabled) && eligible(&member.spec) {
                                 scope.paths.insert(member.spec.url.clone());
                                 scope
                                     .members
@@ -152,11 +144,7 @@ impl ActiveDiagnosticScope {
 
     fn includes_location(&self, location: &DiagnosticModErrorLocation) -> bool {
         self.profile_id.is_some()
-            && match (&location.profile, &location.group) {
-                (Some(profile), _) => profile == &self.profile,
-                (None, Some(group)) => self.groups.contains(group),
-                (None, None) => false,
-            }
+            && location.profile.as_ref() == Some(&self.profile)
             && (!self.only_enabled
                 || self
                     .members
@@ -961,7 +949,7 @@ impl App {
                                     if locations.len() == 1 {
                                         let location = &locations[0];
                                         ui.add_enabled_ui(
-                                            !busy && self.pending_group_mod_removal.is_none(),
+                                            !busy && self.pending_folder_removal.is_none(),
                                             |ui| {
                                                 if icon_buttons::compact_delete_button(ui)
                                                     .on_hover_text(location.remove_tooltip())
@@ -1043,8 +1031,7 @@ impl App {
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
                                                 ui.add_enabled_ui(
-                                                    !busy
-                                                        && self.pending_group_mod_removal.is_none(),
+                                                    !busy && self.pending_folder_removal.is_none(),
                                                     |ui| {
                                                         if icon_buttons::compact_delete_button(ui)
                                                             .on_hover_text(
@@ -1250,7 +1237,7 @@ impl App {
                 // Match the normal Mods/Bitfix control height, not just the text.
                 widget_style::diagnostic_row_spacing(ui);
                 for (index, location) in self.status_state.unavailable_overview.entries.iter().filter(|location| scope.includes_unavailable(location)).enumerate() {
-                    let target = location.target.as_ref().and_then(|target| target.resolve(&self.state.mod_data));
+                    let target = location.target.resolve(&self.state.mod_data);
                     let installed = !installing && self.install_state.installation_tracker
                         .is_verified_modio_file(store.cached_modio_file(&location.spec));
                     let acknowledged = store.is_kept_modio_version(&location.spec);
@@ -1279,7 +1266,7 @@ impl App {
                                         *keep_cached_target = Some((location.clone(), false));
                                     }
                                 } else if location.is_cached() && ui.add_enabled(!busy && target.is_some(), mint_text_button("Keep cached version"))
-                                    .on_hover_text("Pin this downloaded version and dismiss its warning. Shared group edits affect every profile using the group. The acknowledgement applies to this exact pinned version.")
+                                    .on_hover_text("Pin this downloaded version and dismiss its warning. The acknowledgement applies to this exact pinned version.")
                                     .clicked() {
                                     *keep_cached_target = Some((location.clone(), true));
                                 }
@@ -1708,7 +1695,7 @@ fn diagnostic_key_may_match(
     }
 }
 
-// One physical entry per profile or shared group, not one per group reference.
+// One entry of a profile, loose or in one of its folders.
 #[derive(Clone)]
 struct DiagnosticModErrorLocation {
     profile: Option<String>,
@@ -1721,7 +1708,7 @@ struct DiagnosticModErrorLocation {
 impl DiagnosticModErrorLocation {
     fn label(&self) -> String {
         if let Some(group) = &self.group {
-            format!("Shared group: {group}")
+            format!("Folder: {group}")
         } else {
             format!("Profile: {}", self.profile.as_deref().unwrap_or_default())
         }
@@ -1729,7 +1716,7 @@ impl DiagnosticModErrorLocation {
 
     fn remove_tooltip(&self) -> &'static str {
         if self.group.is_some() {
-            "Remove mod from shared group"
+            "Remove mod from folder"
         } else {
             "Remove mod from this profile"
         }
@@ -1818,13 +1805,10 @@ impl App {
                     add(member, Some(profile.as_str()), None);
                 }
             }
-        }
-        for (group, data) in &self.state.mod_data.groups {
-            if scope.is_some_and(|scope| !scope.groups.contains(group)) {
-                continue;
-            }
-            for member in &data.mods {
-                add(member, None, Some(group.as_str()));
+            for (group, folder) in &data.groups {
+                for member in &folder.mods {
+                    add(member, Some(profile.as_str()), Some(group.as_str()));
+                }
             }
         }
         if let Some(scope) = scope {
@@ -1924,7 +1908,7 @@ impl App {
         location: DiagnosticModErrorLocation,
         ctx: &egui::Context,
     ) {
-        if self.diagnostics_busy() || self.pending_group_mod_removal.is_some() {
+        if self.diagnostics_busy() || self.pending_folder_removal.is_some() {
             return;
         }
         let scope =
@@ -1953,8 +1937,12 @@ impl App {
         {
             return;
         }
+        let Some(profile_name) = location.profile else {
+            return;
+        };
         if let Some(group_name) = location.group {
-            self.pending_group_mod_removal = Some(PendingGroupModRemoval {
+            self.remove_folder_mod(FolderModRemoval {
+                profile: profile_name,
                 group_name,
                 mod_id: location.mod_id,
                 mod_name: location.name,
@@ -1962,9 +1950,6 @@ impl App {
             ctx.request_repaint();
             return;
         }
-        let Some(profile_name) = location.profile else {
-            return;
-        };
         let before = self.state.mod_data.snapshot();
         let Some(profile) = self.state.mod_data.profiles.get_mut(&profile_name) else {
             return;
@@ -2241,7 +2226,7 @@ mod profile_scoped_diagnostics_tests {
                 "id": id, "spec": {"url": url}, "required": false, "enabled": false
             })
         };
-        let data: crate::state::ModData_v0_1_0 = serde_json::from_value(serde_json::json!({
+        let data: crate::state::ModData_v0_1_0 = crate::state::from_shared(serde_json::json!({
             "active_profile": "A",
             "profiles": {
                 "A": {"id": "profile-a", "mods": [member("a", "a.pak"),
@@ -2252,8 +2237,7 @@ mod profile_scoped_diagnostics_tests {
                 "shared": {"id": "group-shared", "mods": [member("s", "shared.pak")]},
                 "unused": {"id": "group-unused", "mods": [member("u", "unused.pak")]}
             }
-        }))
-        .unwrap();
+        }));
         let all = ["a.pak", "b.pak", "shared.pak", "unused.pak"].map(str::to_owned);
         let a = ActiveDiagnosticScope::new(&data, "A");
         let b = ActiveDiagnosticScope::new(&data, "B");
@@ -2288,9 +2272,8 @@ mod profile_scoped_diagnostics_tests {
         };
         assert!(a.includes_location(&location(Some("A"), None)));
         assert!(!b.includes_location(&location(Some("A"), None)));
-        assert!(a.includes_location(&location(None, Some("shared"))));
-        assert!(!b.includes_location(&location(None, Some("shared"))));
-        assert!(!a.includes_location(&location(None, Some("unused"))));
+        assert!(a.includes_location(&location(Some("A"), Some("shared"))));
+        assert!(!b.includes_location(&location(Some("A"), Some("shared"))));
         assert!(
             !ActiveDiagnosticScope::new(&data, "missing")
                 .includes_location(&location(Some("missing"), None))
@@ -2305,19 +2288,19 @@ mod disabled_diagnostics_tests {
     fn fixture() -> crate::state::ModData_v0_1_0 {
         let member = |id: &str, url: &str, enabled: bool| serde_json::json!({"id": id, "spec": {"url": url}, "required": false, "enabled": enabled});
         let group = |id: &str, enabled: bool| serde_json::json!({"id": id, "group_name": "shared", "enabled": enabled});
-        serde_json::from_value(serde_json::json!({
+        crate::state::from_shared(serde_json::json!({
             "active_profile": "A",
             "profiles": {
-                "A": {"id": "profile-a", "mods": [member("a", "same.pak", true), member("b", "same.pak", false), member("c", "disabled.pak", false), group("off", false), group("on", true)]},
+                "A": {"id": "profile-a", "mods": [member("a", "same.pak", true), member("b", "same.pak", false), member("c", "disabled.pak", false), group("on", true), group("off", false)]},
                 "B": {"id": "profile-b", "mods": [group("other", false)]}
             },
             "groups": {"shared": {"id": "shared-id", "mods": [member("s", "shared.pak", true), member("d", "group-disabled.pak", false)]}}
-        })).unwrap()
+        }))
     }
 
     fn error_location(group: Option<&str>, id: &str) -> DiagnosticModErrorLocation {
         DiagnosticModErrorLocation {
-            profile: group.is_none().then(|| "A".to_owned()),
+            profile: Some("A".to_owned()),
             group: group.map(str::to_owned),
             mod_id: id.to_owned(),
             name: id.to_owned(),
@@ -2370,8 +2353,6 @@ mod disabled_diagnostics_tests {
         assert!(visible.iter().any(|location| {
             location
                 .target
-                .as_ref()
-                .unwrap()
                 .resolve(&data)
                 .unwrap()
                 .group_entry_id
@@ -2397,16 +2378,10 @@ mod disabled_diagnostics_tests {
     #[test]
     fn disabled_diagnostics_respects_overrides_and_reenable() {
         let mut data = fixture();
-        let group = data.groups.get_mut("shared").unwrap();
         let profile = data.profiles.get_mut("A").unwrap();
-        let ModOrGroup::Group {
-            member_overrides, ..
-        } = &mut profile.mods[4]
-        else {
-            panic!("expected group")
-        };
-        member_overrides.set(&mut group.mods[0], false);
-        member_overrides.set(&mut group.mods[1], true);
+        let group = profile.groups.get_mut("shared").unwrap();
+        group.mods[0].enabled = false;
+        group.mods[1].enabled = true;
         let ModOrGroup::Individual(member) = &mut profile.mods[2] else {
             panic!("expected mod")
         };

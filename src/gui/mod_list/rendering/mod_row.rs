@@ -11,7 +11,6 @@ pub(super) fn mod_row(
     parent_enabled: bool,
     row_index: usize,
     mc: &mut ModConfig,
-    mut overrides: Option<&mut MemberOverrides>,
 ) {
     let RowEnv {
         profile_name,
@@ -29,7 +28,7 @@ pub(super) fn mod_row(
     if sorting_config.is_none() {
         Drag::selection_checkbox(ui, profile_name, &mc.id);
     }
-    let mut enabled = overrides.as_ref().map_or(mc.enabled, |o| o.enabled(mc));
+    let mut enabled = mc.enabled;
     let group_control_tint = group
         .filter(|_| sorting_config.is_none())
         .and_then(|name| group_tint_snapshot.get(name))
@@ -54,15 +53,11 @@ pub(super) fn mod_row(
         .on_hover_text_at_pointer(if parent_enabled {
             "Enabled?"
         } else {
-            "Member enabled? The parent group is disabled in this profile."
+            "Member enabled? The parent folder is disabled in this profile."
         })
         .changed()
     {
-        if let Some(overrides) = overrides.as_deref_mut() {
-            overrides.set(mc, enabled);
-        } else {
-            mc.enabled = enabled;
-        }
+        mc.enabled = enabled;
         ctx.needs_save = true;
     }
 
@@ -71,12 +66,7 @@ pub(super) fn mod_row(
             .on_hover_text("Remove this duplicate entry")
             .clicked()
     {
-        // Duplicate-warning removal is not the explicit delete shortcut.
-        ctx.btn_remove = Some((
-            group.map(str::to_owned),
-            row_index,
-            GroupRemovalMode::Confirm,
-        ));
+        ctx.btn_remove = Some((group.map(str::to_owned), row_index));
     }
 
     let info = env.row_info(&mc.spec);
@@ -88,9 +78,7 @@ pub(super) fn mod_row(
         mod_row_errors.has_error(),
         mod_row_errors.unavailable.is_some(),
     )
-    .with_fix_overridden(
-        parent_enabled && enabled && issues.overridden_pak_fix(&mc.id).is_some(),
-    );
+    .with_fix_overridden(parent_enabled && enabled && issues.overridden_pak_fix(&mc.id).is_some());
     let issue_control_tint = issue_tint
         .accent(ui.visuals().dark_mode)
         .or(group_control_tint);
@@ -203,7 +191,7 @@ pub(super) fn mod_row(
                         if let Some(index) =
                             group_entry_id.and_then(|id| group_profile_indices.get(id))
                         {
-                            ctx.btn_remove = Some((None, *index, GroupRemovalMode::Confirm));
+                            ctx.btn_remove = Some((None, *index));
                         }
                     }
                     None => {}
@@ -264,11 +252,7 @@ pub(super) fn mod_row(
         }
     }
     if toggle_from_menu {
-        if let Some(overrides) = overrides {
-            overrides.set(mc, !enabled);
-        } else {
-            mc.enabled = !enabled;
-        }
+        mc.enabled = !enabled;
         ctx.needs_save = true;
         ui.ctx().request_repaint();
     }

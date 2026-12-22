@@ -33,8 +33,7 @@ pub(in crate::gui) fn hover_open(
     manual: bool,
 ) -> bool {
     let internal = manual
-        && egui::DragAndDrop::payload::<Drag>(ui.ctx())
-            .is_some_and(|drag| !drag.is_group && drag.profile == profile);
+        && egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some_and(|drag| drag.profile == profile);
     let external = super::external_file_drag(ui.ctx());
     let active = closed
         && ((internal && ui.rect_contains_pointer(header_drop_area))

@@ -6,15 +6,15 @@ pub(super) fn show_export(
     export_editor: &mut ExportEditor,
     requested_export: &mut Option<(PathBuf, String, GroupExportKind, bool)>,
 ) {
-    let export_section = egui::CollapsingHeader::new("Export groups")
+    let export_section = egui::CollapsingHeader::new("Export folders")
         .id_salt("export-groups-section")
         .show(ui, |ui| {
-            if data.groups.is_empty() {
+            if data.get_active_profile().groups.is_empty() {
                 export_editor.selected.clear();
                 export_editor.picker_open = false;
                 export_editor.success = None;
                 export_editor.error = None;
-                ui.label("No groups to export.");
+                ui.label("No folders to export.");
                 return;
             }
             if let Some(message) = &export_editor.success {
@@ -24,27 +24,33 @@ pub(super) fn show_export(
             if let Some(error) = &export_editor.error {
                 ui.colored_label(ui.visuals().warn_fg_color, error);
             }
-            ui.label("Choose a group to export:");
-            if !data.groups.contains_key(&export_editor.selected) {
+            ui.label("Choose a folder to export:");
+            if !data
+                .get_active_profile()
+                .groups
+                .contains_key(&export_editor.selected)
+            {
                 export_editor.selected.clear();
             }
             group_picker_button(
                 ui,
                 &export_editor.selected,
-                data.groups
+                data.get_active_profile()
+                    .groups
                     .get(&export_editor.selected)
                     .and_then(|group| group.tint_color.as_deref()),
                 &mut export_editor.picker_open,
-                "Choose a group to export",
+                "Choose a folder to export",
             );
             if export_editor.picker_open {
                 group_picker_scroll().show(ui, |ui| {
-                    for key in data.groups.keys() {
+                    for key in data.get_active_profile().groups.keys() {
                         if group_option_row(
                             ui,
                             key.as_str(),
                             export_editor.selected == key.as_str(),
-                            data.groups
+                            data.get_active_profile()
+                                .groups
                                 .get(key.as_str())
                                 .and_then(|group| group.tint_color.as_deref()),
                         )
@@ -76,17 +82,20 @@ pub(super) fn show_export(
                 ui.label("Packaging local mod files...");
             }
             ui.label(if export_editor.include_files {
-    "Creates a ZIP with JSON settings, switches, and local PAK/ZIP files. Remote URLs remain links."
+    "Creates a ZIP with the folder and everything inside it, including local PAK/ZIP files. Remote URLs remain links."
 } else {
     match export_editor.kind {
-        GroupExportKind::Json => "Preserves enabled states, mod order, settings and descriptions.",
-        GroupExportKind::Txt => "One mod path or URL per line; no settings.",
+        GroupExportKind::Json => "Preserves folders inside, enabled states, mod order, settings and descriptions.",
+        GroupExportKind::Txt => "One list of all mod paths or URLs, including those in folders inside; no folders or settings.",
     }
 });
             if group_action_button(
                 ui,
-                "Export group",
-                data.groups.contains_key(&export_editor.selected) && export_editor.job.is_none(),
+                "Export folder",
+                data.get_active_profile()
+                    .groups
+                    .contains_key(&export_editor.selected)
+                    && export_editor.job.is_none(),
             )
             .clicked()
             {

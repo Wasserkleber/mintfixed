@@ -17,7 +17,7 @@ impl std::fmt::Display for SelectionError {
             } => {
                 write!(
                     f,
-                    "profile {profile:?} refers to missing group {group_name:?}"
+                    "profile {profile:?} refers to missing folder {group_name:?}"
                 )
             }
         }
@@ -46,8 +46,6 @@ impl InstallEntry {
 }
 
 // Source coordinates are the original saved row and group-member indices.
-// The model is immutable: never alter a shared group's member when resolving
-// one particular profile's effective enabled state.
 #[derive(Clone, Copy, Debug)]
 enum EffectiveSource<'a> {
     Standalone {
@@ -71,20 +69,16 @@ impl ModData_v0_1_0 {
         let Some(profile_data) = self.profiles.get(profile) else {
             return;
         };
+        let active = folders::active_rows(&profile_data.mods);
         for (row, item) in profile_data.mods.iter().enumerate() {
             match item {
                 ModOrGroup::Individual(mc) if mc.enabled => {
                     f(mc, EffectiveSource::Standalone { row });
                 }
-                ModOrGroup::Group {
-                    group_name,
-                    enabled: true,
-                    member_overrides,
-                    ..
-                } => {
-                    if let Some(group) = self.groups.get(group_name) {
+                ModOrGroup::Group { group_name, .. } if active[row] => {
+                    if let Some(group) = profile_data.groups.get(group_name) {
                         for (index, mc) in group.mods.iter().enumerate() {
-                            if member_overrides.enabled(mc) {
+                            if mc.enabled {
                                 f(
                                     mc,
                                     EffectiveSource::Group {
@@ -118,15 +112,12 @@ impl ModData_v0_1_0 {
         let Some(profile_data) = self.profiles.get(profile) else {
             return;
         };
-        for mod_or_group in &profile_data.mods {
+        let active = folders::active_rows(&profile_data.mods);
+        for (mod_or_group, active) in profile_data.mods.iter().zip(active) {
             match mod_or_group {
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    ..
-                } => {
-                    if g(*enabled)
-                        && let Some(group) = self.groups.get(group_name)
+                ModOrGroup::Group { group_name, .. } => {
+                    if g(active)
+                        && let Some(group) = profile_data.groups.get(group_name)
                     {
                         for mc in &group.mods {
                             if p(mc) {
@@ -158,15 +149,12 @@ impl ModData_v0_1_0 {
         let Some(profile_data) = self.profiles.get_mut(profile) else {
             return;
         };
-        for mod_or_group in &mut profile_data.mods {
+        let active = folders::active_rows(&profile_data.mods);
+        for (mod_or_group, active) in profile_data.mods.iter_mut().zip(active) {
             match mod_or_group {
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    ..
-                } => {
-                    if g(*enabled)
-                        && let Some(group) = self.groups.get_mut(group_name)
+                ModOrGroup::Group { group_name, .. } => {
+                    if g(active)
+                        && let Some(group) = profile_data.groups.get_mut(group_name)
                     {
                         for mc in &mut group.mods {
                             if p(mc) {
@@ -203,7 +191,7 @@ impl ModData_v0_1_0 {
                 })?;
         for item in &selected.mods {
             if let ModOrGroup::Group { group_name, .. } = item
-                && !self.groups.contains_key(group_name)
+                && !selected.groups.contains_key(group_name)
             {
                 return Err(SelectionError::MissingGroup {
                     profile: profile.to_owned(),
@@ -248,7 +236,7 @@ impl ModData_v0_1_0 {
                     group_name,
                 } => {
                     format!(
-                        "profile {profile:?}, group {group_name:?} (row {}), mod #{}",
+                        "profile {profile:?}, folder {group_name:?} (row {}), mod #{}",
                         row + 1,
                         index + 1
                     )
@@ -298,17 +286,18 @@ impl ModData_v0_1_0 {
         let Some(profile_data) = self.profiles.get(profile) else {
             return false;
         };
-        profile_data.mods.iter().any(|m| match m {
-            ModOrGroup::Individual(mc) => f(mc, None),
-            ModOrGroup::Group {
-                group_name,
-                enabled,
-                ..
-            } => self
-                .groups
-                .get(group_name)
-                .is_some_and(|group| group.mods.iter().any(|mc| f(mc, Some(*enabled)))),
-        })
+        let active = folders::active_rows(&profile_data.mods);
+        profile_data
+            .mods
+            .iter()
+            .zip(active)
+            .any(|(m, active)| match m {
+                ModOrGroup::Individual(mc) => f(mc, None),
+                ModOrGroup::Group { group_name, .. } => profile_data
+                    .groups
+                    .get(group_name)
+                    .is_some_and(|group| group.mods.iter().any(|mc| f(mc, Some(active)))),
+            })
     }
 
     pub fn any_mod_mut<
@@ -327,7 +316,7 @@ impl ModData_v0_1_0 {
                 group_name,
                 enabled,
                 ..
-            } => self
+            } => profile_data
                 .groups
                 .get_mut(group_name)
                 .is_some_and(|group| group.mods.iter_mut().any(|mc| f(mc, Some(enabled)))),
@@ -338,19 +327,14 @@ impl ModData_v0_1_0 {
         let Some(profile_data) = self.profiles.get_mut(profile) else {
             return false;
         };
-        for item in &mut profile_data.mods {
+        for (index, item) in profile_data.mods.iter_mut().enumerate() {
             match item {
                 ModOrGroup::Individual(mc) if mc.spec.satisfies_dependency(spec) => {
                     mc.enabled = true;
                     return true;
                 }
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                } => {
-                    let Some(group) = self.groups.get_mut(group_name) else {
+                ModOrGroup::Group { group_name, .. } => {
+                    let Some(group) = profile_data.groups.get_mut(group_name) else {
                         continue;
                     };
                     if let Some(mc) = group
@@ -358,8 +342,8 @@ impl ModData_v0_1_0 {
                         .iter_mut()
                         .find(|mc| mc.spec.satisfies_dependency(spec))
                     {
-                        *enabled = true;
-                        member_overrides.set(mc, true);
+                        mc.enabled = true;
+                        folders::set_active(&mut profile_data.mods, index, true);
                         return true;
                     }
                 }

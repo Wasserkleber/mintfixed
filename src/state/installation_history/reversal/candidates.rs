@@ -207,6 +207,11 @@ pub(super) fn list_changes(
     if old_ids != new_ids
         && old_ids.len() == new_ids.len()
         && old_ids.iter().all(|id| new_ids.contains(id))
+        // Moving a folder into another one is not a change of neighbours alone.
+        && before.iter().all(|old| {
+            let parent = |row: &Row| row.value.as_ref().and_then(|v| v.get("parent").cloned());
+            after.iter().find(|new| new.id == old.id).map(parent) == Some(parent(old))
+        })
     {
         let first = old_ids
             .iter()
@@ -257,7 +262,10 @@ fn action_source(edit: &Edit, snapshot: &Snapshot) -> Option<(bool, String)> {
             (target, config_key(row_spec(row.value.as_ref()?)?))
         }
         Edit::Member { after, .. } => return Some((false, after.spec_key.clone())),
-        Edit::GroupVersion { .. } | Edit::GroupMembers { .. } | Edit::GroupMember { .. } => {
+        Edit::GroupVersion { .. }
+        | Edit::GroupMembers { .. }
+        | Edit::GroupMember { .. }
+        | Edit::RestoreFolder { .. } => {
             return None;
         }
     };

@@ -249,7 +249,7 @@ fn snapshot_category(kind: &str) -> &'static str {
         "Enabled" => "enabled",
         "Disabled" => "disabled",
         "Updated" => "updated",
-        "Edited" => "group edited",
+        "Edited" => "folder edited",
         "Deleted" => "deleted",
         "Reordered" | "Moved" => "reordered",
         "Priority" => "priority changed",
@@ -296,10 +296,10 @@ fn visible_parts(
     out
 }
 
-/// "1 group edited" / "2 groups edited"; other categories read the same either way.
+/// "1 folder edited" / "2 folders edited"; other categories read the same either way.
 fn count_label(count: usize, category: &str) -> String {
     match category {
-        "group edited" if count != 1 => format!("{count} groups edited"),
+        "folder edited" if count != 1 => format!("{count} folders edited"),
         _ => format!("{count} {category}"),
     }
 }
@@ -320,7 +320,7 @@ fn summary_parts(title: &str) -> Option<Vec<(&str, Option<&'static str>)>> {
                 "enabled" => Some("Enabled"),
                 "disabled" => Some("Disabled"),
                 "updated" => Some("Updated"),
-                "group edited" | "groups edited" => Some("Edited"),
+                "folder edited" | "folders edited" => Some("Edited"),
                 "deleted" => Some("Deleted"),
                 "reordered" => Some("Reordered"),
                 "priority changed" => Some("Priority"),
@@ -350,7 +350,6 @@ fn snapshot_note_title(note: &str) -> (&str, Option<&str>) {
         "Restored configuration" | "Restored configuration (recorded versions)" => {
             ("Snapshot restored", Some("Snapshot restored"))
         }
-        "Shared groups restored" => (note, Some("Snapshot restored")),
         "Initial configuration" => (note, Some("Initial configuration")),
         "Cache updated" => (note, Some("Updated")),
         "Installed cached updates" => (note, Some("Updated")),
@@ -405,8 +404,8 @@ fn snapshot_title(changes: &[Change]) -> (String, Option<&str>) {
     if changes.len() == 1 {
         let title = if detail.is_empty() {
             kind.to_owned()
-        } else if let Some(group) = detail.strip_prefix("Group: ") {
-            format!("{kind} group: {}", compact_history_detail(group))
+        } else if let Some(group) = detail.strip_prefix("Folder: ") {
+            format!("{kind} folder: {}", compact_history_detail(group))
         } else {
             format!("{kind} {}", compact_history_detail(&detail))
         };
@@ -484,11 +483,11 @@ mod snapshot_title_tests {
             Change::AddedToList("https://mod.io/g/drg/m/unified-ui#3813360/5688789".into());
         assert_eq!(snapshot_title(&[change]).0, "Added Unified UI");
         let group = Change::GroupReport {
-            summary: "Deleted: Group: Important mods".into(),
+            summary: "Deleted: Folder: Important mods".into(),
             affected_mods: vec!["a.pak".into()],
             affected_keys: Vec::new(),
         };
-        assert_eq!(snapshot_title(&[group]).0, "Deleted group: Important mods");
+        assert_eq!(snapshot_title(&[group]).0, "Deleted folder: Important mods");
         assert_eq!(snapshot_title(&[]).0, "Installation snapshot");
     }
 
@@ -571,12 +570,12 @@ mod snapshot_title_tests {
 
     #[test]
     fn cut_off_titles_keep_their_colours() {
-        let parts = summary_parts("1 group edited, 1 removed, 1 reordered").unwrap();
-        let shown = visible_parts(&parts, "1 group edited, 1 removed, 1 reorde…");
+        let parts = summary_parts("1 folder edited, 1 removed, 1 reordered").unwrap();
+        let shown = visible_parts(&parts, "1 folder edited, 1 removed, 1 reorde…");
         assert_eq!(
             shown,
             [
-                ("1 group edited".to_owned(), Some(Some("Edited"))),
+                ("1 folder edited".to_owned(), Some(Some("Edited"))),
                 (", ".to_owned(), None),
                 ("1 removed".to_owned(), Some(Some("Removed"))),
                 (", ".to_owned(), None),
@@ -584,7 +583,7 @@ mod snapshot_title_tests {
                 ("…".to_owned(), Some(Some("Reordered"))),
             ]
         );
-        let whole = visible_parts(&parts, "1 group edited, 1 removed, 1 reordered");
+        let whole = visible_parts(&parts, "1 folder edited, 1 removed, 1 reordered");
         assert_eq!(whole.len(), 5);
     }
 

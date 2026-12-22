@@ -8,48 +8,22 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 use super::group_document::{
-    PendingGroupImport, parse_mod_list_txt, parse_single_group_json, serialize_group_snapshot,
+    FolderTree, NESTED_VERSION, PLAIN_VERSION, PendingGroupImport, parse_mod_list_txt,
+    parse_single_group_json, serialize_folder,
 };
 use crate::packages::{
     ArchiveKind, MAX_DEFINITION, MAX_FILES, MAX_MANIFEST, MAX_TOTAL, Manifest, PREFIX,
     bounded_text, extract_mod_files, local_archive, safe_archive_path, unique_bundle_filename,
     validate_entries,
 };
+#[cfg(test)]
 use crate::state::ModGroup;
 
 const FORMAT: &str = "mintfixed-group-package";
-const VERSION: u32 = 1;
 
 struct Preview {
     manifest: Manifest,
-    group: ModGroup,
-    group_enabled: Option<bool>,
-}
-
-fn definition(
-    name: &str,
-    group: &ModGroup,
-    json: bool,
-    group_enabled: Option<bool>,
-) -> Result<String, String> {
-    if json {
-        serialize_group_snapshot(name, group, group_enabled)
-    } else {
-        if group
-            .mods
-            .iter()
-            .any(|m| m.spec.url.contains('\r') || m.spec.url.contains('\n'))
-        {
-            return Err("A mod URL contains a newline and cannot be exported as TXT".into());
-        }
-        Ok(group
-            .mods
-            .iter()
-            .map(|m| m.spec.url.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n")
-    }
+    tree: FolderTree,
 }
 
 /// Create a new archive without overwriting any previous export. On a partial
@@ -61,27 +35,26 @@ pub(crate) fn export_bundle(
     destination: &Path,
     json: bool,
 ) -> Result<(), String> {
-    export_bundle_with_state(name, group, destination, json, None)
+    export_folder(name, &group.clone().into(), destination, json)
 }
 
-/// JSON packages can also restore the exporting profile's group switch.
-pub(crate) fn export_bundle_with_state(
+/// Package a folder with everything inside it.
+pub(crate) fn export_folder(
     name: &str,
-    group: &ModGroup,
+    tree: &FolderTree,
     destination: &Path,
     json: bool,
-    group_enabled: Option<bool>,
 ) -> Result<(), String> {
-    let mut modified = group.clone();
+    let mut modified = tree.clone();
     let mut sources: Vec<(PathBuf, String, u64)> = Vec::new();
     let mut declared_total = 0_u64;
     let mut archive_names = HashSet::new();
-    for item in modified.mods.iter_mut() {
+    for item in modified.mods_mut() {
         if !local_archive(&item.spec.url) {
             continue;
         }
         if sources.len() >= MAX_FILES {
-            return Err("This group contains too many local files to package".into());
+            return Err("This folder contains too many local files to package".into());
         }
         let source = PathBuf::from(&item.spec.url);
         let metadata = fs::metadata(&source)
@@ -101,16 +74,24 @@ pub(crate) fn export_bundle_with_state(
     }
 
     let entry_name = if json { "group.json" } else { "group.txt" };
-    let text = definition(name, &modified, json, group_enabled)?;
+    let text = if json {
+        serialize_folder(name, &modified)?
+    } else {
+        modified.mod_list()?
+    };
     if text.len() as u64 > MAX_DEFINITION {
-        return Err("Group definition exceeds 8 MiB".into());
+        return Err("Folder definition exceeds 8 MiB".into());
     }
 
     crate::packages::write_package(
         destination,
         Manifest {
             format: FORMAT.into(),
-            version: VERSION,
+            version: if json && !tree.inside.is_empty() {
+                NESTED_VERSION
+            } else {
+                PLAIN_VERSION
+            },
             name: name.into(),
             definition: entry_name.into(),
             files: Vec::new(),
@@ -123,7 +104,7 @@ pub(crate) fn export_bundle_with_state(
 
 fn preview(path: &Path) -> Result<Preview, String> {
     let file = File::open(path).map_err(|e| format!("Cannot read package: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid group ZIP: {e}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid folder ZIP: {e}"))?;
     let names = validate_entries(&mut archive, ArchiveKind::Group)?;
     let manifest_text = bounded_text(
         &mut archive
@@ -133,15 +114,15 @@ fn preview(path: &Path) -> Result<Preview, String> {
         ArchiveKind::Group,
     )?;
     let manifest: Manifest = serde_json::from_str(&manifest_text)
-        .map_err(|e| format!("Invalid group package manifest: {e}"))?;
-    if manifest.format != FORMAT || manifest.version != VERSION {
-        return Err("Unsupported group package format/version".into());
+        .map_err(|e| format!("Invalid folder package manifest: {e}"))?;
+    if manifest.format != FORMAT || !matches!(manifest.version, PLAIN_VERSION | NESTED_VERSION) {
+        return Err("Unsupported folder package format/version".into());
     }
     if manifest.name.trim().is_empty() || manifest.name.len() > 512 {
-        return Err("Invalid group name in ZIP".into());
+        return Err("Invalid folder name in ZIP".into());
     }
     if manifest.definition != "group.json" && manifest.definition != "group.txt" {
-        return Err("The group definition must be group.json or group.txt".into());
+        return Err("The folder definition must be group.json or group.txt".into());
     }
     if manifest.files.len() > MAX_FILES || archive.len() != manifest.files.len() + 2 {
         return Err("The ZIP contains unexpected or unlisted files".into());
@@ -177,7 +158,7 @@ fn preview(path: &Path) -> Result<Preview, String> {
     let text = bounded_text(
         &mut archive
             .by_name(&manifest.definition)
-            .map_err(|_| "Missing group definition")?,
+            .map_err(|_| "Missing folder definition")?,
         MAX_DEFINITION,
         ArchiveKind::Group,
     )?;
@@ -187,15 +168,17 @@ fn preview(path: &Path) -> Result<Preview, String> {
         let mut groups = parse_mod_list_txt(&text, &manifest.name)?;
         PendingGroupImport {
             suggested_name: Some(manifest.name.clone()),
-            group: groups.remove(&manifest.name).ok_or("Missing group")?,
-            group_enabled: None,
+            tree: groups
+                .remove(&manifest.name)
+                .ok_or("Missing folder")?
+                .into(),
         }
     };
     if pending.suggested_name.as_deref() != Some(manifest.name.as_str()) {
-        return Err("The group name differs from the package manifest".into());
+        return Err("The folder name differs from the package manifest".into());
     }
     let mut referenced = HashSet::new();
-    for item in &pending.group.mods {
+    for item in pending.tree.mods() {
         if let Some(path) = item.spec.url.strip_prefix(PREFIX) {
             if !known.contains(path) {
                 return Err(format!("Unknown bundled mod reference: {path}"));
@@ -204,12 +187,11 @@ fn preview(path: &Path) -> Result<Preview, String> {
         }
     }
     if referenced != known {
-        return Err("The group does not reference every packaged mod".into());
+        return Err("The folder does not reference every packaged mod".into());
     }
     Ok(Preview {
         manifest,
-        group: pending.group,
-        group_enabled: pending.group_enabled,
+        tree: pending.tree,
     })
 }
 
@@ -218,16 +200,15 @@ pub(crate) fn inspect_bundle(path: &Path) -> Result<PendingGroupImport, String> 
     let parsed = preview(path)?;
     Ok(PendingGroupImport {
         suggested_name: Some(parsed.manifest.name),
-        group: parsed.group,
-        group_enabled: parsed.group_enabled,
+        tree: parsed.tree,
     })
 }
 
 /// Missing *external* local references in a pending group import.
 /// A portable ZIP holds its `mintfixed-bundle:` entries inside the archive,
 /// so those references do not require finding an original machine's file.
-pub(crate) fn missing_external_group_paths(group: &ModGroup, portable_zip: bool) -> Vec<String> {
-    crate::state::local_files::group_missing_paths(group)
+pub(crate) fn missing_external_group_paths(tree: &FolderTree, portable_zip: bool) -> Vec<String> {
+    crate::state::local_files::missing_paths(tree.mods())
         .into_iter()
         .filter(|path| !(portable_zip && path.starts_with(PREFIX)))
         .collect()
@@ -236,16 +217,12 @@ pub(crate) fn missing_external_group_paths(group: &ModGroup, portable_zip: bool)
 /// Require a valid Settings folder for missing external paths or bundled local files.
 /// Remote-only bundles and existing local references need no extraction folder.
 pub(crate) fn group_import_requires_mod_folder(
-    group: &ModGroup,
+    tree: &FolderTree,
     portable_zip: bool,
     configured_folder: Option<&Path>,
 ) -> bool {
-    (portable_zip
-        && group
-            .mods
-            .iter()
-            .any(|item| item.spec.url.starts_with(PREFIX))
-        || !missing_external_group_paths(group, portable_zip).is_empty())
+    (portable_zip && tree.mods().any(|item| item.spec.url.starts_with(PREFIX))
+        || !missing_external_group_paths(tree, portable_zip).is_empty())
         && !configured_folder.is_some_and(Path::is_dir)
 }
 
@@ -258,13 +235,13 @@ pub(crate) fn bundle_destination(configured: Option<&Path>) -> Option<PathBuf> {
 
 /// Extract validated bundle files directly into the Settings mod folder.
 /// Existing files are never overwritten; matching SHA-256 files are reused.
-pub(crate) fn extract_bundle(path: &Path, folder: &Path) -> Result<ModGroup, String> {
+pub(crate) fn extract_bundle(path: &Path, folder: &Path) -> Result<FolderTree, String> {
     let parsed = preview(path)?;
     let file = File::open(path).map_err(|e| format!("Cannot reopen ZIP: {e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| format!("Cannot reopen ZIP: {e}"))?;
     let mut installed = extract_mod_files(&mut archive, &parsed.manifest.files, folder)?;
-    let mut imported_group = parsed.group;
-    for item in &mut imported_group.mods {
+    let mut imported = parsed.tree;
+    for item in imported.mods_mut() {
         if let Some(relative) = item.spec.url.strip_prefix(PREFIX) {
             item.spec.url = installed
                 .mapping
@@ -274,7 +251,7 @@ pub(crate) fn extract_bundle(path: &Path, folder: &Path) -> Result<ModGroup, Str
         }
     }
     installed.commit();
-    Ok(imported_group)
+    Ok(imported)
 }
 
 #[cfg(test)]

@@ -69,11 +69,17 @@ impl State {
         } else if fresh {
             VersionAnnotatedModData::default()
         } else {
-            migration::decode(&fs::read(&fallback)?)?.0
+            let bytes = fs::read(&fallback)?;
+            let (data, migrated) = migration::decode(&bytes)?;
+            if migrated {
+                // The shared copy is replaced with the converted data further down.
+                migration::backup(&fallback, &bytes)?;
+            }
+            data
         };
         if fresh {
             match &mut mod_data {
-                VersionAnnotatedModData::V0_1_0(data) | VersionAnnotatedModData::V0_3_0(data) => {
+                VersionAnnotatedModData::V0_1_0(data) | VersionAnnotatedModData::V0_5_0(data) => {
                     super::preinstall::apply(data)
                         .map_err(|reason| StateError::InvalidBundledPreset { reason })?;
                 }

@@ -17,7 +17,7 @@ impl GroupDestination {
         )?;
         Some(Self {
             profile_id: profile.id.clone(),
-            group_id: data.groups.get(group)?.id.clone(),
+            group_id: profile.groups.get(group)?.id.clone(),
             reference_id: reference.id().to_owned(),
         })
     }
@@ -26,7 +26,7 @@ impl GroupDestination {
             .profiles
             .iter()
             .find(|(_, p)| p.id == self.profile_id)?;
-        let (group_name, _) = data.groups.iter().find(|(_, g)| g.id == self.group_id)?;
+        let (group_name, _) = profile.groups.iter().find(|(_, g)| g.id == self.group_id)?;
         profile
             .mods
             .iter()
@@ -101,7 +101,7 @@ pub(in crate::gui) fn drop_files(
     }
     let Some(target) = GroupDestination::capture(&app.state.mod_data, &profile, &group) else {
         app.status_state.last_action = Some(LastAction::failure(
-            "The group destination no longer exists.".into(),
+            "The folder destination no longer exists.".into(),
         ));
         return;
     };
@@ -148,17 +148,11 @@ pub(in crate::gui) fn add_files(
 ) {
     let result = files.and_then(|files| {
         let data = &mut app.state.mod_data;
-        if !data.profiles.get(&profile).is_some_and(|p| {
-            p.mods.iter().any(
-                |item| matches!(item, ModOrGroup::Group { group_name, .. } if group_name == &group),
-            )
-        }) {
-            return Err("The destination group was removed from the profile".into());
-        }
         let target = data
-            .groups
-            .get_mut(&group)
-            .ok_or("The destination group no longer exists")?;
+            .profiles
+            .get_mut(&profile)
+            .and_then(|profile| profile.groups.get_mut(&group))
+            .ok_or("The destination folder no longer exists")?;
         let mut seen: HashSet<_> = target
             .mods
             .iter()
@@ -169,7 +163,7 @@ pub(in crate::gui) fn add_files(
                 &app.state.store,
                 spec,
             )) {
-                return Err(format!("{} is already in the group or drop", spec.url));
+                return Err(format!("{} is already in the folder or drop", spec.url));
             }
         }
         let slot = position
@@ -182,7 +176,6 @@ pub(in crate::gui) fn add_files(
                 description: None,
                 spec,
                 enabled: true,
-                member_id: None,
                 required: false,
                 priority: 0,
             }),

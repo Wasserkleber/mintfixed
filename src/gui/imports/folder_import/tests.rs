@@ -76,7 +76,6 @@ fn import_only_hides_active_profile_mods_and_its_referenced_groups() {
         spec: ModSpecification::new(path.display().to_string()),
         description: None,
         required: false,
-        member_id: None,
         enabled: true,
         priority: 0,
     };
@@ -87,17 +86,18 @@ fn import_only_hides_active_profile_mods_and_its_referenced_groups() {
         .push(crate::state::ModOrGroup::Individual(config(&active)));
     // Referenced shared-group members count, even when the group is disabled.
     profile.mods.push(crate::state::ModOrGroup::Group {
+        parent: None,
         id: crate::state::new_id(),
         group_name: "default".into(),
         enabled: false,
-        member_overrides: Default::default(),
     });
-    data.groups
-        .get_mut("default")
-        .unwrap()
+    data.get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
         .mods
         .push(config(&shared));
-    data.groups.insert(
+    data.get_active_profile_mut().groups.insert(
         "unused".into(),
         crate::state::ModGroup {
             mods: vec![config(&unused)],

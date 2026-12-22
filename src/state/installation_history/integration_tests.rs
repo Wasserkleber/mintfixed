@@ -22,7 +22,6 @@ fn config(url: &str) -> ModConfig {
         spec: spec(url),
         description: None,
         required: false,
-        member_id: None,
         enabled: true,
         priority: 0,
     }
@@ -154,8 +153,14 @@ fn identical_snapshot_restore_leaves_history_unchanged_but_allows_installation()
     // The cache still resolves to the recorded file, so nothing is locked.
     state.store = cache_store(&dir.path().join("cache-fixture"), 1);
     set_mods(&mut state, &[SOURCE]);
-    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
-    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
+        .mods = vec![config(SOURCE)];
+    state.mod_data.default_folder();
     state.mod_data.save().unwrap();
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
@@ -497,20 +502,27 @@ fn going_back_keeps_a_pin_that_was_already_saved() {
 fn group_membership_fixture() -> (tempfile::TempDir, State, Vec<String>) {
     let (dir, mut state) = fixture();
     state.store = cache_store(&dir.path().join("cache"), 1);
-    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
-    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
+        .mods = vec![config(SOURCE)];
+    state.mod_data.default_folder();
     state.mod_data.save().unwrap();
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
-    let before = state.mod_data.groups["default"]
+    let before = state.mod_data.get_active_profile().groups["default"]
         .mods
         .iter()
         .map(|mc| mc.spec.url.clone())
         .collect();
     state
         .mod_data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .push(config("extra.pak"));
     state.mod_data.save().unwrap();
@@ -525,7 +537,7 @@ fn group_membership_fixture() -> (tempfile::TempDir, State, Vec<String>) {
 }
 
 fn group_urls(state: &State) -> Vec<String> {
-    state.mod_data.groups["default"]
+    state.mod_data.get_active_profile().groups["default"]
         .mods
         .iter()
         .map(|mc| mc.spec.url.clone())
@@ -542,7 +554,7 @@ fn group_member_revert(
         .iter()
         .enumerate()
         .find_map(|(index, change)| match change {
-            Change::Reversible(action) if action.summary.starts_with("Updated: Group: ") => {
+            Change::Reversible(action) if action.summary.starts_with("Updated: Folder: ") => {
                 Some((index, (**action).clone()))
             }
             _ => None,
@@ -555,7 +567,6 @@ fn group_member_revert(
 fn group_membership_change_can_be_reverted() {
     let (_dir, mut state, before) = group_membership_fixture();
     let (id, index, action) = group_member_revert(&state);
-    assert!(action.edits_shared_group());
     assert_eq!(
         action.affected_mods.as_deref(),
         Some(&["Added: extra.pak".to_owned()][..])
@@ -565,14 +576,29 @@ fn group_membership_change_can_be_reverted() {
 }
 
 #[test]
+fn a_folder_change_is_never_reverted_in_another_profile() {
+    let (_dir, mut state, _) = group_membership_fixture();
+    let (id, index, action) = group_member_revert(&state);
+    // As the conversion from shared folders leaves it: the same folder IDs in both profiles.
+    let mut copy = state.mod_data.get_active_profile().clone();
+    copy.id = crate::state::new_id();
+    state.mod_data.profiles.insert("copy".into(), copy);
+    state.mod_data.active_profile = "copy".into();
+    let before = serde_json::to_value(&*state.mod_data).unwrap();
+    assert!(revert_change(&mut state, (id, index, None), &action).is_err());
+    assert_eq!(serde_json::to_value(&*state.mod_data).unwrap(), before);
+}
+
+#[test]
 fn group_membership_revert_refuses_after_another_group_change() {
     let (_dir, mut state, _) = group_membership_fixture();
     let (id, index, action) = group_member_revert(&state);
     state
         .mod_data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .push(config("later.pak"));
     state.mod_data.save().unwrap();
@@ -586,9 +612,14 @@ fn group_membership_revert_refuses_after_another_group_change() {
 fn group_member_fixture() -> (tempfile::TempDir, State) {
     let (dir, mut state) = fixture();
     state.store = cache_store(&dir.path().join("cache"), 1);
-    state.mod_data.groups.get_mut("default").unwrap().mods =
-        vec![config(SOURCE), config("b.pak"), config("d.pak")];
-    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
+        .mods = vec![config(SOURCE), config("b.pak"), config("d.pak")];
+    state.mod_data.default_folder();
     state.mod_data.save().unwrap();
     let local =
         |name: &str| SelectedMod::new(name, None, Some(Sha256::digest(name.as_bytes()).into()));
@@ -600,7 +631,12 @@ fn group_member_fixture() -> (tempfile::TempDir, State) {
             local("d.pak"),
         ],
     );
-    let group = state.mod_data.groups.get_mut("default").unwrap();
+    let group = state
+        .mod_data
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default();
     group.mods.retain(|mc| mc.spec.url != "b.pak");
     group.mods.push(config("c.pak"));
     state.mod_data.save().unwrap();
@@ -694,9 +730,10 @@ fn a_member_revert_refuses_when_that_member_changed_again() {
     // c.pak was already taken out by hand.
     state
         .mod_data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .retain(|mc| mc.spec.url != "c.pak");
     state.mod_data.save().unwrap();
@@ -912,19 +949,20 @@ fn restore_records_empty_group_attachment_even_without_mod_keys() {
     let (_dir, mut state) = fixture();
     state
         .mod_data
+        .get_active_profile_mut()
         .groups
-        .get_mut("default")
-        .unwrap()
+        .entry("default".into())
+        .or_default()
         .mods
         .clear();
-    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
+    state.mod_data.default_folder();
     install_record(&state, vec![]);
     state.mod_data.get_active_profile_mut().mods.clear();
     let entries = load(&state.dirs.data_dir).unwrap();
     restore_snapshot(&mut state, &entries[0]).unwrap();
     let entries = load(&state.dirs.data_dir).unwrap();
     assert!(entries.last().unwrap().changes.iter().any(|change| {
-        matches!(change, Change::Reversible(action) if action.summary.starts_with("Added: Group:"))
+        matches!(change, Change::Reversible(action) if action.summary.starts_with("Added: Folder:"))
     }));
 }
 
@@ -948,24 +986,31 @@ fn configuration_recency_ignores_inserted_row_index_shifts() {
 }
 
 #[test]
-fn configuration_recency_tracks_changed_shared_group_members_only() {
+fn configuration_recency_tracks_changed_folder_members_only() {
     let mut before = ModData_v0_1_0::default();
-    let group = before.groups.get_mut("default").unwrap();
+    let group = before
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default();
     group.mods = vec![config("first.pak"), config("second.pak")];
     before.get_active_profile_mut().mods = vec![ModOrGroup::Group {
+        parent: None,
         id: "attachment".into(),
         group_name: "default".into(),
         enabled: true,
-        member_overrides: Default::default(),
     }];
     let mut after = before.clone();
-    let mut copy = after.groups["default"].clone();
+    let mut copy = after.get_active_profile().groups["default"].clone();
     copy.id = crate::state::new_id();
     for mc in &mut copy.mods {
         mc.id = crate::state::new_id();
     }
     copy.mods[0].enabled = false;
-    after.groups.insert("restored".into(), copy);
+    after
+        .get_active_profile_mut()
+        .groups
+        .insert("restored".into(), copy);
     if let ModOrGroup::Group { group_name, .. } = &mut after.get_active_profile_mut().mods[0] {
         *group_name = "restored".into();
     }
@@ -1058,17 +1103,24 @@ fn precise_recency_does_not_promote_unchanged_duplicate_rows() {
 }
 
 #[test]
-fn precise_recency_distinguishes_shared_group_attachments() {
+fn precise_recency_distinguishes_folder_rows() {
     let mut before = ModData_v0_1_0::default();
-    before.groups.get_mut("default").unwrap().mods = vec![config("member.pak")];
-    let member = before.groups["default"].mods[0].id.clone();
+    before
+        .get_active_profile_mut()
+        .groups
+        .entry("default".into())
+        .or_default()
+        .mods = vec![config("member.pak")];
+    let member = before.get_active_profile().groups["default"].mods[0]
+        .id
+        .clone();
     before.get_active_profile_mut().mods = ["first", "second"]
         .into_iter()
         .map(|id| ModOrGroup::Group {
+            parent: None,
             id: id.into(),
             group_name: "default".into(),
             enabled: true,
-            member_overrides: Default::default(),
         })
         .collect();
     let mut after = before.clone();
@@ -1101,33 +1153,15 @@ fn precise_recency_distinguishes_shared_group_attachments() {
     );
 }
 
-fn shared_profile(state: &mut State, name: &str) -> String {
-    let mut profile = crate::state::ModProfile_v0_1_0::default();
-    crate::state::attach_group(&mut profile, "default");
-    let id = profile_key(&profile.id);
-    state.mod_data.profiles.insert(name.into(), profile);
-    id
-}
-
 #[test]
-fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
+fn restoring_a_folder_leaves_other_profiles_alone() {
     let (dir, mut state) = fixture();
     // The cache still resolves to the recorded file, so nothing is locked.
     state.store = cache_store(&dir.path().join("cache-fixture"), 1);
-    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
-    let group_id = state.mod_data.groups["default"].id.clone();
-    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
-    let other = shared_profile(&mut state, "other");
-    let unrelated = crate::state::ModProfile_v0_1_0::default();
-    let unrelated_id = profile_key(&unrelated.id);
-    state
-        .mod_data
-        .profiles
-        .insert("unrelated".into(), unrelated);
-    let active = state.mod_data.active_profile.clone();
-    state.mod_data.active_profile = "other".into();
-    install_record(&state, vec![cached_selection(NEW, b"new version")]);
-    state.mod_data.active_profile = active;
+    state.mod_data.default_folder().mods = vec![config(SOURCE)];
+    let other = state.mod_data.get_active_profile().duplicate();
+    let other_id = profile_key(&other.id);
+    state.mod_data.profiles.insert("other".into(), other);
     install_record(&state, vec![cached_selection(OLD, b"old version")]);
     let entries = load(&state.dirs.data_dir).unwrap();
     let active_id = profile_key(&state.mod_data.get_active_profile().id);
@@ -1135,68 +1169,76 @@ fn shared_snapshot_restore_records_backups_for_every_affected_profile() {
         .iter()
         .position(|entry| entry.profile_id.as_deref() == Some(active_id.as_str()))
         .unwrap();
-    // Change the shared definition after recording the snapshot.
-    state.mod_data.groups.get_mut("default").unwrap().mods[0].spec = spec(NEW);
+    for name in ["default", "other"] {
+        let profile = state.mod_data.profiles.get_mut(name).unwrap();
+        profile.groups.get_mut("default").unwrap().mods[0].spec = spec(NEW);
+    }
     restore_snapshot(&mut state, &entries[index]).unwrap();
-    assert_eq!(state.mod_data.groups.len(), 1);
-    assert_eq!(state.mod_data.groups["default"].id, group_id);
-    assert_eq!(state.mod_data.groups["default"].mods[0].spec.url, SOURCE);
+    let url = |name: &str| {
+        let profile = &state.mod_data.profiles[name];
+        profile.groups["default"].mods[0].spec.url.clone()
+    };
+    assert_eq!(
+        (url("default").as_str(), url("other").as_str()),
+        (SOURCE, NEW)
+    );
     let history = read_history(&state.dirs.data_dir).unwrap();
-    // Only the active profile was restored. The other profile's shared
-    // configuration changed, but its last verified installation did not.
-    assert_eq!(history.profiles[&other].mods[0].label, NEW);
-    let other_entries: Vec<_> = history
-        .entries
-        .iter()
-        .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
-        .collect();
-    assert_eq!(other_entries.len(), 4);
-    // The edit preceding restoration is recorded independently.
-    assert_eq!(
-        other_entries[1].snapshot_note.as_deref(),
-        Some("Shared groups changed")
-    );
-    assert!(!other_entries[1].has_snapshot());
-    assert_eq!(
-        other_entries[2].snapshot_note.as_deref(),
-        Some("Backup before restore")
-    );
-    assert_eq!(
-        other_entries[3].snapshot_note.as_deref(),
-        Some("Shared groups restored")
-    );
-    assert!(other_entries[2].has_snapshot());
-    assert!(other_entries[3].has_snapshot());
-    assert!(!other_entries[3].has_recorded_files());
     assert!(
         history
             .entries
             .iter()
-            .all(|entry| entry.profile_id.as_deref() != Some(unrelated_id.as_str()))
+            .all(|entry| entry.profile_id.as_deref() != Some(other_id.as_str()))
     );
 }
 
 #[test]
-fn manual_shared_group_change_is_recorded_for_inactive_profiles_once() {
-    let (_dir, mut state) = fixture();
-    state.mod_data.groups.get_mut("default").unwrap().mods = vec![config(SOURCE)];
-    crate::state::attach_group(state.mod_data.get_active_profile_mut(), "default");
-    let other = shared_profile(&mut state, "other");
-    install_record(&state, vec![]);
-    state.mod_data.groups.get_mut("default").unwrap().mods[0].priority = 5;
-    install_record(&state, vec![]);
-    install_record(&state, vec![]);
-    let history = read_history(&state.dirs.data_dir).unwrap();
-    let entries: Vec<_> = history
-        .entries
-        .iter()
-        .filter(|entry| entry.profile_id.as_deref() == Some(other.as_str()))
-        .collect();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(
-        entries[0].snapshot_note.as_deref(),
-        Some("Shared groups changed")
-    );
-    assert!(!entries[0].has_snapshot());
-    assert!(!history.profiles.contains_key(&other));
+fn a_deleted_folder_can_be_reverted_alone_or_with_the_whole_event() {
+    for whole_event in [false, true] {
+        let (_dir, mut state, _) = group_membership_fixture();
+        let original = serde_json::to_value(state.mod_data.get_active_profile()).unwrap();
+        // One mod is dragged out, then the folder is deleted.
+        let profile = state.mod_data.get_active_profile_mut();
+        let index = profile
+            .mods
+            .iter()
+            .position(|row| matches!(row, ModOrGroup::Group { .. }))
+            .unwrap();
+        let moved = profile.groups["default"].mods[1].clone();
+        profile.remove_row(index);
+        profile.mods.push(ModOrGroup::Individual(moved.clone()));
+        state.mod_data.save().unwrap();
+        install_record(
+            &state,
+            vec![SelectedMod::new(
+                "extra.pak",
+                None,
+                Some(Sha256::digest(b"extra").into()),
+            )],
+        );
+        let entry = load(&state.dirs.data_dir).unwrap().pop().unwrap();
+        let (change, action) = entry
+            .changes
+            .iter()
+            .enumerate()
+            .find_map(|(index, change)| match change {
+                Change::Reversible(action) if action.summary == "Deleted: Folder: default" => {
+                    Some((index, (**action).clone()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{:?}", entry.changes));
+        if whole_event {
+            revert_event(&mut state, &entry).unwrap();
+            assert_eq!(
+                serde_json::to_value(state.mod_data.get_active_profile()).unwrap(),
+                original
+            );
+        } else {
+            revert_change(&mut state, (entry.id, change, None), &action).unwrap();
+            let profile = state.mod_data.get_active_profile();
+            assert_eq!(profile.groups["default"].mods.len(), 1);
+            let mut loose = profile.mods.iter().filter(|row| row.id() == moved.id);
+            assert!(loose.next().is_some());
+        }
+    }
 }

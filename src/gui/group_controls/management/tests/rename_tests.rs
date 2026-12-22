@@ -1,12 +1,13 @@
 use super::*;
 
 fn fixture() -> Data {
-    serde_json::from_value(serde_json::json!({
+    crate::state::from_shared(serde_json::json!({
         "active_profile": "A",
         "profiles": {
             "A": {"mods": [
                 {"spec": {"url": "standalone"}, "required": false, "enabled": true},
-                {"group_name": "Tools", "enabled": true, "member_overrides": {"m1": false}}
+                {"group_name": "Tools", "enabled": true, "member_overrides": {"m1": false}},
+                {"group_name": "Other", "enabled": true}
             ]},
             "B": {"mods": [
                 {"group_name": "Tools", "enabled": false},
@@ -19,143 +20,181 @@ fn fixture() -> Data {
             "Other": {"mods": []}
         }
     }))
-    .unwrap()
 }
 
 #[test]
-fn rename_updates_all_references_without_changing_members_order_or_switches() {
+fn rename_changes_only_the_active_profile_and_keeps_contents() {
     let mut data = fixture();
     let before = serde_json::to_value(&data).unwrap();
-    assert!(rename_group(&mut data, "Tools", "  Utilities  ").unwrap());
-    assert!(!data.groups.contains_key("Tools"));
-    assert!(data.groups.contains_key("Utilities"));
-    for profile in data.profiles.values() {
-        for item in &profile.mods {
-            if let ModOrGroup::Group { group_name, .. } = item {
-                assert_eq!(group_name, "Utilities");
-            }
-        }
-    }
-    // Verify a round trip through disk representation, including all overrides.
+    assert!(rename_group(&mut data, "A", "Tools", "  Utilities  ").unwrap());
+    let profile = data.get_active_profile();
+    assert!(!profile.groups.contains_key("Tools"));
+    assert!(profile.groups.contains_key("Utilities"));
+    assert!(matches!(&profile.mods[1],
+        ModOrGroup::Group { group_name, .. } if group_name == "Utilities"));
+    assert!(data.profiles["B"].groups.contains_key("Tools"));
     let mut restored: Data = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
-    rename_group(&mut restored, "Utilities", "Tools").unwrap();
+    rename_group(&mut restored, "A", "Utilities", "Tools").unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(), before);
 }
 
 #[test]
-fn duplicate_group_keeps_mods_and_switches_but_not_other_profile_references() {
+fn duplicate_lands_right_after_the_original_with_its_contents_and_switches() {
     let mut data = fixture();
-    let source = serde_json::to_value(&data.groups["Tools"]).unwrap();
+    let rows = &mut data.profiles.get_mut("A").unwrap().mods;
+    // "Other" inside "Tools", and "Tools" switched off.
+    crate::state::folders::move_folder(rows, 2, Some(1), 3).unwrap();
+    crate::state::folders::set_active(rows, 2, false);
+    let tools = rows[2].id().to_owned();
+    let inner = rows[1].id().to_owned();
+    let source = serde_json::to_value(&data.profiles["A"].groups["Tools"]).unwrap();
     let other_profile = serde_json::to_value(&data.profiles["B"]).unwrap();
+    let names = |data: &Data| {
+        let rows = &data.profiles["A"].mods;
+        rows.iter()
+            .enumerate()
+            .filter_map(|(index, row)| match row {
+                ModOrGroup::Group { group_name, .. } => Some((
+                    group_name.clone(),
+                    crate::state::folders::ancestors(rows, index).len(),
+                )),
+                ModOrGroup::Individual(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let expect = |list: &[(&str, usize)]| {
+        list.iter()
+            .map(|(name, depth)| ((*name).to_owned(), *depth))
+            .collect::<Vec<_>>()
+    };
+
     assert_eq!(
-        duplicate_group(&mut data, "Tools", "  Tools Backup  ").unwrap(),
-        "Tools Backup"
+        duplicate_folder(&mut data, "A", &tools).unwrap(),
+        "Tools (2)"
     );
-    let copy = &data.groups["Tools Backup"];
-    let original = &data.groups["Tools"];
+    assert_eq!(
+        names(&data),
+        expect(&[
+            ("Other", 1),
+            ("Tools", 0),
+            ("Other (2)", 1),
+            ("Tools (2)", 0)
+        ])
+    );
+    let profile = &data.profiles["A"];
+    let (copy, original) = (&profile.groups["Tools (2)"], &profile.groups["Tools"]);
+    assert_eq!(serde_json::to_value(original).unwrap(), source);
     assert_ne!(copy.id, original.id);
-    assert_eq!(copy.mods.len(), original.mods.len());
-    for (a, b) in copy.mods.iter().zip(&original.mods) {
-        assert_ne!(a.id, b.id);
-        if b.member_id.is_some() {
-            assert_ne!(a.member_id, b.member_id);
-        }
-        assert_eq!(
-            (&a.spec, a.enabled, a.required, a.priority),
-            (&b.spec, b.enabled, b.required, b.priority)
-        );
-    }
-    assert_eq!(serde_json::to_value(&data.groups["Tools"]).unwrap(), source);
+    assert_ne!(copy.mods[0].id, original.mods[0].id);
+    assert_eq!(copy.mods[0].enabled, original.mods[0].enabled);
+    assert!(matches!(
+        &profile.mods[4],
+        ModOrGroup::Group { enabled: false, .. }
+    ));
+
+    // An inner folder is duplicated where it is, not at the top level.
+    assert_eq!(
+        duplicate_folder(&mut data, "A", &inner).unwrap(),
+        "Other (3)"
+    );
+    assert_eq!(
+        names(&data)[..3],
+        expect(&[("Other", 1), ("Other (3)", 1), ("Tools", 0)])
+    );
     assert_eq!(
         serde_json::to_value(&data.profiles["B"]).unwrap(),
         other_profile
     );
-    assert!(matches!(&data.profiles["A"].mods[0], ModOrGroup::Group {
-        group_name, enabled: true, member_overrides, .. } if group_name == "Tools Backup" && !member_overrides.enabled(&data.groups["Tools Backup"].mods[0])));
-    data.groups.get_mut("Tools Backup").unwrap().mods[0].priority = 99;
-    assert_eq!(data.groups["Tools"].mods[0].priority, 7);
+    assert!(duplicate_folder(&mut data, "A", "gone").is_err());
 }
 
 #[test]
-fn duplicate_group_rejects_invalid_names_without_changes() {
+fn removing_a_folder_affects_only_its_profile() {
     let mut data = fixture();
-    let before = serde_json::to_value(&data).unwrap();
-    for (source, name) in [
-        ("Missing", "New"),
-        ("Tools", "  "),
-        ("Tools", "Other"),
-        ("Tools", "Tools"),
-    ] {
-        assert!(duplicate_group(&mut data, source, name).is_err());
-    }
-    assert_eq!(serde_json::to_value(&data).unwrap(), before);
-}
-
-#[test]
-fn delete_shared_group_removes_references_from_all_profiles() {
-    let mut data = fixture();
-    delete_group(&mut data, "Tools").unwrap();
-    assert!(!data.groups.contains_key("Tools"));
-    assert!(data.groups.contains_key("Other"));
-    assert_eq!(data.profiles["A"].mods.len(), 1);
-    assert!(matches!(
-        data.profiles["A"].mods[0],
-        ModOrGroup::Individual(_)
-    ));
-    assert!(data.profiles["B"].mods.is_empty());
-}
-
-#[test]
-fn delete_missing_group_does_not_change_data() {
-    let mut data = fixture();
-    let before = serde_json::to_value(&data).unwrap();
-    assert!(delete_group(&mut data, "Missing").is_err());
-    assert_eq!(serde_json::to_value(&data).unwrap(), before);
+    let other = serde_json::to_value(&data.profiles["B"]).unwrap();
+    data.profiles.get_mut("A").unwrap().remove_row(1);
+    assert!(!data.profiles["A"].groups.contains_key("Tools"));
+    assert!(data.profiles["A"].groups.contains_key("Other"));
+    assert_eq!(data.profiles["A"].mods.len(), 2);
+    assert_eq!(serde_json::to_value(&data.profiles["B"]).unwrap(), other);
 }
 
 #[test]
 fn invalid_and_unchanged_names_leave_data_intact() {
     let mut data = fixture();
     let before = serde_json::to_value(&data).unwrap();
-    assert!(rename_group(&mut data, "Tools", "  ").is_err());
-    assert!(rename_group(&mut data, "Tools", "Other").is_err());
-    assert!(rename_group(&mut data, "Missing", "New").is_err());
-    assert!(!rename_group(&mut data, "Tools", " Tools ").unwrap());
+    assert!(rename_group(&mut data, "A", "Tools", "  ").is_err());
+    assert!(rename_group(&mut data, "A", "Tools", "Other").is_err());
+    assert!(rename_group(&mut data, "A", "Missing", "New").is_err());
+    assert!(!rename_group(&mut data, "A", "Tools", " Tools ").unwrap());
     assert_eq!(serde_json::to_value(&data).unwrap(), before);
 }
 
 #[test]
-fn removing_shared_group_member_clears_overrides_in_every_profile() {
+fn removing_a_folder_mod_leaves_other_profiles_alone() {
     let mut data = fixture();
-    let member_id = data.groups["Tools"].mods[0].id.clone();
-    let other_before = serde_json::to_value(&data.groups["Other"]).unwrap();
-    remove_group_member(&mut data, "Tools", &member_id).unwrap();
-    assert!(data.groups["Tools"].mods.is_empty());
-    assert_eq!(
-        serde_json::to_value(&data.groups["Other"]).unwrap(),
-        other_before
+    let member_id = data.profiles["A"].groups["Tools"].mods[0].id.clone();
+    let other = serde_json::to_value(&data.profiles["B"]).unwrap();
+    remove_group_member(&mut data, "A", "Tools", &member_id).unwrap();
+    assert!(data.profiles["A"].groups["Tools"].mods.is_empty());
+    assert_eq!(serde_json::to_value(&data.profiles["B"]).unwrap(), other);
+}
+
+#[test]
+fn copying_a_folder_to_another_profile_brings_its_inner_folders() {
+    let mut data = fixture();
+    let rows = &mut data.profiles.get_mut("A").unwrap().mods;
+    let position = |rows: &[ModOrGroup], name: &str| {
+        rows.iter()
+            .position(
+                |row| matches!(row, ModOrGroup::Group { group_name, .. } if group_name == name),
+            )
+            .unwrap()
+    };
+    let (tools, other) = (position(rows, "Tools"), position(rows, "Other"));
+    crate::state::folders::move_folder(rows, other, Some(tools), rows.len()).unwrap();
+    let row_id = rows[position(rows, "Tools")].id().to_owned();
+    let source = serde_json::to_value(&data.profiles["A"]).unwrap();
+
+    // "Tools" and "Tools (2)" exist in B already.
+    let name = copy_folder(&mut data, "A", &row_id, "B").unwrap();
+    assert_eq!(name, "Tools (3)");
+    assert_eq!(serde_json::to_value(&data.profiles["A"]).unwrap(), source);
+    let target = &data.profiles["B"];
+    let (outer, inner) = (
+        position(&target.mods, "Tools (3)"),
+        position(&target.mods, "Other"),
     );
-    for entry in data.profiles.values().flat_map(|profile| &profile.mods) {
-        if let ModOrGroup::Group {
-            group_name,
-            member_overrides,
-            ..
-        } = entry
-            && group_name == "Tools"
-        {
-            assert_eq!(
-                serde_json::to_value(member_overrides).unwrap(),
-                serde_json::to_value(crate::state::MemberOverrides::default()).unwrap()
-            );
-        }
-    }
+    assert!(crate::state::folders::is_inside(&target.mods, inner, outer));
+    let (copied, original) = (
+        &target.groups["Tools (3)"].mods[0],
+        &data.profiles["A"].groups["Tools"].mods[0],
+    );
+    assert_ne!(copied.id, original.id);
+    assert_eq!(
+        (&copied.spec, copied.enabled),
+        (&original.spec, original.enabled)
+    );
+
+    // The copy is independent.
+    data.profiles
+        .get_mut("B")
+        .unwrap()
+        .groups
+        .get_mut("Tools (3)")
+        .unwrap()
+        .mods
+        .clear();
+    assert_eq!(serde_json::to_value(&data.profiles["A"]).unwrap(), source);
+    assert!(copy_folder(&mut data, "A", "gone", "B").is_err());
+    assert!(copy_folder(&mut data, "A", &row_id, "gone").is_err());
 }
 
 #[test]
 fn removing_missing_group_member_keeps_data_unchanged() {
     let mut data = fixture();
     let before = serde_json::to_value(&data).unwrap();
-    assert!(remove_group_member(&mut data, "Tools", "no-such-id").is_err());
-    assert!(remove_group_member(&mut data, "Missing", "no-such-id").is_err());
+    assert!(remove_group_member(&mut data, "A", "Tools", "no-such-id").is_err());
+    assert!(remove_group_member(&mut data, "A", "Missing", "no-such-id").is_err());
     assert_eq!(serde_json::to_value(&data).unwrap(), before);
 }

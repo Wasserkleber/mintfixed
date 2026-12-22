@@ -1,7 +1,7 @@
 use super::*;
 
 fn data(source_enabled: bool, destination_enabled: bool) -> Data {
-    serde_json::from_value(serde_json::json!({
+    crate::state::from_shared(serde_json::json!({
         "active_profile": "A",
         "profiles": {
             "A": {"mods": [
@@ -20,7 +20,6 @@ fn data(source_enabled: bool, destination_enabled: bool) -> Data {
                 "enabled": true, "member_id": "other"}]}
         }
     }))
-    .unwrap()
 }
 
 fn drag(data: &Data) -> Drag {
@@ -28,7 +27,9 @@ fn drag(data: &Data) -> Drag {
         profile: "A".into(),
         group: Some("Source".into()),
         index: 0,
-        key: data.groups["Source"].mods[0].id.clone(),
+        key: data.get_active_profile().groups["Source"].mods[0]
+            .id
+            .clone(),
         is_group: false,
     }
 }
@@ -65,12 +66,15 @@ fn moving_out_of_disabled_parent_stays_off_and_undo_restores_every_profile() {
         panic!()
     };
     assert_eq!(mc.priority, 7);
-    assert_eq!(mc.id, before.groups["Source"].mods[0].id);
+    assert_eq!(
+        mc.id,
+        before.get_active_profile().groups["Source"].mods[0].id
+    );
     assert!(!mc.enabled);
     let mut history = crate::gui::edit_history::ModEditHistory::new(&before, 0);
     history.sync(&data, 1);
     let mut wrapped = crate::state::config::ConfigWrapper::memory(
-        crate::state::VersionAnnotatedModData::V0_3_0(data),
+        crate::state::VersionAnnotatedModData::V0_5_0(data),
     );
     history.restore(&mut wrapped, false).unwrap();
     assert_eq!(
@@ -80,10 +84,11 @@ fn moving_out_of_disabled_parent_stays_off_and_undo_restores_every_profile() {
 }
 
 #[test]
-fn destination_profiles_inherit_default_instead_of_source_overrides() {
+fn moving_a_mod_between_folders_never_touches_another_profile() {
     let dir = tempfile::tempdir().unwrap();
     let store = ModStore::new(dir.path(), &Default::default()).unwrap();
     let mut data = data(false, true);
+    let other = serde_json::to_value(&data.profiles["B"]).unwrap();
     drag(&data)
         .apply(
             &mut data,
@@ -96,11 +101,8 @@ fn destination_profiles_inherit_default_instead_of_source_overrides() {
         )
         .unwrap();
     assert!(!enabled(&data, "A", "moving"));
-    assert!(enabled(&data, "B", "moving"));
-    assert!(!enabled(&data, "B", "staying"));
-    let reloaded: Data = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
-    assert!(!enabled(&reloaded, "A", "moving"));
-    assert!(enabled(&reloaded, "B", "moving"));
+    assert_eq!(data.profiles["A"].groups["Destination"].mods.len(), 2);
+    assert_eq!(serde_json::to_value(&data.profiles["B"]).unwrap(), other);
 }
 
 #[test]
@@ -128,7 +130,7 @@ fn enabled_move_to_disabled_destination_is_rejected_without_mutation() {
 fn group_destination_survives_rename_but_rejects_replacement_reference() {
     let mut data = data(false, true);
     let target = GroupDestination::capture(&data, "A", "Source").unwrap();
-    rename_group(&mut data, "Source", "Renamed").unwrap();
+    rename_group(&mut data, "A", "Source", "Renamed").unwrap();
     let profile = data.profiles.remove("A").unwrap();
     data.profiles.insert("Renamed Profile".into(), profile);
     assert_eq!(
@@ -149,8 +151,12 @@ fn replacing_dragged_mod_with_same_url_is_rejected() {
     let store = ModStore::new(dir.path(), &Default::default()).unwrap();
     let mut data = data(false, true);
     let drag = drag(&data);
-    let replacement = data.groups["Source"].mods[0].duplicate();
-    data.groups.get_mut("Source").unwrap().mods[0] = replacement;
+    let replacement = data.get_active_profile().groups["Source"].mods[0].duplicate();
+    data.get_active_profile_mut()
+        .groups
+        .get_mut("Source")
+        .unwrap()
+        .mods[0] = replacement;
     let before = serde_json::to_value(&data).unwrap();
     assert!(
         drag.apply(

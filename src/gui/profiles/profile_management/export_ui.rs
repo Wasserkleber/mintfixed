@@ -60,7 +60,7 @@ pub(in crate::gui) fn copy_options(
     ui.horizontal(|ui| {
         ui.radio_value(&mut kind, ProfileExportKind::Json, "JSON");
         // Portable profile packages must include a JSON definition to retain
-        // groups, member overrides and priority settings on import.
+        // folders, switches and priority settings on import.
         ui.add_enabled_ui(!include_local, |ui| {
             ui.radio_value(&mut kind, ProfileExportKind::Txt, "TXT");
         });
@@ -71,11 +71,11 @@ pub(in crate::gui) fn copy_options(
     );
     if include_local {
         kind = ProfileExportKind::Json;
-        ui.label("Includes local mod files and preserves profile settings and groups.");
+        ui.label("Includes local mod files and preserves profile settings and folders.");
     } else {
         match kind {
             ProfileExportKind::Json => {
-                ui.label("Preserves mod order, enabled states, settings and groups.");
+                ui.label("Preserves mod order, enabled states, settings and folders.");
             }
             ProfileExportKind::Txt => {
                 ui.label("Exports enabled mod URLs only (one per line).");

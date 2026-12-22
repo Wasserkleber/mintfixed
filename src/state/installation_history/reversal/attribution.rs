@@ -33,8 +33,10 @@ fn affected_attachment_members(
         .members
         .iter()
         .filter(|member| {
-            member.attachment == attachment
-                && member.group == group
+            ((member.attachment == attachment && member.group == group)
+                || snapshot
+                    .folders_around(&member.attachment)
+                    .contains(&attachment))
                 && member.enabled
                 && member.group_enabled
         })
@@ -131,7 +133,8 @@ fn coalesce_group_toggles(
             matches!(
                 &c.action.edit,
                 Edit::Field { target, field, before, after, .. }
-                    if target.id == old.attachment && target.group_id.as_ref() == Some(&old.group)
+                    if ((target.id == old.attachment && target.group_id.as_ref() == Some(&old.group))
+                        || a.folders_around(&old.attachment).contains(&target.id.as_str()))
                     && field == "enabled" && before.as_bool() == Some(old.group_enabled)
                     && after.as_bool() == Some(new.group_enabled)
             )
@@ -264,7 +267,7 @@ pub(in crate::state::installation_history) fn build_delta(
                 candidates.push(candidate(
                     kind,
                     format!(
-                        "{}: {} (group {})",
+                        "{}: {} (folder {})",
                         if member.enabled {
                             "Enabled"
                         } else {

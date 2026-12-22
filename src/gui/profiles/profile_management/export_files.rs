@@ -74,7 +74,7 @@ fn save_profile_export_beside(
 }
 
 /// Export the selected profile as JSON, TXT or a portable ZIP bundle.
-/// JSON preserves group definitions, order and overrides; TXT is enabled mod URLs.
+/// JSON preserves folders, order and switches; TXT is enabled mod URLs.
 // Portable profiles use the same export directory as JSON/TXT profiles and groups.
 // The ZIP writer uses create_new(), so choosing a free path never overwrites a file.
 pub(super) fn portable_profile_export_path(name: &str) -> Result<std::path::PathBuf, String> {

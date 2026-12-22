@@ -8,23 +8,23 @@ pub(in crate::state::installation_history) struct Snapshot {
     pub(super) members: Vec<Member>,
     // Global history does not capture a profile's group catalog.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) group_catalog: Option<Vec<SharedGroup>>,
+    pub(super) group_catalog: Option<Vec<RecordedFolder>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) files: Option<Vec<SelectedMod>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct SharedGroup {
+pub(super) struct RecordedFolder {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) mods_digest: [u8; 32],
-    pub(super) members: Vec<SharedMember>,
+    pub(super) members: Vec<RecordedMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) definition: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct SharedMember {
+pub(super) struct RecordedMember {
     pub(super) id: String,
     pub(super) key: String,
     pub(super) label: String,
@@ -48,6 +48,7 @@ pub(super) struct Member {
     pub(super) label: String,
     pub(super) group_label: String,
     pub(super) enabled: bool,
+    /// On in this profile, including every folder around it.
     pub(super) group_enabled: bool,
 }
 
@@ -80,7 +81,7 @@ pub(super) fn row_spec(value: &Value) -> Option<&str> {
 pub(super) fn row(value: Value, lua: bool) -> Option<Row> {
     let id = row_id(&value)?.to_owned();
     let label = if let Some(name) = value.get("group_name").and_then(Value::as_str) {
-        format!("Group: {name}")
+        format!("Folder: {name}")
     } else {
         let spec = row_spec(&value)?;
         if lua {
@@ -89,7 +90,7 @@ pub(super) fn row(value: Value, lua: bool) -> Option<Row> {
             mod_label(spec)
         }
     };
-    // Attachments retain their own settings; restoration checks the shared group ID.
+    // A folder row keeps its own settings; restoration checks the folder ID.
     let value = if row_spec(&value).is_none_or(safe_spec) {
         Some(value)
     } else {
@@ -108,6 +109,17 @@ pub(super) fn group_mods_digest(group: &crate::state::ModGroup) -> Result<[u8; 3
     Ok(Sha256::digest(bytes).into())
 }
 
+fn scope_profile<'a>(
+    data: &'a ModData_v0_1_0,
+    scope: &Scope,
+) -> Result<&'a crate::state::ModProfile_v0_1_0, String> {
+    match scope {
+        Scope::Profile(id) => data.profiles.values().find(|profile| &profile.id == id),
+        Scope::Lua => None,
+    }
+    .ok_or_else(|| "Original profile no longer exists".to_owned())
+}
+
 pub(super) fn validate_group_digest(
     data: &ModData_v0_1_0,
     target: &Target,
@@ -116,18 +128,32 @@ pub(super) fn validate_group_digest(
     let id = target
         .group_id
         .as_ref()
-        .ok_or("Missing original shared group identity")?;
-    let mut groups = data.groups.values().filter(|g| &g.id == id);
-    let group = groups
-        .next()
-        .ok_or("Original shared group no longer exists")?;
+        .ok_or("Missing original folder identity")?;
+    let profile = scope_profile(data, &target.scope)?;
+    let mut groups = profile.groups.values().filter(|g| &g.id == id);
+    let group = groups.next().ok_or("Original folder no longer exists")?;
     if groups.next().is_some() || &group_mods_digest(group)? != expected {
-        return Err("Shared group configuration changed; revert the attachment manually".into());
+        return Err("The folder was changed afterwards; remove it manually".into());
     }
     Ok(())
 }
 
 impl Snapshot {
+    /// Row IDs of the folders around a folder row, nearest first.
+    pub(super) fn folders_around(&self, attachment: &str) -> Vec<&str> {
+        let parent = |id: &str| {
+            let row = self.rows.iter().find(|row| row.id == id)?;
+            row.value.as_ref()?.get("parent")?.as_str()
+        };
+        let mut found = Vec::new();
+        let mut next = parent(attachment);
+        while let Some(id) = next.filter(|id| !found.contains(id)) {
+            found.push(id);
+            next = parent(id);
+        }
+        found
+    }
+
     pub(in crate::state::installation_history) fn for_history_scope(&mut self, global: bool) {
         if global {
             self.profile = "global".into();
@@ -139,8 +165,7 @@ impl Snapshot {
         }
     }
 
-    /// Keep attached group definitions as well as their fingerprints.
-    /// Shared definitions are restored globally, while attachments stay profile-specific.
+    /// Keep folder definitions as well as their fingerprints.
     pub(in crate::state::installation_history) fn configuration_backup(&self) -> Option<Self> {
         if self.rows.iter().any(|row| row.value.is_none()) {
             return None;
@@ -193,11 +218,11 @@ impl Snapshot {
                     .group_catalog
                     .as_ref()
                     .and_then(|catalog| catalog.iter().find(|group| &group.id == id))
-                    .ok_or("Snapshot lacks the original shared group fingerprint")?;
-                let mut groups = data.groups.iter().filter(|(_, group)| &group.id == id);
+                    .ok_or("Snapshot lacks the original folder fingerprint")?;
+                let mut groups = active.groups.iter().filter(|(_, group)| &group.id == id);
                 let current = groups.next();
                 if groups.next().is_some() {
-                    return Err("Duplicate shared group identity".into());
+                    return Err("Duplicate folder identity".into());
                 }
                 let name = if let Some((name, group)) = current
                     && group_mods_digest(group)? == expected.mods_digest
@@ -209,30 +234,21 @@ impl Snapshot {
                     let definition = expected
                         .definition
                         .clone()
-                        .ok_or("Original shared group changed and no definition was recorded")?;
+                        .ok_or("The original folder changed and no definition was recorded")?;
                     let mut group: crate::state::ModGroup =
                         serde_json::from_value(definition).map_err(|error| error.to_string())?;
                     if group.id != *id || group_mods_digest(&group)? != expected.mods_digest {
                         return Err(
-                            "Historical group definition does not match its fingerprint".into()
+                            "Historical folder definition does not match its fingerprint".into(),
                         );
                     }
                     for mc in &group.mods {
                         if !safe_spec(&mc.spec.url) {
-                            return Err("Historical group contains an unsafe source".into());
+                            return Err("Historical folder contains an unsafe source".into());
                         }
                     }
                     let name = if let Some((name, current)) = current {
                         // Preserve the live group's name, identity and presentation.
-                        // A member may have gained an override identity since the
-                        // snapshot; keep that identity for other profiles.
-                        for member in &mut group.mods {
-                            if let Some(live) = current.mods.iter().find(|mc| mc.id == member.id)
-                                && member.member_id.is_none()
-                            {
-                                member.member_id.clone_from(&live.member_id);
-                            }
-                        }
                         group.description.clone_from(&current.description);
                         group.tint_color.clone_from(&current.tint_color);
                         name.clone()
@@ -240,7 +256,7 @@ impl Snapshot {
                         // A deleted group is recreated with its historical identity.
                         // Never overwrite an unrelated group that reused its name.
                         available_group_name(&expected.name, |name| {
-                            data.groups.contains_key(name) || updates.contains_key(name)
+                            active.groups.contains_key(name) || updates.contains_key(name)
                         })
                     };
                     restored_names.insert(id.clone(), name.clone());
@@ -248,7 +264,7 @@ impl Snapshot {
                     name
                 };
                 if value.get("group_name").and_then(Value::as_str).is_none() {
-                    return Err("Invalid group attachment in snapshot".into());
+                    return Err("Invalid folder attachment in snapshot".into());
                 }
                 value["group_name"] = Value::from(name);
             } else {
@@ -260,9 +276,9 @@ impl Snapshot {
             values.push(value);
         }
         let mut restored = data.clone();
-        restored.groups.extend(updates);
+        restored.get_active_profile_mut().groups.extend(updates);
         set_rows(&mut restored, &Scope::Profile(self.profile.clone()), values)?;
-        // A disabled entry (including a disabled group or member override)
+        // A disabled entry (including a disabled folder)
         // does not need its source on disk for configuration restoration.
         let mut missing = None;
         restored.for_each_enabled_mod(&restored.active_profile, |mc| {
@@ -404,10 +420,8 @@ impl Snapshot {
                 ModOrGroup::Group { group_name, .. } => groups.push(group_name.clone()),
             }
         }
-        // Group definitions are shared; going back already backs up and records
-        // other profiles that use a changed group.
         for name in groups {
-            let Some(group) = data.groups.get_mut(&name) else {
+            let Some(group) = profile.groups.get_mut(&name) else {
                 continue;
             };
             for mc in &mut group.mods {
@@ -458,13 +472,16 @@ impl Snapshot {
                 continue;
             };
             let mut fields = Vec::new();
-            for name in ["required", "description", "member_overrides"] {
+            for name in ["required", "description"] {
                 if a.get(name) != b.get(name) {
                     fields.push(name.replace('_', " "));
                 }
             }
+            if a.get("parent") != b.get("parent") {
+                fields.push("moved to another folder".into());
+            }
             if previous.group_id != row.group_id {
-                fields.push("group attachment".into());
+                fields.push("folder attachment".into());
             }
             if !fields.is_empty() {
                 changes.push(Change::GroupReport {
@@ -633,7 +650,7 @@ impl Snapshot {
             .map(|item| {
                 let mut row = row(serde_json::to_value(item).ok()?, false)?;
                 if let ModOrGroup::Group { group_name, .. } = item {
-                    row.group_id = Some(data.groups.get(group_name)?.id.clone());
+                    row.group_id = Some(profile.groups.get(group_name)?.id.clone());
                 }
                 Some(row)
             })
@@ -644,15 +661,10 @@ impl Snapshot {
             .map(|item| row(serde_json::to_value(item).ok()?, true))
             .collect::<Option<Vec<_>>>()?;
         let mut members = Vec::new();
-        for item in &profile.mods {
-            if let ModOrGroup::Group {
-                id,
-                group_name,
-                enabled,
-                member_overrides,
-            } = item
-            {
-                let group = data.groups.get(group_name)?;
+        let active = crate::state::folders::active_rows(&profile.mods);
+        for (item, active) in profile.mods.iter().zip(active) {
+            if let ModOrGroup::Group { id, group_name, .. } = item {
+                let group = profile.groups.get(group_name)?;
                 for mc in &group.mods {
                     if !crate::bitfix::is_patch_spec(&mc.spec) {
                         members.push(Member {
@@ -662,8 +674,8 @@ impl Snapshot {
                             spec_key: config_key(&mc.spec.url),
                             label: mod_label(&mc.spec.url),
                             group_label: group_name.clone(),
-                            enabled: member_overrides.enabled(mc),
-                            group_enabled: *enabled,
+                            enabled: mc.enabled,
+                            group_enabled: active,
                         });
                     }
                 }
@@ -676,10 +688,11 @@ impl Snapshot {
             members,
             files: None,
             group_catalog: Some(
-                data.groups
+                profile
+                    .groups
                     .iter()
                     .map(|(name, group)| {
-                        Some(SharedGroup {
+                        Some(RecordedFolder {
                             id: group.id.clone(),
                             name: name.clone(),
                             mods_digest: group_mods_digest(group).ok()?,
@@ -692,7 +705,7 @@ impl Snapshot {
                                 .mods
                                 .iter()
                                 .filter(|mc| !crate::bitfix::is_patch_spec(&mc.spec))
-                                .map(|mc| SharedMember {
+                                .map(|mc| RecordedMember {
                                     id: mc.id.clone(),
                                     key: config_key(&mc.spec.url),
                                     label: mod_label(&mc.spec.url),

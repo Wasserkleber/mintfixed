@@ -1,164 +1,168 @@
 use super::*;
 
-/// Names of the profiles a shared group is attached to, in name order.
-pub(in crate::gui) fn profiles_using_group(data: &Data, group_name: &str) -> Vec<String> {
-    data.profiles
+/// Create an empty folder inside a folder row. Returns its name, or nothing when that row is gone.
+pub(in crate::gui) fn create_folder_inside(
+    data: &mut Data,
+    profile: &str,
+    parent_id: &str,
+) -> Option<String> {
+    let profile = data.profiles.get_mut(profile)?;
+    let slot = profile
+        .mods
         .iter()
-        .filter(|(_, profile)| {
-            profile.mods.iter().any(|item| {
-                matches!(item, ModOrGroup::Group { group_name: name, .. } if name == group_name)
-            })
-        })
-        .map(|(name, _)| name.clone())
-        .collect()
+        .position(|row| matches!(row, ModOrGroup::Group { id, .. } if id == parent_id))?;
+    let name = profile.free_folder_name("New folder");
+    profile.groups.insert(name.clone(), Default::default());
+    profile.mods.insert(
+        slot,
+        ModOrGroup::Group {
+            id: crate::state::new_id(),
+            group_name: name.clone(),
+            enabled: true,
+            parent: Some(parent_id.to_owned()),
+        },
+    );
+    crate::state::folders::tidy(&mut profile.mods);
+    Some(name)
 }
 
-/// Remove a member by its stable entry ID, cleaning up overrides in every
-/// profile that references this shared group. Never delete by a stale row index.
+/// Remove a mod from a folder by its stable entry ID, never by a stale row index.
 pub(in crate::gui) fn remove_group_member(
     data: &mut Data,
+    profile: &str,
     group_name: &str,
     mod_id: &str,
 ) -> Result<(), &'static str> {
     let group = data
-        .groups
-        .get_mut(group_name)
-        .ok_or("Group no longer exists")?;
+        .profiles
+        .get_mut(profile)
+        .and_then(|profile| profile.groups.get_mut(group_name))
+        .ok_or("Folder no longer exists")?;
     let index = group
         .mods
         .iter()
         .position(|mc| mc.id == mod_id)
-        .ok_or("Mod is no longer in the group")?;
-    let removed = group.mods.remove(index);
-    if let Some(member_id) = removed.member_id {
-        for entry in data
-            .profiles
-            .values_mut()
-            .flat_map(|profile| &mut profile.mods)
-        {
-            if let ModOrGroup::Group {
-                group_name: entry_group,
-                member_overrides,
-                ..
-            } = entry
-                && entry_group == group_name
-            {
-                member_overrides.forget(&member_id);
-            }
-        }
-    }
+        .ok_or("Mod is no longer in the folder")?;
+    group.mods.remove(index);
     Ok(())
 }
 
-/// Renaming changes the shared collection's label, never its contents or order.
-pub(in crate::gui::group_controls) fn rename_group(
+/// Rename a folder of a profile, keeping its contents, place and order.
+pub(in crate::gui) fn rename_group(
     data: &mut Data,
+    profile: &str,
     old: &str,
     requested: &str,
 ) -> Result<bool, &'static str> {
+    let profile = data
+        .profiles
+        .get_mut(profile)
+        .ok_or("The profile no longer exists")?;
     let name = requested.trim();
     if name.is_empty() {
-        return Err("Enter a group name");
+        return Err("Enter a folder name");
     }
-    if !data.groups.contains_key(old) {
-        return Err("That group no longer exists");
+    if !profile.groups.contains_key(old) {
+        return Err("That folder no longer exists");
     }
     if name == old {
         return Ok(false);
     }
-    if data.groups.contains_key(name) {
-        return Err("A group with that name already exists");
+    if profile.groups.contains_key(name) {
+        return Err("A folder with that name already exists");
     }
-    let group = data.groups.remove(old).unwrap();
-    data.groups.insert(name.to_owned(), group);
-    for profile in data.profiles.values_mut() {
-        for item in &mut profile.mods {
-            if let ModOrGroup::Group { group_name, .. } = item
-                && group_name == old
-            {
-                *group_name = name.to_owned();
-            }
+    if let Some(group) = profile.groups.remove(old) {
+        profile.groups.insert(name.to_owned(), group);
+    }
+    for item in &mut profile.mods {
+        if let ModOrGroup::Group { group_name, .. } = item
+            && group_name == old
+        {
+            *group_name = name.to_owned();
         }
     }
     Ok(true)
 }
 
-/// Delete the shared collection and detach it from every profile.
-/// Standalone mods and other groups are untouched.
-pub(super) fn delete_group(data: &mut Data, name: &str) -> Result<(), &'static str> {
-    if data.groups.remove(name).is_none() {
-        return Err("That group no longer exists");
-    }
-    for profile in data.profiles.values_mut() {
-        profile.mods.retain(
-            |item| !matches!(item, ModOrGroup::Group { group_name, .. } if group_name == name),
-        );
-    }
-    Ok(())
-}
-
-/// Create a separate shared group with the same members and their settings.
-/// Only the active profile gets a reference to the new group.
-pub(super) fn duplicate_group(
+/// Copy a folder, with the folders inside it, to the top of a profile. The copies are
+/// independent of the originals. Names already taken there get a number. Returns the
+/// name of the outermost copy.
+pub(in crate::gui) fn copy_folder(
     data: &mut Data,
-    source: &str,
-    requested: &str,
+    from: &str,
+    row_id: &str,
+    to: &str,
 ) -> Result<String, &'static str> {
-    let name = requested.trim();
-    if name.is_empty() {
-        return Err("Enter a name for the duplicate group");
-    }
-    if data.groups.contains_key(name) {
-        return Err("A group with that name already exists");
-    }
-    let original = data
-        .groups
-        .get(source)
-        .ok_or("That group no longer exists")?;
-    let mut copy = original.clone();
-    copy.id = crate::state::new_id();
-    copy.mods = original.mods.iter().map(ModConfig::duplicate).collect();
-
-    // Keep this profile's switches when the source group is attached here.
-    let reference = data.profiles[&data.active_profile]
+    let source = data
+        .profiles
+        .get(from)
+        .ok_or("The source profile no longer exists")?;
+    let top = source
         .mods
         .iter()
-        .find_map(|item| {
-            if let ModOrGroup::Group {
-                group_name,
-                enabled,
-                member_overrides,
-                ..
-            } = item
-                && group_name == source
-            {
-                Some(ModOrGroup::Group {
-                    id: crate::state::new_id(),
-                    group_name: name.to_owned(),
-                    enabled: *enabled,
-                    member_overrides: {
-                        let mut overrides = crate::state::MemberOverrides::default();
-                        for (old, new) in original.mods.iter().zip(&mut copy.mods) {
-                            overrides.set(new, member_overrides.enabled(old));
-                        }
-                        overrides
-                    },
-                })
-            } else {
-                None
-            }
+        .position(|row| matches!(row, ModOrGroup::Group { id, .. } if id == row_id))
+        .ok_or("That folder no longer exists")?;
+    let mut picked = crate::state::folders::descendants(&source.mods, top);
+    picked.push(top);
+    let copies: Vec<_> = picked
+        .into_iter()
+        .filter_map(|index| match &source.mods[index] {
+            ModOrGroup::Group { group_name, .. } => Some((
+                source.mods[index].clone(),
+                source.groups.get(group_name)?.duplicate(),
+                index == top,
+            )),
+            ModOrGroup::Individual(_) => None,
         })
-        .unwrap_or(ModOrGroup::Group {
-            id: crate::state::new_id(),
-            group_name: name.to_owned(),
-            enabled: true,
-            member_overrides: Default::default(),
-        });
-    data.groups.insert(name.to_owned(), copy);
-    data.profiles
-        .get_mut(&data.active_profile)
-        .unwrap()
-        .mods
-        .insert(0, reference);
-    Ok(name.to_owned())
+        .collect();
+
+    let target = data
+        .profiles
+        .get_mut(to)
+        .ok_or("The destination profile no longer exists")?;
+    let mut new_ids = std::collections::HashMap::new();
+    let mut top_name = String::new();
+    let mut rows = Vec::new();
+    for (mut row, group, is_top) in copies {
+        if let ModOrGroup::Group {
+            id,
+            group_name,
+            parent,
+            ..
+        } = &mut row
+        {
+            let old = std::mem::replace(id, crate::state::new_id());
+            new_ids.insert(old, id.clone());
+            *group_name = target.free_folder_name(group_name);
+            if is_top {
+                *parent = None;
+                top_name.clone_from(group_name);
+            }
+            target.groups.insert(group_name.clone(), group);
+        }
+        rows.push(row);
+    }
+    crate::state::folders::remap_parents(&mut rows, &new_ids);
+    target.mods.splice(0..0, rows);
+    crate::state::folders::tidy(&mut target.mods);
+    Ok(top_name)
+}
+
+/// Duplicate a folder, with everything in it, right after the original. Returns its name.
+pub(in crate::gui) fn duplicate_folder(
+    data: &mut Data,
+    profile: &str,
+    row_id: &str,
+) -> Result<String, &'static str> {
+    let name = copy_folder(data, profile, row_id, profile)?;
+    let target = data
+        .profiles
+        .get_mut(profile)
+        .ok_or("The profile no longer exists")?;
+    let original = target.mods.iter().position(|row| row.id() == row_id);
+    if let (Some(copy), Some(original)) = (target.folder_index(&name), original) {
+        let parent = crate::state::folders::parent_index(&target.mods, original);
+        crate::state::folders::move_folder(&mut target.mods, copy, parent, original + 1)?;
+    }
+    Ok(name)
 }

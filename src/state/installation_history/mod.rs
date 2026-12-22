@@ -15,14 +15,15 @@ pub(crate) const FILE_NAME: &str = "installation_history.json";
 const MAX_ENTRIES: usize = 50;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 use crate::state::HistoryRetention;
-const SCHEMA: u32 = 5;
+/// 6: folders belong to one profile. Older files are moved aside, not converted.
+const SCHEMA: u32 = 6;
 
 mod diff;
+mod folder_changes;
 mod model;
 mod persistence;
 mod recency;
 mod reversal;
-mod shared_groups;
 
 pub(crate) use model::{Change, Entry, RestorePreview, SnapshotVersionNotice, profile_key};
 pub(super) use model::{ConfiguredMod, Context, SelectedMod};

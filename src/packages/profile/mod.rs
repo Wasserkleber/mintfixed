@@ -204,7 +204,7 @@ fn preview(path: &Path) -> Result<Preview, String> {
         shared::MAX_DEFINITION,
         ArchiveKind::Profile,
     )?;
-    let doc: ProfileDocument = serde_json::from_str(&definition)
+    let doc: ProfileDocument = profile_document::read_profile_json(definition.as_bytes())
         .map_err(|e| format!("Invalid packaged profile definition: {e}"))?;
     profile_document::validate_profile(&doc, ProfileValidation::Portable)?;
     if doc.profile_name != manifest.name {
@@ -248,8 +248,8 @@ pub(crate) fn require_mod_folder(
     portable: bool,
     configured: Option<&Path>,
 ) -> Result<(), String> {
-    let doc: ProfileDocument =
-        serde_json::from_str(json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    let doc: ProfileDocument = profile_document::read_profile_json(json.as_bytes())
+        .map_err(|e| format!("Invalid profile JSON: {e}"))?;
     profile_document::validate_profile(&doc, ProfileValidation::Portable)?;
     let need_folder = urls(&doc).into_iter().any(|url| {
         (portable && url.starts_with(shared::PREFIX))

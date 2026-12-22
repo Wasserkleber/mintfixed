@@ -304,7 +304,6 @@ fn prepare(
                 scripts.push(ModConfig {
                     id: new_id(),
                     description: None,
-                    member_id: None,
                     spec: ModSpecification::new(source.to_string_lossy().into_owned()),
                     required: false,
                     enabled: true,
@@ -385,7 +384,6 @@ mod tests {
         ModConfig {
             id: new_id(),
             description: None,
-            member_id: None,
             spec: ModSpecification::new(path.to_string_lossy().into_owned()),
             required: false,
             enabled: false,

@@ -70,7 +70,7 @@ impl Drag {
         f(&map)
     }
 
-    /// A history restore can move stable IDs between shared groups and profiles.
+    /// A history restore can move stable IDs between folders.
     /// Discard transient selection, range anchors and cached visible row order.
     pub(in crate::gui) fn clear_history_selection(ctx: &egui::Context) {
         Self::update_selection(ctx, |map| map.clear());
@@ -137,7 +137,7 @@ impl Drag {
                     }
                 }
                 ModOrGroup::Group { group_name, .. } => {
-                    if let Some(group) = data.groups.get(group_name) {
+                    if let Some(group) = current.groups.get(group_name) {
                         ids.extend(group.mods.iter().filter(listed).map(|mc| mc.id.clone()));
                     }
                 }
@@ -203,7 +203,7 @@ impl Drag {
         });
         let mut all = count == ids.len();
         if crate::gui::widget_style::selection_checkbox(ui, &mut all)
-            .on_hover_text("Select or deselect all group members, including collapsed mods")
+            .on_hover_text("Select or deselect all folder members, including collapsed mods")
             .changed()
         {
             Self::update_selection(ui.ctx(), |map| {
@@ -421,7 +421,7 @@ impl Drag {
             match item {
                 ModOrGroup::Individual(mc) if mc.id == id => return Some((None, index)),
                 ModOrGroup::Group { group_name, .. } => {
-                    if let Some(index) = data
+                    if let Some(index) = current
                         .groups
                         .get(group_name)?
                         .mods
@@ -438,8 +438,8 @@ impl Drag {
     }
 
     /// Move the visible selection in original list order as one transaction.
-    /// The existing single-mod apply() still performs enabled-state and
-    /// member-override checks for each entry. No partial edit ever escapes.
+    /// The existing single-mod apply() still performs its enabled-state
+    /// checks for each entry. No partial edit ever escapes.
     pub(in crate::gui) fn apply_batch(
         &self,
         data: &mut Data,
@@ -467,7 +467,7 @@ impl Drag {
                     ordered.push(mc.id.clone());
                 }
                 ModOrGroup::Group { group_name, .. } => {
-                    if let Some(group) = data.groups.get(group_name) {
+                    if let Some(group) = current.groups.get(group_name) {
                         ordered.extend(
                             group
                                 .mods
@@ -486,10 +486,10 @@ impl Drag {
         // Anchor the insertion to the first unselected entry at/after the
         // original target slot. Source removals cannot displace this ID.
         let anchor = match &target.group {
-            Some(group_name) => data
+            Some(group_name) => current
                 .groups
                 .get(group_name)
-                .ok_or("The destination group no longer exists")?
+                .ok_or("The destination folder no longer exists")?
                 .mods
                 .iter()
                 .skip(target.slot)
@@ -517,7 +517,7 @@ impl Drag {
             // Duplicates stay at their source; valid selected mods still move.
             if source_group != target.group {
                 let spec = match &source_group {
-                    Some(name) => &staged.groups[name].mods[index].spec,
+                    Some(name) => &staged.profiles[profile].groups[name].mods[index].spec,
                     None => match &staged.profiles[profile].mods[index] {
                         ModOrGroup::Individual(mc) => &mc.spec,
                         _ => return Err("The dragged row has changed"),
@@ -525,7 +525,7 @@ impl Drag {
                 };
                 let artifact = crate::mod_identity::Artifact::cached(store, spec);
                 let duplicate = match &target.group {
-                    Some(name) => staged.groups[name].mods.iter().any(|mc| {
+                    Some(name) => staged.profiles[profile].groups[name].mods.iter().any(|mc| {
                         crate::mod_identity::Artifact::cached(store, &mc.spec) == artifact
                     }),
                     None => staged.profiles[profile].mods.iter().any(|item| {
@@ -540,7 +540,7 @@ impl Drag {
             }
             let slot = match &target.group {
                 Some(name) => {
-                    let list = &staged.groups[name].mods;
+                    let list = &staged.profiles[profile].groups[name].mods;
                     anchor
                         .as_ref()
                         .and_then(|id| list.iter().position(|mc| mc.id == *id))

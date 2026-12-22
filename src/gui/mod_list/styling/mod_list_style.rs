@@ -572,7 +572,7 @@ mod group_palette_tests {
         for key in [
             "burgundy", "coral", "gold", "lime", "mint", "cyan", "indigo", "lavender",
         ] {
-            assert!(accent(key).is_some(), "missing group accent: {key}");
+            assert!(accent(key).is_some(), "missing folder accent: {key}");
         }
         assert_eq!(COLOR_OPTIONS.len(), 16);
     }

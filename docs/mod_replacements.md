@@ -148,7 +148,7 @@ URLs exist. Setting top-level `"enabled": false` disables every rule; setting
   original; an original does not automatically satisfy dependencies on its
   replacement.
 - Only **enabled** entries in the active profile count toward dependency
-  checks, including group members whose group/member settings enable them.
+  checks, including mods in folders that are switched on.
 - An invalid embedded configuration makes the shipped-rule validation test
   fail. At runtime, mintfixed logs an error and uses **no replacement rules**,
   rather than risking incorrect mod substitutions.
@@ -169,7 +169,7 @@ Enable **Elytras PAK fix recommendations** in Settings first. It is off by
 default, including for older config files; normal mod.io replacement rules
 are unaffected. Disabling it hides recommendations without removing installed fixes.
 
-After adding a mod, importing a group or opening an imported profile, the mod
+After adding a mod, importing a folder or opening an imported profile, the mod
 list shows a **Review mod fixes** button when a known version matches.
 Only regular-release fixes are recommended; experimental-only fixes are not
 shown. The dialog requires explicitly choosing an action. A configured, existing local mods folder is required. Accepting a fix downloads
@@ -184,8 +184,8 @@ The scan runs on a worker after profile or metadata revisions change, or via
 **Recheck files**. Only files with a known blob size need to be hashed. A known
 fix already present (even disabled) suppresses a duplicate. Exact old upstream
 `main` URLs are recognized as unverified legacy entries, not silently updated.
-Shared group changes affect every profile referencing the group, and duplicates
-in any affected profile are refused.
+A fix is added only to the selected profile, and a duplicate in that profile is
+refused.
 
 When a newer bundled fix explicitly lists a previous blob, **Update fix PAK**
 changes the existing entry in place, preserving its ID, priority, enabled state
