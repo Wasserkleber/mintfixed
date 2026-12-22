@@ -279,7 +279,7 @@ impl App {
                 Some(category) => format!(
                     "{} {}",
                     category.as_str(),
-                    if is_ascending { "â¶" } else { "â·" },
+                    if is_ascending { "⏶" } else { "⏷" },
                 ),
             };
 
@@ -297,7 +297,7 @@ impl App {
                     for category in SortBy::iter() {
                         let mut radio_label = category.as_str().to_owned();
                         if sort_category == Some(category) && category != SortBy::LastChanged {
-                            radio_label.push_str(if is_ascending { " â¶" } else { " â·" });
+                            radio_label.push_str(if is_ascending { " ⏶" } else { " ⏷" });
                         }
                         let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
                         let resp = resp.on_hover_text(sort_tooltip(Some(category)));

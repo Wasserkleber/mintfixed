@@ -1,5 +1,6 @@
 // mod.io approval, requirement, and category badges displayed on mod rows.
 use crate::gui::*;
+use crate::state::config::ModTagDisplay;
 
 // egui 0.31's disabled-hover tooltip checks the full Response::rect,
 // not the clipped interaction rectangle. An off-screen tag can therefore
@@ -11,123 +12,163 @@ fn tag_tooltip_target(response: &egui::Response) -> bool {
             .rect_contains_pointer(response.layer_id, response.interact_rect)
 }
 
+struct Tag {
+    name: &'static str,
+    /// What is drawn: the name, or letters for it.
+    text: &'static str,
+    color: Option<Color32>,
+    hint: Option<&'static str>,
+}
+
+/// A mod's tags, from right to left.
+fn tags(info: &ModInfo, display: ModTagDisplay) -> Vec<Tag> {
+    let Some(tags) = info.modio_tags.as_ref() else {
+        return Vec::new();
+    };
+    let short = match display {
+        ModTagDisplay::Full => false,
+        ModTagDisplay::Short => true,
+        ModTagDisplay::Off => return Vec::new(),
+    };
+    let colored = |name, letters, color, hint| Tag {
+        name,
+        text: if short { letters } else { name },
+        color: Some(color),
+        hint: Some(hint),
+    };
+    let approval = match tags.approval_status {
+        ApprovalStatus::Verified => colored(
+            "Verified",
+            "V",
+            Color32::LIGHT_GREEN,
+            "No gameplay-affecting changes.",
+        ),
+        ApprovalStatus::Approved => colored(
+            "Approved",
+            "A",
+            Color32::LIGHT_BLUE,
+            "Contains gameplay-affecting changes.",
+        ),
+        ApprovalStatus::Sandbox => colored(
+            "Sandbox",
+            "S",
+            Color32::LIGHT_YELLOW,
+            "Significant gameplay changes; may break progression.",
+        ),
+    };
+    let required = match tags.required_status {
+        RequiredStatus::RequiredByAll => colored(
+            "RequiredByAll",
+            "RBA",
+            Color32::LIGHT_RED,
+            "All lobby members must use this mod for it to work.",
+        ),
+        RequiredStatus::Optional => Tag {
+            name: "Optional",
+            text: "Optional",
+            color: None,
+            hint: Some("Clients do not need to install this mod."),
+        },
+    };
+    let categories = [
+        (tags.qol, "QoL"),
+        (tags.gameplay, "Gameplay"),
+        (tags.audio, "Audio"),
+        (tags.visual, "Visual"),
+        (tags.framework, "Framework"),
+    ];
+    let categories = categories
+        .into_iter()
+        .filter(|(set, _)| *set)
+        .map(|(_, name)| Tag {
+            name,
+            text: name,
+            color: None,
+            hint: None,
+        });
+    [approval, required]
+        .into_iter()
+        .chain(categories)
+        .filter(|tag| !short || tag.color.is_some())
+        .collect()
+}
+
+/// Single letters share the width of the widest one, so they line up below each other.
+fn tag_width(ui: &Ui, tag: &Tag) -> f32 {
+    let width = |text| crate::gui::widget_style::text_width(ui, text, egui::FontId::default());
+    let text = if tag.text.len() == 1 {
+        ["V", "A", "S"].map(width).into_iter().fold(0.0, f32::max)
+    } else {
+        width(tag.text)
+    };
+    (text + 2.0 * ui.spacing().button_padding.x).ceil()
+}
+
+/// The space all tags of a mod take up, with the gap before each one.
+pub(in crate::gui) fn mod_tags_width(ui: &Ui, info: &ModInfo, display: ModTagDisplay) -> f32 {
+    tags(info, display)
+        .iter()
+        .map(|tag| tag_width(ui, tag) + ui.spacing().item_spacing.x)
+        .sum()
+}
+
 pub(in crate::gui) fn render_mod_tags(
     ui: &mut Ui,
     info: &ModInfo,
+    display: ModTagDisplay,
     search_string: &str,
     scroll_to_match: &mut bool,
 ) {
-    if let Some(ModioTags {
-        qol,
-        gameplay,
-        audio,
-        visual,
-        framework,
-        required_status,
-        approval_status,
-        versions: _,
-    }) = info.modio_tags.as_ref()
-    {
-        let mut mk_searchable_modio_tag =
-            |tag_str: &str, ui: &mut Ui, color: Option<egui::Color32>, hover_str: Option<&str>| {
-                let search = searchable_text(tag_str, search_string, {
-                    TextFormat {
-                        color: if color.is_some() {
-                            Color32::BLACK
-                        } else {
-                            Color32::GRAY
-                        },
-
-                        ..Default::default()
-                    }
-                });
-
-                let button = if let Some(color) = color {
-                    egui::Button::new(search.job)
-                        .small()
-                        .fill(color)
-                        .stroke(egui::Stroke::NONE)
-                } else {
-                    egui::Button::new(search.job)
-                        .small()
-                        .stroke(egui::Stroke::NONE)
-                };
-
-                let res = ui.add_enabled(false, button);
-                let res = if let Some(hover_str) = hover_str
-                    && tag_tooltip_target(&res)
-                {
-                    res.on_disabled_hover_text(hover_str)
-                } else {
-                    res
-                };
-
-                if search.is_match && *scroll_to_match {
-                    res.scroll_to_me(None);
-                    *scroll_to_match = false;
-                }
+    for tag in tags(info, display) {
+        // Letters are found by the tag's name, not by the letters themselves.
+        let search_string = if tag.text == tag.name {
+            search_string
+        } else if !search_string.is_empty()
+            && tag
+                .name
+                .to_lowercase()
+                .contains(&search_string.to_lowercase())
+        {
+            tag.text
+        } else {
+            ""
+        };
+        let format = TextFormat {
+            color: if tag.color.is_some() {
+                Color32::BLACK
+            } else {
+                Color32::GRAY
+            },
+            ..Default::default()
+        };
+        let search = searchable_text(tag.text, search_string, format);
+        let mut button = egui::Button::new(search.job)
+            .small()
+            .stroke(egui::Stroke::NONE);
+        if let Some(color) = tag.color {
+            button = button.fill(color);
+        }
+        let mut res = if tag.text.len() == 1 {
+            let height = ui.fonts(|fonts| fonts.row_height(&egui::FontId::default()));
+            let size = egui::vec2(tag_width(ui, &tag), height);
+            let centered = Layout::top_down(Align::Center).with_cross_justify(true);
+            ui.allocate_ui_with_layout(size, centered, |ui| ui.add_enabled(false, button))
+                .inner
+        } else {
+            ui.add_enabled(false, button)
+        };
+        if let Some(hint) = tag.hint
+            && tag_tooltip_target(&res)
+        {
+            res = if tag.text == tag.name {
+                res.on_disabled_hover_text(hint)
+            } else {
+                res.on_disabled_hover_text(format!("{}: {hint}", tag.name))
             };
-
-        match approval_status {
-            ApprovalStatus::Verified => {
-                mk_searchable_modio_tag(
-                    "Verified",
-                    ui,
-                    Some(egui::Color32::LIGHT_GREEN),
-                    Some("No gameplay-affecting changes."),
-                );
-            }
-            ApprovalStatus::Approved => {
-                mk_searchable_modio_tag(
-                    "Approved",
-                    ui,
-                    Some(egui::Color32::LIGHT_BLUE),
-                    Some("Contains gameplay-affecting changes."),
-                );
-            }
-            ApprovalStatus::Sandbox => {
-                mk_searchable_modio_tag(
-                    "Sandbox",
-                    ui,
-                    Some(egui::Color32::LIGHT_YELLOW),
-                    Some("Significant gameplay changes; may break progression."),
-                );
-            }
         }
-
-        match required_status {
-            RequiredStatus::RequiredByAll => {
-                mk_searchable_modio_tag(
-                    "RequiredByAll",
-                    ui,
-                    Some(egui::Color32::LIGHT_RED),
-                    Some("All lobby members must use this mod for it to work."),
-                );
-            }
-            RequiredStatus::Optional => {
-                mk_searchable_modio_tag(
-                    "Optional",
-                    ui,
-                    None,
-                    Some("Clients do not need to install this mod."),
-                );
-            }
-        }
-
-        if *qol {
-            mk_searchable_modio_tag("QoL", ui, None, None);
-        }
-        if *gameplay {
-            mk_searchable_modio_tag("Gameplay", ui, None, None);
-        }
-        if *audio {
-            mk_searchable_modio_tag("Audio", ui, None, None);
-        }
-        if *visual {
-            mk_searchable_modio_tag("Visual", ui, None, None);
-        }
-        if *framework {
-            mk_searchable_modio_tag("Framework", ui, None, None);
+        if search.is_match && *scroll_to_match {
+            res.scroll_to_me(None);
+            *scroll_to_match = false;
         }
     }
 }
@@ -196,6 +237,53 @@ mod tag_tooltip_tests {
                     });
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tag_display_tests {
+    use super::*;
+    use crate::providers::{ModResolution, ModSpecification};
+
+    #[test]
+    fn short_tags_are_letters_for_the_coloured_ones_only() {
+        let info = |approval_status, required_status| ModInfo {
+            provider: "modio",
+            name: "Mod".into(),
+            spec: ModSpecification::new("mod".into()),
+            versions: vec![],
+            resolution: ModResolution::resolvable("mod".into()),
+            suggested_require: false,
+            suggested_dependencies: vec![],
+            modio_tags: Some(mint_lib::mod_info::ModioTags {
+                qol: false,
+                gameplay: true,
+                audio: false,
+                visual: false,
+                framework: false,
+                versions: Default::default(),
+                required_status,
+                approval_status,
+            }),
+            modio_id: None,
+        };
+        let shown = |info: &ModInfo, display| -> Vec<&'static str> {
+            tags(info, display).iter().map(|tag| tag.text).collect()
+        };
+        let all = info(ApprovalStatus::Sandbox, RequiredStatus::RequiredByAll);
+        assert_eq!(
+            shown(&all, ModTagDisplay::Full),
+            ["Sandbox", "RequiredByAll", "Gameplay"]
+        );
+        assert_eq!(shown(&all, ModTagDisplay::Short), ["S", "RBA"]);
+        assert!(shown(&all, ModTagDisplay::Off).is_empty());
+        for (approval, letter) in [
+            (ApprovalStatus::Verified, "V"),
+            (ApprovalStatus::Approved, "A"),
+        ] {
+            let info = info(approval, RequiredStatus::Optional);
+            assert_eq!(shown(&info, ModTagDisplay::Short), [letter]);
         }
     }
 }

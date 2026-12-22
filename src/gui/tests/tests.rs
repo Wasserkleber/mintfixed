@@ -1,6 +1,7 @@
 use super::*;
 use crate::providers::ModResolution;
 use crate::state::ModGroup;
+use mint_lib::mod_info::ModioTags;
 
 fn mod_config(name: &str) -> ModConfig {
     ModConfig {
@@ -1041,5 +1042,42 @@ fn a_new_folder_inside_another_gets_a_free_name() {
         let name = group_controls::create_folder_inside(data, "default", &outer).unwrap();
         assert_eq!(name, expected);
         assert_eq!(row_parent(&test, expected).as_deref(), Some("Outer"));
+    }
+}
+
+#[test]
+fn a_long_mod_name_does_not_widen_the_rows_below_it() {
+    let mut test = TestApp::new();
+    let long = test.local_mod(&format!("{}.pak", "long_name_".repeat(20)));
+    let (inside, below) = (test.local_mod("inside.pak"), test.local_mod("below.pak"));
+    let profile = test.app.state.mod_data.get_active_profile_mut();
+    let group = ModGroup {
+        mods: vec![long, inside],
+        ..Default::default()
+    };
+    crate::state::attach_group(profile, "Folder", group);
+    profile.mods.push(ModOrGroup::Individual(below));
+    test.app.state.mod_data.save().unwrap();
+    test.open_group("Folder");
+    for sorted in [None, Some(SortBy::Name)] {
+        test.app.update_sorting_config(sorted, true);
+        let mut output = test.frame(vec![]);
+        for _ in 0..40 {
+            output = test.frame(vec![]);
+        }
+        text_rect(&output, "inside.pak");
+        let mut names = 0;
+        for shape in &output.shapes {
+            let right = match &shape.shape {
+                egui::Shape::Text(text) => {
+                    names += usize::from(text.galley.text().starts_with("long_name_"));
+                    text.pos.x + text.galley.size().x
+                }
+                egui::Shape::Rect(rect) => rect.rect.right(),
+                _ => continue,
+            };
+            assert!(right <= 1000.0, "{right} is outside the window");
+        }
+        assert_eq!(names, 1);
     }
 }

@@ -1,5 +1,6 @@
 //! One row of the Mods list: toggle, version, priority, badges, name and tags.
 use super::*;
+use crate::state::config::ModTagDisplay;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn mod_row(
@@ -123,14 +124,43 @@ pub(super) fn mod_row(
                 }
             });
 
-            let res = Drag::select_name(
+            // A name must not run into what follows it: a row wider than the list would
+            // also push the tags of every row below it out of view.
+            let has_badge = mod_row_errors.has_error()
+                || mod_row_errors.unavailable.is_some()
+                || (parent_enabled
+                    && enabled
+                    && (issues.overridden_pak_fix(&mc.id).is_some()
+                        || updates.contains_key(&mc.spec.url)));
+            let after_name = space_after_name(
                 ui,
-                profile_name,
-                &mc.id,
-                search.job,
-                &mc.spec.url,
-                sorting_config.is_none(),
+                has_badge,
+                group.filter(|_| sorting_config.is_some()),
+                mc.description
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty()),
+                info.as_ref().map(|info| (info, env.mod_tags)),
             );
+            let name_width = (ui.available_width() - after_name).max(MIN_NAME_WIDTH);
+            let shortened =
+                widget_style::text_width(ui, $name, egui::FontId::default()) > name_width;
+            let mut res = ui
+                .scope(|ui| {
+                    ui.set_max_width(name_width);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    Drag::select_name(
+                        ui,
+                        profile_name,
+                        &mc.id,
+                        search.job,
+                        &mc.spec.url,
+                        sorting_config.is_none(),
+                    )
+                })
+                .inner;
+            if shortened {
+                res = res.on_hover_text($name);
+            }
             row_tint.set(issue_tint);
             if mod_row_errors.has_error() || mod_row_errors.unavailable.is_some() {
                 let tooltip = mod_row_errors.tooltip();
@@ -234,7 +264,13 @@ pub(super) fn mod_row(
                 ctx.needs_save = true;
                 ui.ctx().request_repaint();
             }
-            mod_tags::render_mod_tags(ui, info, search_text, &mut ctx.scroll_to_match);
+            mod_tags::render_mod_tags(
+                ui,
+                info,
+                env.mod_tags,
+                search_text,
+                &mut ctx.scroll_to_match,
+            );
         });
     } else {
         copy_source_button!();
@@ -256,6 +292,39 @@ pub(super) fn mod_row(
         ctx.needs_save = true;
         ui.ctx().request_repaint();
     }
+}
+
+/// Names are not shortened further than this, however narrow the window is.
+const MIN_NAME_WIDTH: f32 = 60.0;
+
+/// Width of everything that comes after a mod's name in its row.
+fn space_after_name(
+    ui: &Ui,
+    has_badge: bool,
+    folder_label: Option<&str>,
+    has_description: bool,
+    tags: Option<(&ModInfo, ModTagDisplay)>,
+) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    // The tag area follows even when it is empty.
+    let mut width = gap;
+    if has_badge {
+        // The longest badge text, so the name does not change length with the badge.
+        let text =
+            widget_style::text_width(ui, "Update available", egui::FontId::proportional(11.0));
+        width += text + 24.0 + gap;
+    }
+    if let Some(folder) = folder_label {
+        let text = widget_style::text_width(ui, folder, egui::TextStyle::Body.resolve(ui.style()));
+        width += text.min(180.0) + 10.0 + gap;
+    }
+    if has_description {
+        width += 18.0 + gap;
+    }
+    width
+        + tags.map_or(0.0, |(info, display)| {
+            mod_tags::mod_tags_width(ui, info, display)
+        })
 }
 
 /// Download progress of this mod during an installation.

@@ -354,6 +354,7 @@ struct RowEnv<'a> {
     store: &'a crate::providers::ModStore,
     native_mods_enabled: bool,
     bitfix_enabled: bool,
+    mod_tags: crate::state::config::ModTagDisplay,
     search: &'a str,
     integrate_rid: &'a Option<MessageHandle<HashMap<ModSpecification, SpecFetchProgress>>>,
     status: &'a crate::gui::app::state::StatusUiState,
@@ -933,6 +934,7 @@ impl App {
         let store = std::sync::Arc::clone(&self.state.store);
         let native_mods_enabled = self.state.config.native_mods_enabled;
         let bitfix_enabled = self.state.config.bitfix_enabled;
+        let mod_tags = self.state.config.mod_tags;
         let search = self.search.search_string.clone();
         let integrate_rid = &self.install_state.integrate_rid;
         let status = &self.status_state;
@@ -1002,6 +1004,7 @@ impl App {
                 store: &store,
                 native_mods_enabled,
                 bitfix_enabled,
+                mod_tags,
                 search: &search,
                 integrate_rid,
                 status,

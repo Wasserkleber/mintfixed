@@ -56,8 +56,14 @@ mod tests {
 
     #[test]
     fn decodes_common_entities() {
-        assert_eq!(d("Cooldown &amp; Buff Timers HUD"), "Cooldown & Buff Timers HUD");
-        assert_eq!(d("&lt;b&gt; &quot;x&quot; &#39;y&#39; &#x27;z&#x27;"), "<b> \"x\" 'y' 'z'");
+        assert_eq!(
+            d("Cooldown &amp; Buff Timers HUD"),
+            "Cooldown & Buff Timers HUD"
+        );
+        assert_eq!(
+            d("&lt;b&gt; &quot;x&quot; &#39;y&#39; &#x27;z&#x27;"),
+            "<b> \"x\" 'y' 'z'"
+        );
     }
 
     #[test]

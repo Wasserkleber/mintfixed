@@ -1,6 +1,14 @@
 //! Shared colour and geometry primitives for compact GUI widgets.
 use eframe::egui::{self, Color32, Ui};
 
+/// Width of one line of text.
+pub(in crate::gui) fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
+    galley.size().x
+}
+
 /// Blend RGB channels using the same integer rounding as existing group tints.
 pub(in crate::gui) fn blend(base: Color32, tint: Color32, percent: u16) -> Color32 {
     let percent = percent.min(100);

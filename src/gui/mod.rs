@@ -77,7 +77,7 @@ use eframe::{
     epaint::{Color32, text::LayoutJob},
 };
 use mint_lib::error::ResultExt as _;
-use mint_lib::mod_info::{ModioTags, RequiredStatus};
+use mint_lib::mod_info::RequiredStatus;
 use strum::{EnumIter, IntoEnumIterator};
 use tokio::{
     sync::mpsc::{self, Receiver, Sender},

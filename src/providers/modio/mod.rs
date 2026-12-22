@@ -23,10 +23,10 @@ mod errors;
 mod metadata;
 mod rate_limit;
 mod resolution;
-mod text;
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod test;
+mod text;
 mod url;
 
 pub use api::DrgModio;

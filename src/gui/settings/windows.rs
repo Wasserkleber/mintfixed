@@ -1,5 +1,6 @@
 // settings and provider configuration windows; methods moved intact from gui/mod.rs.
 use crate::gui::*;
+use crate::state::config::ModTagDisplay;
 
 use super::appdata::appdata_location_settings;
 
@@ -713,6 +714,41 @@ impl App {
             }
             rows.end_row(ui);
         }
+        // Only about the mod list, so it is in that tab's own settings.
+        if pass.scope == MainTab::Mods {
+            ui.label("mod.io tags:");
+            ui.horizontal(|ui| {
+                let config = &mut self.state.config;
+                let old = config.mod_tags;
+                for (choice, label, hint) in [
+                    (
+                        ModTagDisplay::Full,
+                        "Full",
+                        "Show all mod.io tags in the mod list.",
+                    ),
+                    (
+                        ModTagDisplay::Short,
+                        "Short",
+                        "Only V (Verified), A (Approved), S (Sandbox) and RBA (RequiredByAll).",
+                    ),
+                    (ModTagDisplay::Off, "Off", "Hide all mod.io tags."),
+                ] {
+                    let button = widget_style::selection_button(ui, old == choice, label);
+                    if ui.add(button).on_hover_text(hint).clicked() {
+                        config.mod_tags = choice;
+                    }
+                }
+                if config.mod_tags != old
+                    && let Err(error) = config.save()
+                {
+                    config.mod_tags = old;
+                    self.status_state.last_action = Some(LastAction::failure(format!(
+                        "Could not save the mod.io tags setting: {error}"
+                    )));
+                }
+            });
+            rows.end_row(ui);
+        }
         #[cfg(windows)]
         if includes_settings(pass.scope, MainTab::Diagnostics) {
             ui.label("Startup console:");
@@ -840,11 +876,11 @@ impl App {
         let config = &mut self.state.config;
         let previous = config.installation_history_retention;
         let mut retention = previous.normalized();
-        ui.label("Records per pass.scope:");
+        ui.label("Records per profile:");
         let mut changed = ui.add_enabled(
             !pass.operation_busy,
             egui::DragValue::new(&mut retention.records_per_scope).range(1..=1000),
-        ).on_hover_text("Maximum records per profile or global pass.scope. Applied on the next recorded change.").changed();
+        ).on_hover_text("Maximum records per profile, and for the global history. Applied on the next recorded change.").changed();
         rows.end_row(ui);
         ui.label("Retention (days):");
         changed |= ui
@@ -998,7 +1034,7 @@ const SETTINGS_RIGHT: [SettingsSection; 3] = [
 fn contextual_sections(scope: MainTab) -> &'static [SettingsSection] {
     use SettingsSection::*;
     match scope {
-        MainTab::Mods => &[Paths, Cache, Account],
+        MainTab::Mods => &[Paths, Interface, Cache, Account],
         MainTab::Diagnostics if cfg!(windows) => &[Interface, Cache],
         MainTab::Diagnostics => &[Cache],
         MainTab::History => &[Storage, History],
@@ -1245,6 +1281,7 @@ mod settings_scope_tests {
             contextual_sections(MainTab::Mods),
             &[
                 SettingsSection::Paths,
+                SettingsSection::Interface,
                 SettingsSection::Cache,
                 SettingsSection::Account
             ]

@@ -162,6 +162,8 @@ pub struct Config {
     pub local_mod_folder: Option<PathBuf>,
     pub gui_theme: Option<GuiTheme>,
     pub sorting_config: Option<SortingConfig>,
+    #[serde(default)]
+    pub mod_tags: ModTagDisplay,
     // notag's config "0.1.0" adds these two; kept (unused here) so a notag install gets its settings back.
     #[serde(default = "default_true")]
     pub confirm_deletion: bool,
@@ -248,6 +250,17 @@ impl HistoryRetention {
     }
 }
 
+/// How the mod list shows a mod's mod.io tags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModTagDisplay {
+    #[default]
+    Full,
+    /// Only approval and RequiredByAll, as one to three letters.
+    Short,
+    Off,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SortingConfig {
     pub sort_category: SortBy,
@@ -322,6 +335,7 @@ impl Default for Config!["0.0.0"] {
             local_mod_folder: None,
             gui_theme: Some(GuiTheme::Dark),
             sorting_config: None,
+            mod_tags: Default::default(),
             confirm_deletion: true,
             show_changelog: true,
             bundled_crash_reporter: true,
