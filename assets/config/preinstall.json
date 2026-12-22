@@ -3,7 +3,7 @@
   "profile": "Starter",
   "items": [
     {
-      "type": "group",
+      "type": "folder",
       "name": "Mod Management",
       "color": "blue",
       "description": "Contains in-game mod management and configuration tools.",

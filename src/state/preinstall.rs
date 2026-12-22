@@ -28,30 +28,27 @@ fn default_profile() -> String {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum PresetItem {
-    Mod {
-        url: String,
-        #[serde(default)]
-        description: Option<String>,
-        #[serde(default = "default_true")]
-        enabled: bool,
-        #[serde(default)]
-        required: bool,
-        #[serde(default)]
-        priority: i32,
-    },
-    Group {
-        name: String,
-        #[serde(default)]
-        description: Option<String>,
-        #[serde(default)]
-        color: Option<String>,
-        #[serde(default = "default_true")]
-        enabled: bool,
-        #[serde(default)]
-        mods: Vec<PresetMod>,
-    },
+    Mod(PresetMod),
+    Folder(PresetFolder),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetFolder {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    mods: Vec<PresetMod>,
+    /// Folders inside this one.
+    #[serde(default)]
+    folders: Vec<PresetFolder>,
 }
 
 #[derive(Deserialize)]
@@ -74,21 +71,69 @@ fn clean_description(description: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn config(
-    url: String,
-    enabled: bool,
-    required: bool,
-    priority: i32,
-    description: Option<String>,
-) -> ModConfig {
-    ModConfig {
-        id: crate::state::new_id(),
-        spec: ModSpecification::new(url),
-        description: clean_description(description),
-        required,
-        enabled,
-        priority,
-        ignored_dependencies: Vec::new(),
+impl PresetMod {
+    fn into_config(self) -> ModConfig {
+        ModConfig {
+            id: crate::state::new_id(),
+            spec: ModSpecification::new(self.url),
+            description: clean_description(self.description),
+            required: self.required,
+            enabled: self.enabled,
+            priority: self.priority,
+            ignored_dependencies: Vec::new(),
+        }
+    }
+}
+
+impl PresetFolder {
+    fn validate(
+        &self,
+        seen_folders: &mut HashSet<String>,
+        seen_mods: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        let name = &self.name;
+        if name.trim().is_empty() || !seen_folders.insert(name.clone()) {
+            return Err(format!("invalid or duplicate preset folder: {name:?}"));
+        }
+        if let Some(color) = &self.color
+            && !crate::state::group_palette::COLOR_OPTIONS
+                .iter()
+                .any(|(key, _)| *key == color.as_str())
+        {
+            return Err(format!(
+                "invalid preset folder color {color:?} for {name:?}"
+            ));
+        }
+        for m in &self.mods {
+            validate_mod(&m.url, seen_mods)?;
+        }
+        for folder in &self.folders {
+            folder.validate(seen_folders, seen_mods)?;
+        }
+        Ok(())
+    }
+
+    /// Add the folder and everything inside it, inner folders first as in every mod list.
+    fn add_to(self, profile: &mut ModProfile, parent: Option<String>) {
+        let id = crate::state::new_id();
+        for folder in self.folders {
+            folder.add_to(profile, Some(id.clone()));
+        }
+        profile.groups.insert(
+            self.name.clone(),
+            ModGroup {
+                tint_color: self.color,
+                id: crate::state::new_id(),
+                description: clean_description(self.description),
+                mods: self.mods.into_iter().map(PresetMod::into_config).collect(),
+            },
+        );
+        profile.mods.push(ModOrGroup::Group {
+            parent,
+            id,
+            group_name: self.name,
+            enabled: self.enabled,
+        });
     }
 }
 
@@ -120,78 +165,19 @@ fn apply_json(raw: &str, data: &mut ModData) -> Result<bool, String> {
 
     // Validate everything before mutating mod_data, so errors cannot partially seed a profile.
     let mut seen_mods = HashSet::new();
-    let mut seen_groups = HashSet::new();
+    let mut seen_folders = HashSet::new();
     for item in &preset.items {
         match item {
-            PresetItem::Mod { url, .. } => validate_mod(url, &mut seen_mods)?,
-            PresetItem::Group {
-                name, color, mods, ..
-            } => {
-                if name.trim().is_empty() || !seen_groups.insert(name.clone()) {
-                    return Err(format!("invalid or duplicate preset folder: {name:?}"));
-                }
-                if let Some(color) = color
-                    && !crate::state::group_palette::COLOR_OPTIONS
-                        .iter()
-                        .any(|(key, _)| *key == color.as_str())
-                {
-                    return Err(format!(
-                        "invalid preset folder color {color:?} for {name:?}"
-                    ));
-                }
-                for m in mods {
-                    validate_mod(&m.url, &mut seen_mods)?;
-                }
-            }
+            PresetItem::Mod(m) => validate_mod(&m.url, &mut seen_mods)?,
+            PresetItem::Folder(folder) => folder.validate(&mut seen_folders, &mut seen_mods)?,
         }
     }
 
     let mut profile = ModProfile::default();
     for item in preset.items {
         match item {
-            PresetItem::Mod {
-                url,
-                description,
-                enabled,
-                required,
-                priority,
-            } => {
-                profile.mods.push(ModOrGroup::Individual(config(
-                    url,
-                    enabled,
-                    required,
-                    priority,
-                    description,
-                )));
-            }
-            PresetItem::Group {
-                name,
-                description,
-                color,
-                enabled,
-                mods,
-            } => {
-                profile.groups.insert(
-                    name.clone(),
-                    ModGroup {
-                        tint_color: color,
-                        id: crate::state::new_id(),
-                        description: clean_description(description),
-                        mods: mods
-                            .into_iter()
-                            .map(|m| {
-                                config(m.url, m.enabled, m.required, m.priority, m.description)
-                            })
-                            .collect(),
-                    },
-                );
-                profile.mods.push(ModOrGroup::Group {
-                    parent: None,
-                    id: crate::state::new_id(),
-                    group_name: name,
-                    enabled,
-                });
-            }
+            PresetItem::Mod(m) => profile.mods.push(ModOrGroup::Individual(m.into_config())),
+            PresetItem::Folder(folder) => folder.add_to(&mut profile, None),
         }
     }
     data.active_profile = preset.profile.clone();
@@ -205,13 +191,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn groups_individuals_and_order_survive_seeding() {
+    fn folders_individuals_and_order_survive_seeding() {
         let mut data = ModData::default();
         let has_enabled = apply_json(
             r#"{
           "profile": "Starter",
           "items": [
-            {"type":"group", "name":"Tools", "mods":[
+            {"type":"folder", "name":"Tools", "mods":[
               {"url":"https://mod.io/g/drg/m/tool-one", "priority":10},
               {"url":"https://mod.io/g/drg/m/tool-two", "enabled":false}
             ]},
@@ -241,7 +227,7 @@ mod tests {
           "profile": "Starter",
           "items": [
             {"type":"mod", "url":"https://evil.example/not-a-modio-url"},
-            {"type":"group", "name":"Utilities", "mods":[
+            {"type":"folder", "name":"Utilities", "mods":[
               {"url":"https://mod.io/g/drg/m/example"}
             ]}
           ]
@@ -262,8 +248,8 @@ mod tests {
           "profile": "Starter",
           "items": [
             {"type":"mod", "url":"https://mod.io/g/drg/m/standalone", "description":"Standalone help"},
-            {"type":"group", "name":"Utilities", "description":"Utilities help", "mods":[
-              {"url":"https://mod.io/g/drg/m/in-group", "description":"Group member help"}
+            {"type":"folder", "name":"Utilities", "description":"Utilities help", "mods":[
+              {"url":"https://mod.io/g/drg/m/in-folder", "description":"Folder member help"}
             ]}
           ]
         }"#, &mut data).unwrap();
@@ -284,7 +270,7 @@ mod tests {
             restored.get_active_profile().groups["Utilities"].mods[0]
                 .description
                 .as_deref(),
-            Some("Group member help")
+            Some("Folder member help")
         );
     }
 
@@ -303,13 +289,13 @@ mod tests {
     }
 
     #[test]
-    fn preset_group_colors_round_trip_and_are_optional() {
+    fn preset_folder_colors_round_trip_and_are_optional() {
         let mut data = ModData::default();
         apply_json(
             r#"{"items":[
-                {"type":"group","name":"Colored","color":"teal"},
-                {"type":"group","name":"Neutral"},
-                {"type":"group","name":"Explicit neutral","color":null}
+                {"type":"folder","name":"Colored","color":"teal"},
+                {"type":"folder","name":"Neutral"},
+                {"type":"folder","name":"Explicit neutral","color":null}
             ]}"#,
             &mut data,
         )
@@ -335,12 +321,12 @@ mod tests {
     }
 
     #[test]
-    fn invalid_group_color_does_not_touch_data() {
+    fn invalid_folder_color_does_not_touch_data() {
         let mut data = ModData::default();
         let result = apply_json(
             r#"{"items":[
                 {"type":"mod","url":"https://mod.io/g/drg/m/example"},
-                {"type":"group","name":"Invalid","color":"not-a-color"}
+                {"type":"folder","name":"Invalid","color":"not-a-color"}
             ]}"#,
             &mut data,
         );
@@ -371,5 +357,75 @@ mod tests {
         let mut data = ModData::default();
         assert!(!apply_json(r#"{"items":[{"type":"mod", "url":"https://mod.io/g/drg/m/example", "enabled":false}]}"#, &mut data).unwrap());
         assert_eq!(data.profiles["default"].mods.len(), 1);
+    }
+
+    #[test]
+    fn folders_inside_folders_are_seeded_in_install_order() {
+        let url = |slug: &str| format!("https://mod.io/g/drg/m/{slug}");
+        let preset = serde_json::json!({"items": [
+            {"type": "folder", "name": "Outer", "mods": [{"url": url("outer")}], "folders": [
+                {"name": "Middle", "color": "blue", "mods": [{"url": url("middle")}],
+                 "folders": [{"name": "Inner", "mods": [{"url": url("inner")}]}]},
+                {"name": "Off", "enabled": false, "mods": [{"url": url("off")}]},
+            ]},
+            {"type": "mod", "url": url("single")},
+        ]});
+        let mut data = ModData::default();
+        assert!(apply_json(&preset.to_string(), &mut data).unwrap());
+        let profile = data.get_active_profile();
+        let rows: Vec<_> = (0..profile.mods.len())
+            .filter_map(|index| {
+                let name = |index: usize| match &profile.mods[index] {
+                    ModOrGroup::Group { group_name, .. } => Some(group_name.as_str()),
+                    ModOrGroup::Individual(_) => None,
+                };
+                let around = crate::state::folders::parent_index(&profile.mods, index);
+                Some((name(index)?, around.and_then(name)))
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Inner", Some("Middle")),
+                ("Middle", Some("Outer")),
+                ("Off", Some("Outer")),
+                ("Outer", None)
+            ]
+        );
+        assert_eq!(profile.groups["Middle"].tint_color.as_deref(), Some("blue"));
+        let installed: Vec<_> = data
+            .ordered_install_specs("default")
+            .into_iter()
+            .map(|entry| entry.url)
+            .collect();
+        assert_eq!(installed, ["inner", "middle", "outer", "single"].map(url));
+        // Already in the order the app itself keeps.
+        let before = serde_json::to_value(profile).unwrap();
+        let profile = data.get_active_profile_mut();
+        profile.tidy();
+        assert_eq!(serde_json::to_value(profile).unwrap(), before);
+    }
+
+    #[test]
+    fn mistakes_inside_nested_folders_are_refused() {
+        let nested = |inner: &str| {
+            let raw =
+                format!(r#"{{"items":[{{"type":"folder","name":"A","folders":[{inner}]}}]}}"#);
+            apply_json(&raw, &mut ModData::default())
+        };
+        assert!(nested(r#"{"name":"B"}"#).is_ok());
+        assert!(nested(r#"{"name":"A"}"#).is_err());
+        assert!(nested(r#"{"name":"B","color":"nope"}"#).is_err());
+        assert!(nested(r#"{"name":"B","mods":[{"url":"https://evil.example/x"}]}"#).is_err());
+        assert!(nested(r#"{"name":"B","typo":1}"#).is_err());
+    }
+
+    /// A broken bundled preset would stop every new user at the first start.
+    #[test]
+    fn the_bundled_preset_is_valid() {
+        let mut data = ModData::default();
+        apply(&mut data).unwrap();
+        crate::state::validation::validate_links(&data).unwrap();
+        assert!(!data.get_active_profile().groups.is_empty());
     }
 }

@@ -1,7 +1,7 @@
 # Bundled mod.io presets
 
 An optional preset lets a custom mintfixed build ship with predefined individual
-mods and folders (the file still calls them groups). The **configuration** is embedded in the executable; the actual
+mods and folders. The **configuration** is embedded in the executable; the actual
 mod files are NOT bundled or downloaded on startup. This is not an offline
 mod bundle.
 
@@ -13,12 +13,15 @@ mod bundle.
      "profile": "Starter",
      "items": [
        {
-         "type": "group",
+         "type": "folder",
          "name": "Utilities",
          "enabled": true,
          "mods": [
            {"url": "https://mod.io/g/drg/m/your-first-mod", "enabled": true, "priority": 5},
            {"url": "https://mod.io/g/drg/m/your-second-mod", "enabled": false}
+         ],
+         "folders": [
+           {"name": "Inside", "mods": [{"url": "https://mod.io/g/drg/m/your-third-mod"}]}
          ]
        },
        {"type": "mod", "url": "https://mod.io/g/drg/m/your-standalone-mod", "enabled": true}
@@ -42,6 +45,8 @@ Other rules:
 - Only mod.io DRG mod URLs are accepted, including pinned modfile URLs.
 - `enabled` defaults to `true`, `priority` to `0`, and `required` to `false`.
 - Each URL may occur only once in the preset. Folder names must be unique.
+- `folders` puts folders inside a folder, as deep as you like. They take the same fields, without
+  `type`, and are listed and installed before the mods of the folder around them.
 - Nothing is downloaded on first launch, even when some entries are enabled.
 - Only the normal **Install mods** action installs the selected profile's mods.
 - Existing users' profiles are never overwritten. Rebuilding with a different
@@ -60,7 +65,7 @@ Optionally add `"description"` to **each standalone mod**, **each folder**, or
   "enabled": true,
   "profile": "Starter",
   "items": [
-    {"type":"group", "name":"Utilities", "description":"Optional quality-of-life tools",
+    {"type":"folder", "name":"Utilities", "description":"Optional quality-of-life tools",
      "mods":[{"url":"https://mod.io/g/drg/m/example",
               "description":"Adds optional utility features"}]},
     {"type":"mod", "url":"https://mod.io/g/drg/m/example-two",
