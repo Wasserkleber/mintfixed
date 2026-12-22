@@ -10,6 +10,7 @@ fn member(path: &str) -> ModConfig {
         enabled: false,
         required: true,
         priority: 7,
+        ignored_dependencies: Vec::new(),
     }
 }
 

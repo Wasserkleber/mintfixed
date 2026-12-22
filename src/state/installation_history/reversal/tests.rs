@@ -30,6 +30,7 @@ fn mod_config(id: &str, spec: &str, enabled: bool) -> ModConfig {
         required: false,
         enabled,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     }
 }
 

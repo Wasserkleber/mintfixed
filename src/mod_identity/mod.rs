@@ -176,6 +176,7 @@ struct EnabledMember {
     group_entry_id: String, // Empty string = standalone (group IDs are nonempty).
     mod_id: String,
     spec: ModSpecification,
+    ignored_dependencies: Vec<ModSpecification>,
 }
 
 fn enabled_members(data: &Data, profile: &str) -> Vec<EnabledMember> {
@@ -190,6 +191,7 @@ fn enabled_members(data: &Data, profile: &str) -> Vec<EnabledMember> {
                 group_entry_id: String::new(),
                 mod_id: mc.id.clone(),
                 spec: mc.spec.clone(),
+                ignored_dependencies: mc.ignored_dependencies.clone(),
             }),
             ModOrGroup::Group { id, group_name, .. } if active => {
                 if let Some(group) = profile.groups.get(group_name) {
@@ -199,6 +201,7 @@ fn enabled_members(data: &Data, profile: &str) -> Vec<EnabledMember> {
                                 group_entry_id: id.clone(),
                                 mod_id: mc.id.clone(),
                                 spec: mc.spec.clone(),
+                                ignored_dependencies: mc.ignored_dependencies.clone(),
                             });
                         }
                     }
@@ -395,7 +398,42 @@ pub(crate) struct ProfileIssues {
     pub(crate) pending: Vec<String>,
     pub(crate) overridden_pak_fixes: Vec<OverriddenPakFix>,
     duplicates: HashSet<(Option<String>, usize)>,
-    missing_dependencies: HashMap<String, HashMap<String, Vec<ModSpecification>>>,
+    missing_dependencies: DependencyMap,
+    /// Missing as well, but the user chose not to be warned about them.
+    ignored_dependencies: DependencyMap,
+}
+
+/// Folder row ID (empty at the top level), then mod ID.
+type DependencyMap = HashMap<String, HashMap<String, Vec<ModSpecification>>>;
+
+fn dependencies_of<'a>(
+    map: &'a DependencyMap,
+    group_entry_id: Option<&str>,
+    mod_id: &str,
+) -> &'a [ModSpecification] {
+    map.get(group_entry_id.unwrap_or(""))
+        .and_then(|members| members.get(mod_id))
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// A dependency's name for display, from its URL if it was never looked up.
+pub(crate) fn dependency_title(store: &ModStore, source: &ModSpecification) -> String {
+    if let Some(rule) = source.replacement_rule() {
+        return format!(
+            "{} (recommended: {})",
+            rule.original_name, rule.replacement_name
+        );
+    }
+    if let Some(info) = store.get_mod_info(source) {
+        return info.name;
+    }
+    source
+        .url
+        .strip_prefix("https://mod.io/g/drg/m/")
+        .and_then(|path| path.split(['#', '/']).next())
+        .filter(|slug| !slug.is_empty())
+        .map_or_else(|| source.url.clone(), |slug| slug.replace('-', " "))
 }
 
 impl ProfileIssues {
@@ -415,11 +453,15 @@ impl ProfileIssues {
         group_entry_id: Option<&str>,
         mod_id: &str,
     ) -> &[ModSpecification] {
-        self.missing_dependencies
-            .get(group_entry_id.unwrap_or(""))
-            .and_then(|members| members.get(mod_id))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        dependencies_of(&self.missing_dependencies, group_entry_id, mod_id)
+    }
+
+    pub(crate) fn ignored_dependencies(
+        &self,
+        group_entry_id: Option<&str>,
+        mod_id: &str,
+    ) -> &[ModSpecification] {
+        dependencies_of(&self.ignored_dependencies, group_entry_id, mod_id)
     }
 
     pub(crate) fn collect(data: &Data, profile: &str, store: &ModStore) -> Self {
@@ -514,17 +556,26 @@ impl ProfileIssues {
             let Some(info) = store.get_mod_info(&member.spec) else {
                 continue;
             };
-            let missing: Vec<ModSpecification> = info
+            let (ignored, missing): (Vec<_>, Vec<_>) = info
                 .suggested_dependencies
                 .into_iter()
                 .filter(|dep| !enabled.contains(dep))
-                .collect();
-            if !missing.is_empty() {
-                result
-                    .missing_dependencies
-                    .entry(member.group_entry_id)
-                    .or_default()
-                    .insert(member.mod_id, missing);
+                // The same mod in any version, but not an alternative to it.
+                .partition(|dep| {
+                    member
+                        .ignored_dependencies
+                        .iter()
+                        .any(|ignored| ignored.matches_identity(dep))
+                });
+            for (map, dependencies) in [
+                (&mut result.missing_dependencies, missing),
+                (&mut result.ignored_dependencies, ignored),
+            ] {
+                if !dependencies.is_empty() {
+                    map.entry(member.group_entry_id.clone())
+                        .or_default()
+                        .insert(member.mod_id.clone(), dependencies);
+                }
             }
         }
         result

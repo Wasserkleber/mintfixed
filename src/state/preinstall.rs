@@ -88,6 +88,7 @@ fn config(
         required,
         enabled,
         priority,
+        ignored_dependencies: Vec::new(),
     }
 }
 

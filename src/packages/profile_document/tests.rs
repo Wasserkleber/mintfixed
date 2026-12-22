@@ -10,6 +10,7 @@ fn mod_config(url: &str, priority: i32) -> ModConfig {
         enabled: true,
         required: true,
         priority,
+        ignored_dependencies: Vec::new(),
     }
 }
 

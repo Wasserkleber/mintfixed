@@ -387,18 +387,21 @@ impl App {
         } else {
             let store = &self.state.store;
             let mut grouped = BTreeMap::new();
+            let mut ignored = BTreeMap::new();
             let mut affected = 0;
             let mut collect_member = |group: Option<&str>, member: &crate::state::ModConfig| {
                 let missing = issues.missing_dependencies(group, &member.id);
-                if missing.is_empty() {
+                let not_warned = issues.ignored_dependencies(group, &member.id);
+                if missing.is_empty() && not_warned.is_empty() {
                     return;
                 }
-                affected += 1;
+                affected += usize::from(!missing.is_empty());
                 let name = store
                     .get_mod_info(&member.spec)
                     .map(|info| info.name)
                     .unwrap_or_else(|| member.spec.url.clone());
                 record_dependency_warnings(&mut grouped, missing, &name);
+                record_dependency_warnings(&mut ignored, not_warned, &name);
             };
             for entry in &data.mods {
                 match entry {
@@ -417,7 +420,7 @@ impl App {
                 .map(|(source, mut names)| {
                     names.sort_unstable();
                     let target = dependency_warning_target(&source);
-                    let title = dependency_warning_title(store, &source);
+                    let title = crate::mod_identity::dependency_title(store, &source);
                     DependencyWarningRow {
                         source,
                         target,
@@ -427,11 +430,27 @@ impl App {
                     }
                 })
                 .collect::<Vec<_>>();
-            let snapshot = Arc::new((affected, rows));
+            let ignored = ignored
+                .into_iter()
+                .map(|(source, mut names)| {
+                    names.sort_unstable();
+                    let title = crate::mod_identity::dependency_title(store, &source);
+                    (title, names.join(", "))
+                })
+                .collect();
+            let snapshot = Arc::new(DependencyWarnings {
+                affected,
+                rows,
+                ignored,
+            });
             ui.data_mut(|d| d.insert_temp(cache_id, (revision, snapshot.clone())));
             snapshot
         };
-        let (affected, rows) = snapshot.as_ref();
+        let DependencyWarnings {
+            affected,
+            rows,
+            ignored,
+        } = snapshot.as_ref();
         let (status, tone) = diagnostic_warning_status(*affected);
         let can_add = !self.diagnostics_busy()
             && self.resolve_state.pending_replacement_addition.is_none()
@@ -446,6 +465,20 @@ impl App {
             }
             if rows.is_empty() {
                 ui.weak("No missing dependencies found in cached metadata.");
+            }
+            if !ignored.is_empty() {
+                egui::CollapsingHeader::new(
+                    egui::RichText::new(format!("Ignored ({})", ignored.len())).weak(),
+                )
+                .id_salt("ignored-dependencies")
+                .show(ui, |ui| {
+                    for (dependency, mods) in ignored {
+                        ui.weak(format!("{dependency} — ignored by {mods}"))
+                            .on_hover_text(
+                                "To be warned again, right-click the mod in the mod list.",
+                            );
+                    }
+                });
             }
         });
         let (version_status, version_tone) =
@@ -499,7 +532,15 @@ struct DependencyWarningRow {
 }
 
 type DependencyWarningRevision = (u64, (u64, u64));
-type DependencyWarningSnapshot = Arc<(usize, Vec<DependencyWarningRow>)>;
+type DependencyWarningSnapshot = Arc<DependencyWarnings>;
+
+struct DependencyWarnings {
+    /// How many mods have a warning.
+    affected: usize,
+    rows: Vec<DependencyWarningRow>,
+    /// Ignored dependencies by name, with the mods that ignore them.
+    ignored: Vec<(String, String)>,
+}
 
 fn dependency_warning_target(source: &ModSpecification) -> ModSpecification {
     source.replacement_rule().map_or_else(
@@ -519,27 +560,6 @@ fn record_dependency_warnings(
             .or_default()
             .push(member_name.to_owned());
     }
-}
-
-fn dependency_warning_title(
-    store: &crate::providers::ModStore,
-    source: &ModSpecification,
-) -> String {
-    if let Some(rule) = source.replacement_rule() {
-        return format!(
-            "{} (recommended: {})",
-            rule.original_name, rule.replacement_name
-        );
-    }
-    if let Some(info) = store.get_mod_info(source) {
-        return info.name;
-    }
-    source
-        .url
-        .strip_prefix("https://mod.io/g/drg/m/")
-        .and_then(|path| path.split(['#', '/']).next())
-        .filter(|slug| !slug.is_empty())
-        .map_or_else(|| source.url.clone(), |slug| slug.replace('-', " "))
 }
 
 // No Area, child Ui, or tooltip widget: an overlay must never participate in

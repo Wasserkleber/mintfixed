@@ -530,6 +530,7 @@ fn patch_config(original: &ModConfig, local_spec: &ModSpecification) -> Result<M
         required: false,
         enabled: original.enabled,
         priority,
+        ignored_dependencies: Vec::new(),
     })
 }
 
@@ -1674,6 +1675,7 @@ mod tests {
             required: true,
             enabled: true,
             priority: 7,
+            ignored_dependencies: Vec::new(),
         };
         let recommendation = Recommendation {
             group: group.map(str::to_owned),

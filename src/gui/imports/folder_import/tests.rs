@@ -78,6 +78,7 @@ fn import_only_hides_active_profile_mods_and_its_referenced_groups() {
         required: false,
         enabled: true,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     };
     let mut data = crate::state::ModData_v0_1_0::default();
     let profile = data.profiles.get_mut("default").unwrap();

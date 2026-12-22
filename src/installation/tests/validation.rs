@@ -327,6 +327,7 @@ fn member(url: &str) -> ModConfig {
         required: false,
         enabled: true,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     }
 }
 

@@ -90,7 +90,7 @@ pub(super) fn mod_row(
         install_progress(ui, req.state.get(&mc.spec));
     }
 
-    let toggle_from_menu;
+    let mut toggle_from_menu = false;
     // Shared by rows with and without metadata: they differ only in the shown
     // name, the provider badge before it and the tags after it.
     macro_rules! copy_source_button {
@@ -231,8 +231,25 @@ pub(super) fn mod_row(
                 res.scroll_to_me(None);
                 ctx.scroll_to_match = false;
             }
-            toggle_from_menu =
-                env.move_menu(ctx, &res, group, row_index, &mc.id, &mc.spec.url, enabled);
+            toggle_from_menu |= env.move_menu(
+                ctx,
+                &res,
+                (group, group_entry_id),
+                row_index,
+                &mc.id,
+                &mc.spec.url,
+                enabled,
+            );
+            if let Some(ignore) = ctx.ignore_dependencies.take() {
+                if ignore {
+                    let missing = issues.missing_dependencies(group_entry_id, &mc.id);
+                    mc.ignored_dependencies.extend_from_slice(missing);
+                } else {
+                    mc.ignored_dependencies.clear();
+                }
+                ctx.needs_save = true;
+                ui.ctx().request_repaint();
+            }
         };
     }
     if let Some(info) = &info {
@@ -240,7 +257,19 @@ pub(super) fn mod_row(
         copy_source_button!();
 
         if enabled && parent_enabled {
-            missing_dependencies_button(ui, ctx, issues, group_entry_id, &mc.id);
+            let missing = issues.missing_dependencies(group_entry_id, &mc.id);
+            if let Some(warning) = missing_dependencies_button(ui, ctx, missing) {
+                // The same menu as on the name.
+                toggle_from_menu |= env.move_menu(
+                    ctx,
+                    &warning,
+                    (group, group_entry_id),
+                    row_index,
+                    &mc.id,
+                    &mc.spec.url,
+                    enabled,
+                );
+            }
         }
 
         provider_badge(
@@ -466,48 +495,44 @@ fn version_and_priority(
 fn missing_dependencies_button(
     ui: &mut Ui,
     ctx: &mut Ctx,
-    issues: &crate::mod_identity::ProfileIssues,
-    group_entry_id: Option<&str>,
-    mod_id: &str,
-) {
     // ModHub requirements can be fulfilled by one enabled alternative.
-    let missing_deps = issues.missing_dependencies(group_entry_id, mod_id);
-
-    if !missing_deps.is_empty() {
-        let mut msg = "Add missing dependencies:".to_string();
-        for dep in missing_deps {
-            msg.push('\n');
-            if let Some(rule) = dep.replacement_rule() {
-                if rule.dependency_warning.is_empty() {
-                    msg.push_str(&format!(
-                        "{} (recommended: {})",
-                        rule.original_name, rule.replacement_name
-                    ));
-                } else {
-                    msg.push_str(&rule.dependency_warning);
-                }
+    missing_deps: &[ModSpecification],
+) -> Option<egui::Response> {
+    if missing_deps.is_empty() {
+        return None;
+    }
+    let mut msg = "Add missing dependencies:".to_string();
+    for dep in missing_deps {
+        msg.push('\n');
+        if let Some(rule) = dep.replacement_rule() {
+            if rule.dependency_warning.is_empty() {
+                msg.push_str(&format!(
+                    "{} (recommended: {})",
+                    rule.original_name, rule.replacement_name
+                ));
             } else {
-                msg.push_str(&dep.url);
+                msg.push_str(&rule.dependency_warning);
             }
-        }
-        if icon_buttons::warning_button(ui)
-            .on_hover_text(msg)
-            .clicked()
-        {
-            ctx.add_deps = Some(
-                missing_deps
-                    .iter()
-                    .map(|dep| {
-                        if let Some(rule) = dep.replacement_rule() {
-                            ModSpecification::new(rule.replacement.clone())
-                        } else {
-                            dep.clone()
-                        }
-                    })
-                    .collect(),
-            );
+        } else {
+            msg.push_str(&dep.url);
         }
     }
+    let response = icon_buttons::warning_button(ui).on_hover_text(msg);
+    if response.clicked() {
+        ctx.add_deps = Some(
+            missing_deps
+                .iter()
+                .map(|dep| {
+                    if let Some(rule) = dep.replacement_rule() {
+                        ModSpecification::new(rule.replacement.clone())
+                    } else {
+                        dep.clone()
+                    }
+                })
+                .collect(),
+        );
+    }
+    Some(response)
 }
 
 /// The mod.io logo, globe or folder before the name, by provider.

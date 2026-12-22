@@ -8,6 +8,7 @@ fn test_mod(url: &str, priority: i32, enabled: bool) -> ModConfig {
         required: false,
         enabled,
         priority,
+        ignored_dependencies: Vec::new(),
     }
 }
 

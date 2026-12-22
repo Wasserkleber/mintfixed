@@ -17,6 +17,7 @@ fn member(id: impl Into<String>, url: impl Into<String>, enabled: bool) -> ModCo
         required: false,
         enabled,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     }
 }
 

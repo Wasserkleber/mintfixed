@@ -664,6 +664,7 @@ mod tests {
             required: false,
             enabled: false,
             priority: 7,
+            ignored_dependencies: Vec::new(),
         }
     }
 

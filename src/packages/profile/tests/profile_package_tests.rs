@@ -12,6 +12,7 @@ fn member(url: String, priority: i32) -> ModConfig {
         enabled: false,
         required: true,
         priority,
+        ignored_dependencies: Vec::new(),
     }
 }
 fn sample(root: &Path) -> (Data, PathBuf, PathBuf) {

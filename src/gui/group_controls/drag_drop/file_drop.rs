@@ -178,6 +178,7 @@ pub(in crate::gui) fn add_files(
                 enabled: true,
                 required: false,
                 priority: 0,
+                ignored_dependencies: Vec::new(),
             }),
         );
         data.save().map_err(|e| e.to_string())?;

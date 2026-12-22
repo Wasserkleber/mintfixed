@@ -397,6 +397,7 @@ fn disable_mod_everywhere_covers_profiles_groups_and_overrides() {
         required: false,
         enabled,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     };
     let mut data = ModData::default();
     let mut member = config("/mods/bad.pak", false);

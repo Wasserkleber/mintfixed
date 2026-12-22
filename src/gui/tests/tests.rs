@@ -11,6 +11,7 @@ fn mod_config(name: &str) -> ModConfig {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     }
 }
 

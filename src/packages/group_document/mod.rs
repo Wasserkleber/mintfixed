@@ -209,6 +209,7 @@ pub(crate) fn parse_mod_list_txt(
             enabled: true,
             required: false,
             priority: 0,
+            ignored_dependencies: Vec::new(),
         })
         .collect::<Vec<_>>();
     if mods.is_empty() {
@@ -488,6 +489,7 @@ mod group_import_export_tests {
                 enabled: false,
                 required: true,
                 priority: 14,
+                ignored_dependencies: Vec::new(),
             }],
         };
         let groups = std::collections::BTreeMap::from([("Example".into(), group)]);
@@ -581,6 +583,7 @@ mod group_import_export_tests {
             enabled: false,
             required: false,
             priority: 12,
+            ignored_dependencies: Vec::new(),
         });
         data.get_active_profile_mut()
             .groups
@@ -617,6 +620,7 @@ mod group_import_export_tests {
             required: false,
             enabled: true,
             priority: 5,
+            ignored_dependencies: Vec::new(),
         };
         member.enabled = false;
         source.get_active_profile_mut().groups.insert(

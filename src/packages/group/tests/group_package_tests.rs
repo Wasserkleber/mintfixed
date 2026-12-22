@@ -14,6 +14,7 @@ fn group_import_guard_requires_valid_settings_folder_for_missing_file() {
         enabled: false,
         required: false,
         priority: 5,
+        ignored_dependencies: Vec::new(),
     });
     assert!(group_import_requires_mod_folder(
         &group.clone().into(),
@@ -52,6 +53,7 @@ fn group_import_guard_allows_existing_and_remote_paths_without_folder() {
             enabled: true,
             required: false,
             priority: 0,
+            ignored_dependencies: Vec::new(),
         });
     }
     assert!(!group_import_requires_mod_folder(
@@ -73,6 +75,7 @@ fn bundled_paths_do_not_count_but_unbundled_missing_refs_do() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     assert!(group_import_requires_mod_folder(
         &group.clone().into(),
@@ -97,6 +100,7 @@ fn bundled_paths_do_not_count_but_unbundled_missing_refs_do() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     let missing = missing_external_group_paths(&group.clone().into(), true);
     assert_eq!(missing.len(), 1);
@@ -120,6 +124,7 @@ fn configured_mod_folder_is_required_for_bundled_files() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     assert!(group_import_requires_mod_folder(
         &group.clone().into(),
@@ -154,6 +159,7 @@ fn remote_only_bundle_needs_no_configured_mod_folder() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     assert!(!group_import_requires_mod_folder(
         &group.clone().into(),
@@ -192,6 +198,7 @@ fn portable_json_preserves_disabled_group_on_import() {
         required: false,
         priority: 2,
         description: None,
+        ignored_dependencies: Vec::new(),
     });
     let mut tree = FolderTree::from(group.clone());
     tree.enabled = Some(false);
@@ -231,6 +238,7 @@ fn package_round_trip_preserves_json_settings_and_files() {
             enabled: index != 0,
             required: false,
             priority: 7,
+            ignored_dependencies: Vec::new(),
         };
         if index == 0 {
             mod_config.description = Some("Important".into());
@@ -303,6 +311,7 @@ fn package_rejects_modified_mod_before_extracting() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     let bundle = folder.path().join("corrupted.zip");
     export_bundle("Corrupted", &group, &bundle, true).unwrap();
@@ -329,6 +338,7 @@ fn missing_pak_causes_no_partial_export() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     let output = folder.path().join("out.zip");
     assert!(export_bundle("Missing", &group, &output, true).is_err());
@@ -378,6 +388,7 @@ fn reused_local_file_is_never_replaced_and_keeps_original_path() {
             enabled: true,
             required: false,
             priority: 0,
+            ignored_dependencies: Vec::new(),
         }],
         description: None,
         tint_color: None,
@@ -407,6 +418,7 @@ fn filename_conflict_preserves_existing_and_restores_original_name() {
             enabled: true,
             required: false,
             priority: 0,
+            ignored_dependencies: Vec::new(),
         }],
         description: None,
         tint_color: None,
@@ -441,6 +453,7 @@ fn import_new_mod_goes_into_root_without_subfolder() {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     let archive = root.path().join("group_bundle.zip");
     export_bundle("Test", &group, &archive, true).unwrap();
@@ -474,6 +487,7 @@ fn export_uses_original_zip_member_names_and_manifest_metadata() {
             enabled: true,
             required: false,
             priority: 0,
+            ignored_dependencies: Vec::new(),
         });
     }
     let zip_path = temp.path().join("group-export.zip");
@@ -537,6 +551,7 @@ fn local_mod(path: &Path) -> crate::state::ModConfig {
         enabled: true,
         required: false,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     }
 }
 

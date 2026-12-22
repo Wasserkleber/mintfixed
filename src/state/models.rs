@@ -14,6 +14,9 @@ pub struct ModConfig {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: i32,
+    /// Missing dependencies of this mod the user doesn't want to be warned about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_dependencies: Vec<ModSpecification>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

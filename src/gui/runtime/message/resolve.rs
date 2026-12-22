@@ -250,6 +250,7 @@ impl ResolveMods {
                                     required: false,
                                     enabled: true,
                                     priority: 0,
+                                    ignored_dependencies: Vec::new(),
                                 });
                                 added += 1;
                             }
@@ -402,6 +403,7 @@ impl ResolveMods {
                                     required: info.suggested_require,
                                     enabled: true,
                                     priority: 0,
+                                    ignored_dependencies: Vec::new(),
                                 }),
                             );
                         }

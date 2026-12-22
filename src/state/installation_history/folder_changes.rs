@@ -47,6 +47,7 @@ pub(super) fn observe(data: &ModData_v0_1_0) -> Observations {
                         mc.required,
                         mc.priority,
                         &mc.description,
+                        &mc.ignored_dependencies,
                     );
                     let bytes = serde_json::to_vec(&fields).expect("serializable mod config");
                     ObservedMember {

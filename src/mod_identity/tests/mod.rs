@@ -16,6 +16,7 @@ fn member(url: &str) -> ModConfig {
         required: false,
         enabled: true,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     }
 }
 
@@ -424,4 +425,76 @@ fn pak_fix_losing_to_its_mod_is_reported_and_repaired() {
     original.enabled = false;
     data.profiles.get_mut("p").unwrap().mods[0] = ModOrGroup::Individual(original);
     assert!(overridden_pak_fixes(&data, "p", &store).is_empty());
+}
+
+#[test]
+fn ignoring_hides_only_the_dependencies_that_were_missing_then() {
+    let url = |slug: &str| format!("https://mod.io/g/drg/m/{slug}");
+    // Mod 1 needs the listed mods, which are 2 and 3.
+    let store_with = |needs: &[u32]| {
+        let dir = tempfile::tempdir().unwrap();
+        let mods: serde_json::Map<_, _> = ["needy", "first", "second"]
+            .iter()
+            .zip(1..)
+            .map(|(slug, id)| {
+                let file = serde_json::json!({"id": id + 10, "date_added": 0,
+                    "version": null, "changelog": null});
+                let info = serde_json::json!({"name_id": slug, "name": slug,
+                    "latest_modfile": id + 10, "modfiles": [file], "tags": []});
+                (id.to_string(), info)
+            })
+            .collect();
+        let cache = serde_json::json!({"version": "0.0.0", "cache": {"modio": {
+            "type": "ModioCache",
+            "mod_id_map": {"needy": 1, "first": 2, "second": 3},
+            "mods": mods,
+            "dependencies": {"1": needs, "2": [], "3": []},
+            "modfile_blobs": {},
+            "last_update_time": null,
+        }}});
+        std::fs::write(dir.path().join("cache.json"), cache.to_string()).unwrap();
+        let token = HashMap::from([("oauth".to_owned(), "test".to_owned())]);
+        let store = ModStore::new(dir.path(), &HashMap::from([("modio".into(), token)])).unwrap();
+        (dir, store)
+    };
+    let mut data = Data::default();
+    let mut needy = member(&url("needy"));
+    let id = needy.id.clone();
+    needy.ignored_dependencies = vec![spec(&url("first"))];
+    let mods = &mut data.get_active_profile_mut().mods;
+    mods.push(ModOrGroup::Individual(needy));
+    let found = |data: &Data, store: &ModStore| {
+        let issues = ProfileIssues::collect(data, "default", store);
+        let titles = |list: &[ModSpecification]| -> Vec<_> {
+            list.iter()
+                .map(|dep| dependency_title(store, dep))
+                .collect()
+        };
+        (
+            titles(issues.missing_dependencies(None, &id)),
+            titles(issues.ignored_dependencies(None, &id)),
+        )
+    };
+    let none = Vec::<String>::new();
+    let (_dir, store) = store_with(&[2]);
+    assert_eq!(found(&data, &store), (none.clone(), vec!["first".into()]));
+    // An update that needs another mod warns about that one.
+    let (_dir, updated) = store_with(&[2, 3]);
+    assert_eq!(
+        found(&data, &updated),
+        (vec!["second".into()], vec!["first".into()])
+    );
+    // It is saved with the mod, and copies of the profile keep it.
+    let json = serde_json::to_string(&data).unwrap();
+    let loaded: Data = serde_json::from_str(&json).unwrap();
+    assert_eq!(found(&loaded, &store).1, ["first"]);
+    let copy = data.get_active_profile().duplicate();
+    let ModOrGroup::Individual(copied) = &copy.mods[0] else {
+        panic!("expected the mod")
+    };
+    assert_eq!(copied.ignored_dependencies.len(), 1);
+    // With the dependency there, there is nothing to ignore.
+    let first = ModOrGroup::Individual(member(&url("first")));
+    data.get_active_profile_mut().mods.push(first);
+    assert_eq!(found(&data, &store), (none.clone(), none));
 }

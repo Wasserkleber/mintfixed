@@ -308,6 +308,7 @@ fn prepare(
                     required: false,
                     enabled: true,
                     priority: 0,
+                    ignored_dependencies: Vec::new(),
                 });
                 result.added += 1;
                 changed = true;
@@ -388,6 +389,7 @@ mod tests {
             required: false,
             enabled: false,
             priority: 17,
+            ignored_dependencies: Vec::new(),
         }
     }
 

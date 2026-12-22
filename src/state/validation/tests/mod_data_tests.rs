@@ -45,6 +45,7 @@ fn test_for_each_mod() {
         required: false,
         enabled: false,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_2 = ModConfig {
@@ -54,6 +55,7 @@ fn test_for_each_mod() {
         required: true,
         enabled: false,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_3 = ModConfig {
@@ -63,6 +65,7 @@ fn test_for_each_mod() {
         required: false,
         enabled: true,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_data = ModData {
@@ -115,6 +118,7 @@ fn test_for_each_enabled_mod() {
         required: false,
         enabled: false,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_2 = ModConfig {
@@ -124,6 +128,7 @@ fn test_for_each_enabled_mod() {
         required: true,
         enabled: false,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_3 = ModConfig {
@@ -133,6 +138,7 @@ fn test_for_each_enabled_mod() {
         required: false,
         enabled: true,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_data = ModData {
@@ -185,6 +191,7 @@ fn test_any_mod() {
         required: false,
         enabled: false,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_2 = ModConfig {
@@ -194,6 +201,7 @@ fn test_any_mod() {
         required: true,
         enabled: false,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_3 = ModConfig {
@@ -203,6 +211,7 @@ fn test_any_mod() {
         required: false,
         enabled: true,
         priority: 50,
+        ignored_dependencies: Vec::new(),
     };
 
     let mod_data = ModData {
@@ -253,6 +262,7 @@ fn global_bitfix_is_identical_in_every_profile() {
         required: false,
         enabled: true,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     });
     assert_eq!(
         data.ordered_install_specs("default"),

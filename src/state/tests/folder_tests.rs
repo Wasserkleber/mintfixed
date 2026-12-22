@@ -19,6 +19,7 @@ fn loose(id: &str) -> ModOrGroup {
         required: false,
         enabled: true,
         priority: 0,
+        ignored_dependencies: Vec::new(),
     })
 }
 

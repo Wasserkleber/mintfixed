@@ -69,6 +69,14 @@ fn mod_changes(out: &mut Preview, group: Option<&str>, old: &ModConfig, new: &Mo
             format!("{label} (description changed)"),
         );
     }
+    if old.ignored_dependencies != new.ignored_dependencies {
+        push(
+            out,
+            group,
+            "Updated",
+            format!("{label} (ignored dependencies changed)"),
+        );
+    }
 }
 
 fn row_identity(row: &ModOrGroup) -> &str {

@@ -209,6 +209,24 @@ enum ContextEntryAction {
     Remove,
 }
 
+/// Names a single ignored dependency, unless that would make the menu very wide.
+fn stop_ignoring_label(
+    ignored: &[ModSpecification],
+    title: impl Fn(&ModSpecification) -> String,
+) -> String {
+    match ignored {
+        [dependency] => {
+            let title = title(dependency);
+            if title.chars().count() <= 40 {
+                format!("Stop ignoring {title}")
+            } else {
+                "Stop ignoring 1 dependency".to_owned()
+            }
+        }
+        _ => format!("Stop ignoring {} dependencies", ignored.len()),
+    }
+}
+
 fn style_entry_menu(ui: &mut Ui) {
     crate::gui::widget_style::apply_menu_selection(ui);
     // Buttons and submenu triggers both use TextStyle::Button. Keep their
@@ -340,6 +358,8 @@ struct Ctx {
     scroll_to_match: bool,
     btn_remove: Option<(Option<String>, usize)>,
     add_deps: Option<Vec<ModSpecification>>,
+    /// Ignore the missing dependencies of the mod whose menu was used, or stop ignoring them.
+    ignore_dependencies: Option<bool>,
     drag: Option<(Drag, Target)>,
     menu_move: Option<(Drag, Target)>,
     file_group: Option<(String, group_controls::GroupFilePosition)>,
@@ -448,7 +468,8 @@ impl RowEnv<'_> {
         &self,
         ctx: &mut Ctx,
         response: &egui::Response,
-        group: Option<&str>,
+        // The folder's name and row ID.
+        (group, group_entry_id): (Option<&str>, Option<&str>),
         row_index: usize,
         mod_id: &str,
         spec: &str,
@@ -480,6 +501,33 @@ impl RowEnv<'_> {
                 None => {}
             }
             Drag::local_name_menu(ui, spec);
+            let issues = self.issues;
+            if !issues
+                .missing_dependencies(group_entry_id, mod_id)
+                .is_empty()
+                && ui
+                    .button("Ignore missing dependencies")
+                    .on_hover_text(
+                        "Don't warn about the ones missing now. The mod may not work without them.",
+                    )
+                    .clicked()
+            {
+                ctx.ignore_dependencies = Some(true);
+                ui.close_menu();
+                return;
+            }
+            let ignored = issues.ignored_dependencies(group_entry_id, mod_id);
+            if !ignored.is_empty()
+                && ui
+                    .button(stop_ignoring_label(ignored, |dependency| {
+                        crate::mod_identity::dependency_title(self.store, dependency)
+                    }))
+                    .clicked()
+            {
+                ctx.ignore_dependencies = Some(false);
+                ui.close_menu();
+                return;
+            }
 
             let mut targets = context_move_targets(group, move_destinations);
             // The ungrouped target is a direct action, not a group destination.
@@ -960,6 +1008,7 @@ impl App {
             scroll_to_match: self.search.scroll_to_match,
             btn_remove: None,
             add_deps: None,
+            ignore_dependencies: None,
             drag: None,
             menu_move: None,
             file_group: None,
