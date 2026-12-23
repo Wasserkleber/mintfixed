@@ -95,11 +95,21 @@ fn set(bin_dir: &Path, key: &str, value: bool) -> Result<()> {
 /// Called by the installer while holding its lock. Preserve any explicit value,
 /// including 0 or an unrecognized value (the upstream loader treats it as off).
 pub(super) fn ensure_default(path: &Path) -> Result<bool> {
+    add_if_missing(path, STATIC_ANALYSIS, true)
+}
+
+/// Mintfixed turns self-test logs off unless the config says otherwise. The
+/// reporter itself writes them when the key is missing, so it has to be added.
+pub(super) fn ensure_selftest_logs_default(path: &Path) -> Result<bool> {
+    add_if_missing(path, SELFTEST_LOGS, false)
+}
+
+fn add_if_missing(path: &Path, key: &str, value: bool) -> Result<bool> {
     let old = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    if old.lines().any(|line| is_key(line, STATIC_ANALYSIS)) {
+    if old.lines().any(|line| is_key(line, key)) {
         return Ok(false);
     }
-    let new = updated(&old, STATIC_ANALYSIS, true);
+    let new = updated(&old, key, value);
     replace_config(path, &old, &new)?;
     Ok(true)
 }
@@ -182,6 +192,23 @@ mod tests {
         ] {
             std::fs::write(&path, explicit).unwrap();
             assert!(!ensure_default(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), explicit);
+        }
+    }
+
+    #[test]
+    fn selftest_logs_default_to_off_and_keep_explicit_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bpcrash.cfg");
+        std::fs::write(&path, "process = custom.exe\n").unwrap();
+        assert!(ensure_selftest_logs_default(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "process = custom.exe\nselftest_logs = 0\n"
+        );
+        for explicit in ["selftest_logs = 0\n", "selftest_logs = 1\n"] {
+            std::fs::write(&path, explicit).unwrap();
+            assert!(!ensure_selftest_logs_default(&path).unwrap());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), explicit);
         }
     }

@@ -256,16 +256,22 @@ fn install_inner(bin_dir: &Path, installation_type: &DRGInstallationType) -> Res
     let cfg = dir.join("bpcrash.cfg");
     if !cfg.exists() {
         fs::create_dir_all(&dir)?;
-        fs::write(&cfg, format!("process = {process}\nstatic_analysis = 1\n"))?;
+        fs::write(
+            &cfg,
+            format!("process = {process}\nstatic_analysis = 1\nselftest_logs = 0\n"),
+        )?;
         info!(
             "BP-Crash-Reporter: created config {} (process={process})",
             cfg.display()
         );
     } else {
-        // Migrate old configs only if no active static_analysis key exists.
+        // Migrate old configs only where no active key exists.
         // install_inner runs under CRASH_REPORTER_INSTALL_LOCK.
         if static_analysis::ensure_default(&cfg)? {
             info!("BP-Crash-Reporter: enabled static Blueprint analysis by default");
+        }
+        if static_analysis::ensure_selftest_logs_default(&cfg)? {
+            info!("BP-Crash-Reporter: disabled self-test logs by default");
         }
         info!(
             "BP-Crash-Reporter: existing config retained at {}",
