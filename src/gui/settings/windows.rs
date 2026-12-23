@@ -987,6 +987,9 @@ impl App {
         ui.label("Static Blueprint analysis:");
         self.crash_reporter_static_analysis_control(ui, pass.diagnostics_busy);
         rows.end_row(ui);
+        ui.label("Self-test logs:");
+        self.crash_reporter_selftest_logs_control(ui, pass.diagnostics_busy);
+        rows.end_row(ui);
     }
 }
 

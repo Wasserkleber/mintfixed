@@ -93,18 +93,20 @@ struct LoadedReport {
 
 struct ReporterStatus {
     static_analysis: Result<bool, String>,
+    selftest_logs: Result<bool, String>,
 }
 
 impl ReporterStatus {
     fn read(directory: &Path) -> Self {
-        Self {
-            static_analysis: directory
+        let setting = |enabled: fn(&Path) -> anyhow::Result<bool>| {
+            directory
                 .parent()
                 .ok_or_else(|| "Missing binaries directory".to_owned())
-                .and_then(|bin| {
-                    crate::crash_reporter::static_analysis_enabled(bin)
-                        .map_err(|error| format!("{error:#}"))
-                }),
+                .and_then(|bin| enabled(bin).map_err(|error| format!("{error:#}")))
+        };
+        Self {
+            static_analysis: setting(crate::crash_reporter::static_analysis_enabled),
+            selftest_logs: setting(crate::crash_reporter::selftest_logs_enabled),
         }
     }
 }

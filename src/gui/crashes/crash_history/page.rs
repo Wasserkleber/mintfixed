@@ -597,36 +597,89 @@ impl App {
         ui: &mut egui::Ui,
         busy: bool,
     ) {
+        self.reporter_config_control(
+            ui,
+            busy,
+            "Static Blueprint analysis",
+            "Analyzes Blueprint evidence after a crash. Does not prove causation. Updates bpcrash.cfg immediately.",
+            |status| &mut status.static_analysis,
+            crate::crash_reporter::set_static_analysis,
+        );
+    }
+
+    pub(in crate::gui) fn crash_reporter_selftest_logs_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+    ) {
+        self.reporter_config_control(
+            ui,
+            busy,
+            "Self-test logs",
+            "Writes self-test reports at every game start. When off, only a failed self-test is reported. Updates bpcrash.cfg immediately.",
+            |status| &mut status.selftest_logs,
+            crate::crash_reporter::set_selftest_logs,
+        );
+    }
+
+    /// One on/off switch kept in the reporter's own bpcrash.cfg.
+    fn reporter_config_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        name: &str,
+        hover: &str,
+        field: fn(&mut ReporterStatus) -> &mut Result<bool, String>,
+        set: fn(&Path, bool) -> anyhow::Result<()>,
+    ) {
         let setting = if self.crash_history.scan_failed {
             None
         } else {
             self.crash_history
                 .reporter_status
-                .as_ref()
-                .map(|status| status.static_analysis.clone())
+                .as_mut()
+                .map(|status| field(status).clone())
         };
         match setting {
-                Some(Ok(mut enabled)) => {
-                    if ui.add_enabled_ui(!busy && self.crash_history.pending.is_none(), |ui| {
-                        ui.add(toggle_switch(&mut enabled)).on_hover_text("Analyzes Blueprint evidence after a crash. Does not prove causation. Updates bpcrash.cfg immediately.").changed()
-                    }).inner {
-                        let result = report_dir(&self.state).and_then(|directory| {
-                            let bin = directory.parent().ok_or_else(|| "Missing binaries directory".to_owned())?;
-                            crate::crash_reporter::set_static_analysis(bin, enabled).map_err(|error| format!("{error:#}"))
-                        });
-                        self.status_state.last_action = Some(match result {
-                            Ok(()) => {
-                                if let Some(status) = &mut self.crash_history.reporter_status { status.static_analysis = Ok(enabled); }
-                                self.crash_history.refresh_requested = true;
-                                LastAction::success(format!("Static Blueprint analysis {}", if enabled { "enabled" } else { "disabled" }))
+            Some(Ok(mut enabled)) => {
+                if ui
+                    .add_enabled_ui(!busy && self.crash_history.pending.is_none(), |ui| {
+                        ui.add(toggle_switch(&mut enabled))
+                            .on_hover_text(hover)
+                            .changed()
+                    })
+                    .inner
+                {
+                    let result = report_dir(&self.state).and_then(|directory| {
+                        let bin = directory
+                            .parent()
+                            .ok_or_else(|| "Missing binaries directory".to_owned())?;
+                        set(bin, enabled).map_err(|error| format!("{error:#}"))
+                    });
+                    self.status_state.last_action = Some(match result {
+                        Ok(()) => {
+                            if let Some(status) = &mut self.crash_history.reporter_status {
+                                *field(status) = Ok(enabled);
                             }
-                            Err(error) => LastAction::failure(format!("Could not update bpcrash.cfg: {error}")),
-                        });
-                    }
+                            self.crash_history.refresh_requested = true;
+                            LastAction::success(format!(
+                                "{name} {}",
+                                if enabled { "enabled" } else { "disabled" }
+                            ))
+                        }
+                        Err(error) => {
+                            LastAction::failure(format!("Could not update bpcrash.cfg: {error}"))
+                        }
+                    });
                 }
-                Some(Err(error)) => { ui.weak("Config unavailable").on_hover_text(error); }
-                None => { ui.weak("Unavailable"); }
             }
+            Some(Err(error)) => {
+                ui.weak("Config unavailable").on_hover_text(error);
+            }
+            None => {
+                ui.weak("Unavailable");
+            }
+        }
     }
 
     pub(in crate::gui) fn frame_crash_reporter_page(&mut self, ctx: &egui::Context) {

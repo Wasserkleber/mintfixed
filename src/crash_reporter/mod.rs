@@ -16,7 +16,9 @@ use tracing::{info, warn};
 
 mod install_files;
 mod static_analysis;
-pub(crate) use static_analysis::{set_static_analysis, static_analysis_enabled};
+pub(crate) use static_analysis::{
+    selftest_logs_enabled, set_selftest_logs, set_static_analysis, static_analysis_enabled,
+};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_watcher;
 mod symbols;
