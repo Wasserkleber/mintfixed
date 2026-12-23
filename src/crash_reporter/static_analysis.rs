@@ -3,38 +3,36 @@ use std::{io::Write, path::Path};
 
 use anyhow::{Context, Result};
 
-const KEY: &str = "static_analysis";
+const STATIC_ANALYSIS: &str = "static_analysis";
+const SELFTEST_LOGS: &str = "selftest_logs";
 
 // Match the 1.8 loader: first matching key, case-sensitive, no inline comments.
-fn is_key(line: &str) -> bool {
+fn is_key(line: &str, key: &str) -> bool {
     let line = line.trim_matches([' ', '\t', '\r', '\n']);
     !line.starts_with('#')
         && !line.starts_with("//")
         && line
             .split_once('=')
-            .is_some_and(|(key, _)| key.trim_matches([' ', '\t', '\r', '\n']) == KEY)
+            .is_some_and(|(name, _)| name.trim_matches([' ', '\t', '\r', '\n']) == key)
 }
 
-fn enabled(body: &str) -> bool {
-    body.lines().find(|line| is_key(line)).is_some_and(|line| {
-        line.split_once('=')
-            .is_some_and(|(_, value)| value.trim_matches([' ', '\t', '\r', '\n']) == "1")
-    })
+fn value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let (_, value) = body
+        .lines()
+        .find(|line| is_key(line, key))?
+        .split_once('=')?;
+    Some(value.trim_matches([' ', '\t', '\r', '\n']))
 }
 
-fn updated(body: &str, value: bool) -> String {
+fn updated(body: &str, key: &str, value: bool) -> String {
     let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
-    let setting = if value {
-        "static_analysis = 1"
-    } else {
-        "static_analysis = 0"
-    };
+    let setting = format!("{key} = {}", u8::from(value));
     let mut result = String::new();
     let mut found = false;
     for line in body.split_inclusive('\n') {
-        if is_key(line) {
+        if is_key(line, key) {
             if !found {
-                result.push_str(setting);
+                result.push_str(&setting);
                 result.push_str(if line.ends_with("\r\n") {
                     "\r\n"
                 } else if line.ends_with('\n') {
@@ -53,20 +51,36 @@ fn updated(body: &str, value: bool) -> String {
         if !result.is_empty() && !result.ends_with('\n') {
             result.push_str(newline);
         }
-        result.push_str(setting);
+        result.push_str(&setting);
         result.push_str(newline);
     }
     result
 }
 
-pub(crate) fn static_analysis_enabled(bin_dir: &Path) -> Result<bool> {
+fn read_config(bin_dir: &Path) -> Result<String> {
     let path = bin_dir.join("mintfixed-bpcrash").join("bpcrash.cfg");
-    Ok(enabled(
-        &std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?,
-    ))
+    std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))
+}
+
+pub(crate) fn static_analysis_enabled(bin_dir: &Path) -> Result<bool> {
+    Ok(value(&read_config(bin_dir)?, STATIC_ANALYSIS) == Some("1"))
+}
+
+/// Whether the reporter writes its self-test reports at every game start. Unlike
+/// static analysis this is on unless the key turns it off, as in the 1.10 loader.
+pub(crate) fn selftest_logs_enabled(bin_dir: &Path) -> Result<bool> {
+    Ok(value(&read_config(bin_dir)?, SELFTEST_LOGS) != Some("0"))
 }
 
 pub(crate) fn set_static_analysis(bin_dir: &Path, value: bool) -> Result<()> {
+    set(bin_dir, STATIC_ANALYSIS, value)
+}
+
+pub(crate) fn set_selftest_logs(bin_dir: &Path, value: bool) -> Result<()> {
+    set(bin_dir, SELFTEST_LOGS, value)
+}
+
+fn set(bin_dir: &Path, key: &str, value: bool) -> Result<()> {
     let _guard = super::CRASH_REPORTER_INSTALL_LOCK.try_lock().map_err(|_| {
         anyhow::anyhow!(
             "BP-Crash-Reporter is busy or its installation lock is unavailable; retry shortly"
@@ -74,7 +88,7 @@ pub(crate) fn set_static_analysis(bin_dir: &Path, value: bool) -> Result<()> {
     })?;
     let path = bin_dir.join("mintfixed-bpcrash").join("bpcrash.cfg");
     let old = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let new = updated(&old, value);
+    let new = updated(&old, key, value);
     replace_config(&path, &old, &new)
 }
 
@@ -82,10 +96,10 @@ pub(crate) fn set_static_analysis(bin_dir: &Path, value: bool) -> Result<()> {
 /// including 0 or an unrecognized value (the upstream loader treats it as off).
 pub(super) fn ensure_default(path: &Path) -> Result<bool> {
     let old = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    if old.lines().any(is_key) {
+    if old.lines().any(|line| is_key(line, STATIC_ANALYSIS)) {
         return Ok(false);
     }
-    let new = updated(&old, true);
+    let new = updated(&old, STATIC_ANALYSIS, true);
     replace_config(path, &old, &new)?;
     Ok(true)
 }
@@ -115,6 +129,38 @@ fn replace_config(path: &Path, old: &str, new: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn enabled(body: &str) -> bool {
+        value(body, STATIC_ANALYSIS) == Some("1")
+    }
+
+    #[test]
+    fn selftest_logs_are_on_unless_the_key_is_zero() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("mintfixed-bpcrash");
+        std::fs::create_dir(&dir).unwrap();
+        for (body, on) in [
+            ("process = custom.exe\n", true),
+            ("# selftest_logs = 0\n", true),
+            ("selftest_logs = 1\n", true),
+            ("static_analysis = 0\n", true),
+            ("selftest_logs = 0\n", false),
+        ] {
+            std::fs::write(dir.join("bpcrash.cfg"), body).unwrap();
+            assert_eq!(selftest_logs_enabled(temp.path()).unwrap(), on, "{body}");
+        }
+    }
+
+    #[test]
+    fn selftest_logs_and_static_analysis_do_not_touch_each_other() {
+        let old = "process = custom.exe\r\nstatic_analysis = 1\r\n";
+        let quiet = updated(old, SELFTEST_LOGS, false);
+        assert_eq!(quiet, format!("{old}selftest_logs = 0\r\n"));
+        assert_eq!(
+            updated(&quiet, STATIC_ANALYSIS, false),
+            "process = custom.exe\r\nstatic_analysis = 0\r\nselftest_logs = 0\r\n"
+        );
+    }
 
     #[test]
     fn static_analysis_default_migration_preserves_explicit_values() {
@@ -153,15 +199,15 @@ mod tests {
     #[test]
     fn static_analysis_preserves_unrelated_settings_and_line_endings() {
         let old = "# keep me\r\nprocess = custom.exe\r\npaks = D:\\mods\r\nstatic_analysis = 0\r\nstatic_analysis = 1\r\n";
-        let new = updated(old, true);
+        let new = updated(old, STATIC_ANALYSIS, true);
         assert_eq!(
             new,
             "# keep me\r\nprocess = custom.exe\r\npaks = D:\\mods\r\nstatic_analysis = 1\r\n"
         );
         assert!(enabled(&new));
-        assert!(!enabled(&updated(&new, false)));
+        assert!(!enabled(&updated(&new, STATIC_ANALYSIS, false)));
         assert_eq!(
-            updated("process = custom.exe", true),
+            updated("process = custom.exe", STATIC_ANALYSIS, true),
             "process = custom.exe\nstatic_analysis = 1\n"
         );
     }
@@ -178,5 +224,10 @@ mod tests {
         assert!(static_analysis_enabled(temp.path()).unwrap());
         set_static_analysis(temp.path(), false).unwrap();
         assert!(!static_analysis_enabled(temp.path()).unwrap());
+        // Same test, not its own: the setters share one try_lock, and tests run in parallel.
+        set_selftest_logs(temp.path(), false).unwrap();
+        assert!(!selftest_logs_enabled(temp.path()).unwrap());
+        set_selftest_logs(temp.path(), true).unwrap();
+        assert!(selftest_logs_enabled(temp.path()).unwrap());
     }
 }
