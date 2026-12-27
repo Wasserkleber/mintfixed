@@ -11,7 +11,7 @@ use std::{
 };
 
 // Update alongside VERSION and the Windows archive digest in mod.rs.
-const LINUX_ZIP_SHA256: &str = "be71dbcf80a8db0cec6ad95a75c919bddfe5c41b1e2443c332da0fce0c9e99ee";
+const LINUX_ZIP_SHA256: &str = "c6be2d6d75c9a39bfed96135369459b3ee6f6d76ab188ff39ec6c65bb92932e5";
 const WATCHER: &str = "bpcrash-watch";
 const MARKER: &str = "bpcrash-watch.installed";
 
