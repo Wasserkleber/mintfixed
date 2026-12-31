@@ -4,7 +4,9 @@
 //! only when its GUID and age match the exe's CodeView (RSDS) record. There is one PDB per game
 //! build (release and experimental differ, and every update needs a new one), and they run to
 //! hundreds of MB, so they are fetched on demand, keyed by that record, rather than bundled with
-//! the reporter. Nothing here is fatal: with no PDB the reporter prints module+RVA as before.
+//! the reporter. A published PDB may be replaced by one with better names, so its ETag is kept
+//! beside it, and a changed one is fetched again. Nothing here is fatal: with no PDB the reporter
+//! prints module+RVA as before.
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -181,24 +183,34 @@ fn fetch(dir: &Path, exe: &Path) -> Result<()> {
     };
     let store = dir.join("symbols").join(&id.name);
     let target = store.join(&id.key).join(&id.name);
-    if !target.is_file() {
-        download(&id, &target)?;
+    let result = download(&id, &target, SYMBOLS_URL);
+    if result.is_ok() || target.is_file() {
+        prune(&store, &id.key);
     }
-    prune(&store, &id.key);
-    Ok(())
+    result
 }
 
-fn download(id: &PdbId, target: &Path) -> Result<()> {
-    let url = format!("{SYMBOLS_URL}/{}-{}.zip", id.key, id.name);
-    info!("BP-Crash-Reporter symbols: fetching {url}");
-    let response = reqwest::blocking::Client::builder()
+/// Download the PDB, unless `target` is what is published already. Whatever fails, a PDB that is
+/// there stays.
+fn download(id: &PdbId, target: &Path, base: &str) -> Result<()> {
+    let url = format!("{base}/{}-{}.zip", id.key, id.name);
+    let etag_file = target.with_extension("etag");
+    let mut request = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60 * 60))
         .build()?
         .get(&url)
-        .header(reqwest::header::USER_AGENT, "mintfixed-bpcrash-installer")
-        .send()
-        .context("symbol request failed")?;
+        .header(reqwest::header::USER_AGENT, "mintfixed-bpcrash-installer");
+    // A PDB without an ETag is from before Mintfixed kept them: it is fetched once more.
+    if target.is_file()
+        && let Ok(etag) = fs::read_to_string(&etag_file)
+    {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let response = request.send().context("symbol request failed")?;
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(());
+    }
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         info!(
             "BP-Crash-Reporter symbols: none published for {} {}",
@@ -209,6 +221,8 @@ fn download(id: &PdbId, target: &Path) -> Result<()> {
     let response = response
         .error_for_status()
         .context("symbol download failed")?;
+    info!("BP-Crash-Reporter symbols: fetching {url}");
+    let etag = response.headers().get(reqwest::header::ETAG).cloned();
 
     let folder = target.parent().context("symbol path has no folder")?;
     fs::create_dir_all(folder)?;
@@ -237,6 +251,9 @@ fn download(id: &PdbId, target: &Path) -> Result<()> {
             bail!("downloaded PDB is {got}, the exe wants {}", id.key);
         }
         fs::rename(&pdb_part, target)?;
+        if let Some(etag) = etag {
+            fs::write(&etag_file, etag.as_bytes())?;
+        }
         Ok(())
     })();
     let _ = fs::remove_file(&zip_part);
@@ -316,6 +333,70 @@ mod tests {
         let fake = dir.path().join("x.pdb");
         fs::write(&fake, vec![0u8; 128]).unwrap();
         assert!(pdb_key(&fake).is_err());
+    }
+
+    /// Answers one request on localhost with `response`; joining gives the request.
+    fn serve(response: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = vec![0; 4096];
+            let n = stream.read(&mut request).unwrap();
+            std::io::Write::write_all(&mut stream, response.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request[..n]).to_lowercase()
+        });
+        (base, thread)
+    }
+
+    /// The PDB that is there is asked for by its ETag, and only a good new one takes its place.
+    #[test]
+    fn existing_pdb_stays_unless_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("x.pdb");
+        let etag = dir.path().join("x.etag");
+        let id = PdbId {
+            name: "x.pdb".into(),
+            key: "K1".into(),
+        };
+        fs::write(&target, "old").unwrap();
+
+        let (base, server) = serve("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        download(&id, &target, &base).unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("get /k1-x.pdb.zip "));
+        assert!(!request.contains("if-none-match"), "no ETag yet");
+
+        fs::write(&etag, "\"0x1\"").unwrap();
+        let (base, server) = serve("HTTP/1.1 304 Not Modified\r\n\r\n");
+        download(&id, &target, &base).unwrap();
+        assert!(server.join().unwrap().contains("if-none-match: \"0x1\""));
+
+        let (base, server) =
+            serve("HTTP/1.1 200 OK\r\nETag: \"0x2\"\r\nContent-Length: 5\r\n\r\nbogus");
+        assert!(download(&id, &target, &base).is_err());
+        server.join().unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&etag).unwrap(), "\"0x1\"");
+    }
+
+    /// By hand, with the published PDB: `BPCRASH_EXE=<exe> cargo test -- --ignored`. An old PDB
+    /// without an ETag is replaced, and the next fetch leaves the new one alone.
+    #[test]
+    #[ignore]
+    fn published_pdb_replaces_an_old_one() {
+        let exe = PathBuf::from(std::env::var("BPCRASH_EXE").unwrap());
+        let id = exe_pdb_id(&exe).unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("symbols").join(&id.name).join(&id.key);
+        let target = folder.join(&id.name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&target, "old").unwrap();
+        fetch(dir.path(), &exe).unwrap();
+        assert_eq!(pdb_key(&target).unwrap(), id.key);
+        let written = fs::metadata(&target).unwrap().modified().unwrap();
+        fetch(dir.path(), &exe).unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), written);
     }
 
     #[test]
